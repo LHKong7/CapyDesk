@@ -1,0 +1,83 @@
+import { connection } from "next/server";
+
+import { KNOWN_SESSIONS } from "@/lib/desktop/config";
+import {
+  DesktopError,
+  getDesktopStatus,
+  startDesktop,
+  stopDesktop,
+  type DesktopStatus,
+} from "@/lib/desktop/manager";
+import { allowedOriginsFromEnv, isAllowedOrigin } from "@/lib/desktop/origin";
+import type { DesktopActionRequest, DesktopErrorBody, DesktopInfo } from "@/lib/desktop/types";
+
+function toInfo(status: DesktopStatus): DesktopInfo {
+  const s = status.running ? status.state : null;
+  return {
+    running: status.running,
+    healthy: status.healthy,
+    display: s?.display ?? null,
+    width: s?.width ?? null,
+    height: s?.height ?? null,
+    session: s?.session.label ?? null,
+    passwordProtected: s?.passwordProtected ?? false,
+    startedAt: s?.startedAt ?? null,
+  };
+}
+
+function errorResponse(status: number, error: string, hint?: string) {
+  return Response.json({ error, hint } satisfies DesktopErrorBody, { status });
+}
+
+/** GET /api/desktop — current desktop status. */
+export async function GET() {
+  await connection(); // Always evaluate at request time, never prerender.
+  return Response.json(toInfo(await getDesktopStatus()), {
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+/** POST /api/desktop — { action: "start" | "stop" | "restart", resolution?, session? } */
+export async function POST(request: Request) {
+  // Only accept JSON from our own origin, so other websites can't drive this
+  // endpoint from a visitor's browser.
+  const origin = request.headers.get("origin") ?? undefined;
+  const host = request.headers.get("host") ?? undefined;
+  if (!isAllowedOrigin(origin, host, allowedOriginsFromEnv())) {
+    return errorResponse(403, "Cross-origin requests are not allowed.");
+  }
+  if (!request.headers.get("content-type")?.includes("application/json")) {
+    return errorResponse(415, "Expected a JSON body.");
+  }
+
+  let body: DesktopActionRequest;
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse(400, "Invalid JSON body.");
+  }
+
+  // The web UI may only pick a known session; arbitrary commands are CLI-only.
+  if (body.session && body.session !== "auto" && !(body.session in KNOWN_SESSIONS)) {
+    return errorResponse(400, `Unknown session "${body.session}".`);
+  }
+  const overrides = { resolution: body.resolution, session: body.session };
+
+  try {
+    switch (body.action) {
+      case "start":
+        return Response.json(toInfo(await startDesktop(overrides)));
+      case "stop":
+        return Response.json(toInfo(await stopDesktop()));
+      case "restart":
+        await stopDesktop();
+        return Response.json(toInfo(await startDesktop(overrides)));
+      default:
+        return errorResponse(400, `Unknown action "${String(body.action)}".`);
+    }
+  } catch (err) {
+    if (err instanceof DesktopError) return errorResponse(500, err.message, err.hint);
+    if (err instanceof Error) return errorResponse(400, err.message);
+    throw err;
+  }
+}
