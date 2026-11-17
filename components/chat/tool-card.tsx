@@ -1,0 +1,199 @@
+"use client";
+
+import {
+  AppWindow,
+  Camera,
+  Check,
+  ChevronRight,
+  Command,
+  FilePen,
+  FileText,
+  FolderOpen,
+  Hourglass,
+  Keyboard,
+  Loader2,
+  MousePointer2,
+  MousePointerClick,
+  Move,
+  MoveVertical,
+  Search,
+  SquareTerminal,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { useState, type ReactNode } from "react";
+
+import type { ChatMessage, ContentBlock, ToolRun } from "@/lib/agent/protocol";
+import { describeTool } from "@/lib/agent/tool-meta";
+import type { StreamingToolCall } from "@/lib/agent/transcript";
+
+const ICONS: Record<string, LucideIcon> = {
+  bash: SquareTerminal,
+  read: FileText,
+  write: FilePen,
+  edit: FilePen,
+  grep: Search,
+  find: Search,
+  ls: FolderOpen,
+  screenshot: Camera,
+  click: MousePointerClick,
+  type_text: Keyboard,
+  press_keys: Command,
+  scroll: MoveVertical,
+  drag: Move,
+  move_mouse: MousePointer2,
+  open_app: AppWindow,
+  wait: Hourglass,
+};
+
+export type ToolStatus = "streaming" | "running" | "done" | "error";
+
+function resultBlocks(result: ChatMessage | undefined, run: ToolRun | undefined): ContentBlock[] {
+  if (result && Array.isArray(result.content)) return result.content;
+  if (result && typeof result.content === "string") return [{ type: "text", text: result.content }];
+  return run?.result?.content ?? [];
+}
+
+function formatDuration(ms: number | undefined) {
+  if (ms === undefined) return null;
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function ToolCard({
+  call,
+  run,
+  result,
+  badge,
+  interrupted,
+}: {
+  call: StreamingToolCall;
+  run?: ToolRun;
+  result?: ChatMessage;
+  /** Extra element in the header (e.g. the approval verdict). */
+  badge?: ReactNode;
+  /** The run ended without a result for this call (e.g. it was stopped). */
+  interrupted?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [zoomed, setZoomed] = useState<string | null>(null);
+
+  const args = (call.arguments ?? {}) as Record<string, unknown>;
+  const { label, summary } = describeTool(call.name, args);
+  let status: ToolStatus = result
+    ? result.isError
+      ? "error"
+      : "done"
+    : run
+      ? run.status
+      : call.partialArgs !== undefined
+        ? "streaming"
+        : "running";
+  if (interrupted && (status === "running" || status === "streaming")) status = "error";
+  const Icon = ICONS[call.name] ?? Wrench;
+  const blocks = resultBlocks(result, run);
+  const text = blocks
+    .filter((b): b is Extract<ContentBlock, { type: "text" }> => b.type === "text")
+    .map((b) => b.text)
+    .join("\n")
+    .trim();
+  const images = blocks.filter((b): b is Extract<ContentBlock, { type: "image" }> => b.type === "image");
+  const duration = formatDuration(result?.durationMs ?? run?.durationMs);
+
+  return (
+    <div
+      data-tool={call.name}
+      data-status={status}
+      className={`overflow-hidden rounded-lg border text-sm ${
+        status === "error" ? "border-red-500/30 bg-red-500/5" : "border-white/10 bg-white/[0.03]"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-white/[0.04]"
+      >
+        <ChevronRight
+          className={`size-3.5 shrink-0 text-zinc-500 transition-transform ${open ? "rotate-90" : ""}`}
+        />
+        <Icon className="size-4 shrink-0 text-sky-400" />
+        <span className="shrink-0 font-medium text-zinc-200">{label}</span>
+        <span
+          className={`min-w-0 flex-1 truncate text-zinc-400 ${call.name === "bash" ? "font-mono text-xs" : ""}`}
+        >
+          {status === "streaming" ? "正在生成参数…" : summary}
+        </span>
+        {badge}
+        {duration && <span className="shrink-0 text-xs text-zinc-500">{duration}</span>}
+        <StatusIcon status={status} />
+      </button>
+
+      {open && (
+        <div className="space-y-2 border-t border-white/10 px-3 py-2">
+          <Section title="参数">
+            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-zinc-300">
+              {call.name === "bash" && typeof args.command === "string"
+                ? args.command
+                : status === "streaming"
+                  ? call.partialArgs
+                  : JSON.stringify(args, null, 2)}
+            </pre>
+          </Section>
+          {(text || images.length > 0) && (
+            <Section title={status === "error" ? "错误" : "结果"}>
+              {text && (
+                <pre
+                  className={`max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-xs ${
+                    status === "error" ? "text-red-200" : "text-zinc-300"
+                  }`}
+                >
+                  {text.length > 8000 ? `${text.slice(0, 8000)}\n…` : text}
+                </pre>
+              )}
+              {images.map((image, i) => {
+                const src = image.url ?? `data:${image.mimeType};base64,${image.data}`;
+                return (
+                  // eslint-disable-next-line @next/next/no-img-element -- inline data URLs
+                  <img
+                    key={i}
+                    src={src}
+                    alt="截图"
+                    loading="lazy"
+                    onClick={() => setZoomed(src)}
+                    className="mt-1 w-full max-w-sm cursor-zoom-in rounded border border-white/10"
+                  />
+                );
+              })}
+            </Section>
+          )}
+        </div>
+      )}
+
+      {zoomed && (
+        <div
+          role="dialog"
+          onClick={() => setZoomed(null)}
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80 p-6"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- inline data URLs */}
+          <img src={zoomed} alt="截图" className="max-h-full max-w-full rounded shadow-2xl" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-zinc-500">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function StatusIcon({ status }: { status: ToolStatus }) {
+  if (status === "done") return <Check className="size-4 shrink-0 text-emerald-400" />;
+  if (status === "error") return <X className="size-4 shrink-0 text-red-400" />;
+  return <Loader2 className="size-4 shrink-0 animate-spin text-zinc-400" />;
+}

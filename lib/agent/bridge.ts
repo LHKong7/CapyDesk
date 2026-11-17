@@ -1,0 +1,622 @@
+/**
+ * AgentBridge — owns the pi agent process and fans its state out to every
+ * connected browser tab.
+ *
+ *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ pi --mode rpc (+ agent/extension.ts)
+ *
+ * The bridge keeps a transcript built from pi's events (the same reducer the
+ * browser uses), so a tab that connects mid-run gets a consistent snapshot.
+ */
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+import { resolveStateDir } from "../desktop/config";
+import { startDesktop, withUtf8Locale } from "../desktop/manager";
+import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
+import { PiProcess } from "./pi-process";
+import { HistoryMedia } from "./history-media";
+import { SessionHistory } from "./history-store";
+import type {
+  AgentEvent,
+  AgentMeta,
+  AgentSnapshot,
+  ChatMessage,
+  ClientMessage,
+  HistoryPage,
+  ModelRef,
+  ReviewRecord,
+  ServerMessage,
+  UIRequest,
+} from "./protocol";
+import {
+  agentSettingsPath,
+  piAgentDir,
+  readAgentSettings,
+  readCustomProviders,
+  saveApiKey,
+  saveCustomProvider,
+  writeAgentSettings,
+} from "./settings";
+import { applyEvent, emptyTranscript, transcriptFromMessages } from "./transcript";
+import { toUiEvent } from "./ui-event";
+
+type Json = Record<string, unknown>;
+
+export interface AgentClient {
+  send(message: ServerMessage): void;
+}
+
+const HAND_BACK_PROMPT =
+  "我刚才接管了桌面并手动操作过。请先截图查看桌面的当前状态，然后继续完成之前的任务。";
+
+interface BridgeOptions {
+  log?: (message: string) => void;
+}
+
+export class AgentBridge {
+  private pi: PiProcess | null = null;
+  private starting: Promise<PiProcess> | null = null;
+  private transcript = emptyTranscript();
+  private clients = new Set<AgentClient>();
+  private sessionFile: string | undefined;
+  private history: SessionHistory | null = null;
+  private readonly media = new HistoryMedia(resolveStateDir());
+  private readonly historyRequests = new WeakSet<AgentClient>();
+  private eventRevision = 0;
+  private refreshRevision = 0;
+  private interruptedByTakeOver = false;
+  private readonly log: (message: string) => void;
+  private meta: AgentMeta;
+
+  constructor(options: BridgeOptions = {}) {
+    this.log = options.log ?? (() => {});
+    this.meta = {
+      status: "stopped",
+      model: null,
+      models: [],
+      approvalMode: readAgentSettings().approvalMode,
+      queue: { steering: [], followUp: [] },
+      pendingRequests: [],
+      reviews: {},
+      userControl: false,
+      configuredProviders: [],
+      customProviders: readCustomProviders(),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Clients
+  // -------------------------------------------------------------------------
+
+  addClient(client: AgentClient): () => void {
+    this.clients.add(client);
+    client.send({ type: "snapshot", snapshot: this.snapshot() });
+    // Start pi in the background so the model list is ready for the UI.
+    this.ensureStarted().catch(() => {
+      /* reported through meta.status/error */
+    });
+    return () => this.clients.delete(client);
+  }
+
+  private snapshot(): AgentSnapshot {
+    return { ...this.meta, transcript: this.transcript };
+  }
+
+  private broadcast(message: ServerMessage) {
+    for (const client of this.clients) {
+      try {
+        client.send(message);
+      } catch {
+        /* a broken client is removed by its socket's close handler */
+      }
+    }
+  }
+
+  private setMeta(patch: Partial<AgentMeta>) {
+    this.meta = { ...this.meta, ...patch };
+    this.broadcast({ type: "meta", meta: patch });
+  }
+
+  private notify(level: "info" | "warning" | "error", message: string) {
+    this.setMeta({ notice: { level, message, at: Date.now() } });
+  }
+
+  // -------------------------------------------------------------------------
+  // pi process lifecycle
+  // -------------------------------------------------------------------------
+
+  private ensureStarted(): Promise<PiProcess> {
+    if (this.starting) return this.starting;
+    if (this.pi?.alive) return Promise.resolve(this.pi);
+    if (!this.starting) {
+      this.starting = this.startPi().finally(() => {
+        this.starting = null;
+      });
+    }
+    return this.starting;
+  }
+
+  private async startPi(): Promise<PiProcess> {
+    this.setMeta({ status: "starting", error: undefined });
+    try {
+      // The agent works on the virtual desktop, so make sure it is up.
+      const desktop = await startDesktop();
+      const display = desktop.state?.display;
+      if (display === undefined) throw new Error("桌面没有启动。");
+
+      const stateDir = resolveStateDir();
+      const args = ["-e", path.join(process.cwd(), "agent", "extension.ts"), "--no-approve"];
+      // Reopen the conversation after a restart; otherwise continue the latest one.
+      if (this.sessionFile) args.push("--session", this.sessionFile);
+      else args.push("--continue");
+
+      const pi = new PiProcess({
+        cwd: process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
+        args,
+        env: {
+          // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
+          ...withUtf8Locale({ ...process.env }),
+          NODE_ENV: undefined,
+          DISPLAY: `:${display}`,
+          PI_CODING_AGENT_DIR: piAgentDir(stateDir),
+          ANYWHERE_AGENT_SETTINGS: agentSettingsPath(stateDir),
+          ANYWHERE_STATE_DIR: stateDir,
+        },
+      });
+      pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
+      pi.on("ui_request", (request) => { if (this.pi === pi) this.onUIRequest(request); });
+      pi.on("exit", (exit) => this.onPiExit(pi, exit.stderr, exit.code));
+      pi.start();
+      this.pi = pi;
+
+      await this.refreshFromPi(pi);
+      await this.applySavedModel(pi);
+      this.setMeta({ status: "idle" });
+      this.log(`pi agent started (display :${display})`);
+      return pi;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const failed = this.pi;
+      // Detach first so onPiExit doesn't replace this error with "exited unexpectedly".
+      this.pi = null;
+      const stderr = failed?.getStderr();
+      this.setMeta({ status: "error", error: stderr ? `${message}\n${stderr}` : message });
+      await failed?.stop();
+      throw err;
+    }
+  }
+
+  private onPiExit(pi: PiProcess, stderr: string, code: number | null) {
+    if (this.pi !== pi) return; // An intentional restart.
+    this.pi = null;
+    this.log(`pi agent exited (code ${code})`);
+    this.setMeta({
+      status: "error",
+      error: `Agent 进程意外退出。${stderr ? `\n${stderr}` : ""}`,
+      pendingRequests: [],
+    });
+  }
+
+  private async restartPi() {
+    while (this.starting) await this.starting;
+    // Mark the whole restart busy, including the time spent stopping the old process.
+    this.setMeta({ status: "starting", error: undefined });
+    const old = this.pi;
+    this.pi = null;
+    this.starting = (async () => {
+      await old?.stop();
+      return this.startPi();
+    })().finally(() => { this.starting = null; });
+    await this.starting;
+  }
+
+  /** Pull state, models and messages from pi and push a fresh snapshot. */
+  private async refreshFromPi(pi: PiProcess) {
+    const refresh = ++this.refreshRevision;
+    const revision = this.eventRevision;
+    const state = await pi.send<Json>({ type: "get_state" }, 30_000);
+    const { models } = await pi.send<{ models: Json[] }>({ type: "get_available_models" });
+
+    const sessionFile = typeof state.sessionFile === "string" ? state.sessionFile : undefined;
+    const sessionId = typeof state.sessionId === "string" ? state.sessionId : undefined;
+    const history = sessionFile && sessionId ? new SessionHistory(sessionFile, sessionId) : null;
+    const page = history ? await this.latestHistoryPage(pi, history) : emptyHistoryPage();
+    if (this.pi !== pi || this.refreshRevision !== refresh) return;
+    this.sessionFile = sessionFile;
+    this.history = history;
+    const modelRefs = (models ?? []).map(toModelRef);
+    const changed = revision !== this.eventRevision;
+    if (!changed) this.transcript = transcriptFromMessages(page.messages);
+    this.meta = {
+      ...this.meta,
+      model: usableModel(state.model as Json | undefined, modelRefs),
+      models: modelRefs,
+      configuredProviders: [...new Set(modelRefs.map((m) => m.provider))],
+      customProviders: readCustomProviders(),
+      sessionId,
+      history: history ? { epoch: history.epoch, hasEarlier: changed || Boolean(page.olderCursor) } : undefined,
+      reviews: changed ? { ...page.reviews, ...this.meta.reviews } : page.reviews,
+      queue: { steering: [], followUp: [] },
+      pendingRequests: [],
+    };
+    this.pruneReviews();
+    this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
+  }
+
+  private projectPage(page: HistoryPage): HistoryPage {
+    return { ...page, messages: page.messages.map((message) => this.media.projectMessage(message)) };
+  }
+
+  private async latestHistoryPage(pi: PiProcess, history: SessionHistory): Promise<HistoryPage> {
+    const since = await history.lastEntryId();
+    // A durable cursor avoids serializing all prior messages/images just to
+    // discover the current branch. This RPC is also a persistence barrier.
+    const result = await pi.send<{ entries: Json[]; leafId: string | null }>({
+      type: "get_entries", ...(since ? { since } : {}),
+    });
+    if (!since && !result.entries.some((entry) => entry.type === "message" || entry.type === "custom_message")) {
+      return emptyHistoryPage(); // New sessions have only in-memory setup entries.
+    }
+    return this.projectPage(await history.page({ leafId: result.leafId }));
+  }
+
+  private async refreshSettledHistory() {
+    const pi = this.pi;
+    const history = this.history;
+    const revision = this.eventRevision;
+    if (!pi || !history || this.starting || this.meta.status !== "idle") return;
+    try {
+      const page = await this.latestHistoryPage(pi, history);
+      // A new prompt/session can start while disk I/O is pending. Never replace
+      // its live deltas with a snapshot from an earlier revision.
+      if (this.pi !== pi || this.history !== history || revision !== this.eventRevision || this.meta.status !== "idle") return;
+      this.transcript = transcriptFromMessages(page.messages);
+      this.meta = { ...this.meta, reviews: page.reviews, history: { epoch: history.epoch, hasEarlier: Boolean(page.olderCursor) } };
+      this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
+    } catch (error) {
+      this.log(`could not refresh history: ${(error as Error).message}`);
+      // The live transcript and task result remain available if history fails.
+      this.notify("warning", "历史记录暂时无法读取，当前聊天仍可继续。");
+    }
+  }
+
+  private pruneReviews() {
+    const keep = new Set(Object.keys(this.transcript.tools));
+    for (const message of this.transcript.messages) {
+      if (message.toolCallId) keep.add(message.toolCallId);
+      if (Array.isArray(message.content)) {
+        for (const block of message.content) if (block.type === "toolCall") keep.add(block.id);
+      }
+    }
+    for (const request of this.meta.pendingRequests) if (request.approval) keep.add(request.approval.toolCallId);
+    const entries = Object.entries(this.meta.reviews).filter(([id]) => keep.has(id));
+    if (entries.length !== Object.keys(this.meta.reviews).length) this.setMeta({ reviews: Object.fromEntries(entries) });
+  }
+
+  private async applySavedModel(pi: PiProcess) {
+    const saved = readAgentSettings().model;
+    if (!saved) return;
+    if (this.meta.model?.provider === saved.provider && this.meta.model.id === saved.id) return;
+    if (!this.meta.models.some((m) => m.provider === saved.provider && m.id === saved.id)) return;
+    try {
+      const model = await pi.send<Json>({
+        type: "set_model",
+        provider: saved.provider,
+        modelId: saved.id,
+      });
+      this.meta = { ...this.meta, model: toModelRef(model) };
+      this.broadcast({ type: "meta", meta: { model: this.meta.model } });
+    } catch (err) {
+      this.log(`could not restore model ${saved.provider}/${saved.id}: ${(err as Error).message}`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Events from pi
+  // -------------------------------------------------------------------------
+
+  private onPiEvent(event: Json) {
+    this.eventRevision++;
+    const type = event.type as string;
+    let uiEvent = toUiEvent(event);
+    if (uiEvent) {
+      try {
+        uiEvent = this.media.projectEvent(uiEvent);
+      } catch {
+        uiEvent = withoutImages(uiEvent);
+        this.notify("warning", "图片暂时无法缓存，原图仍保存在会话记录中。");
+      }
+      if (uiEvent.type === "message_start") {
+        uiEvent = { ...uiEvent, message: { ...uiEvent.message, id: `live-${randomUUID()}` } };
+      } else if (uiEvent.type === "message_end") {
+        const id = this.transcript.openIndex === null ? undefined : this.transcript.messages[this.transcript.openIndex]?.id;
+        uiEvent = { ...uiEvent, message: { ...uiEvent.message, id: id ?? `live-${randomUUID()}` } };
+      }
+    }
+    if (uiEvent) this.transcript = applyEvent(this.transcript, uiEvent);
+
+    switch (type) {
+      case "agent_start":
+        if (!this.starting && this.meta.status !== "running") this.setMeta({ status: "running" });
+        break;
+      case "agent_settled":
+        this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
+        break;
+      case "queue_update":
+        this.setMeta({
+          queue: {
+            steering: [...((event.steering as string[]) ?? [])],
+            followUp: [...((event.followUp as string[]) ?? [])],
+          },
+        });
+        break;
+      case "entry_appended": {
+        const review = reviewFromEntry(event.entry as Json);
+        if (review) this.setMeta({ reviews: { ...this.meta.reviews, [review.toolCallId]: review } });
+        break;
+      }
+      case "extension_error":
+        this.notify("error", `扩展出错（${event.event}）：${event.error}`);
+        break;
+      case "auto_retry_start":
+        this.notify("warning", `模型请求失败，正在重试：${event.errorMessage}`);
+        break;
+    }
+
+    if (uiEvent) this.broadcast({ type: "event", event: uiEvent });
+    this.pruneReviews();
+    if (type === "agent_settled") void this.refreshSettledHistory();
+  }
+
+  private onUIRequest(request: Json) {
+    const id = String(request.id);
+    const method = request.method as string;
+
+    if (method === "notify") {
+      const level = request.notifyType === "error" || request.notifyType === "warning"
+        ? request.notifyType
+        : "info";
+      this.notify(level, String(request.message ?? ""));
+      return;
+    }
+    if (!["select", "confirm", "input", "editor"].includes(method)) return; // TUI-only widgets.
+
+    const title = String(request.title ?? "");
+    const ui: UIRequest = {
+      id,
+      method: method as UIRequest["method"],
+      title,
+      message: typeof request.message === "string" ? request.message : undefined,
+      options: Array.isArray(request.options) ? request.options.map(String) : undefined,
+      placeholder: typeof request.placeholder === "string" ? request.placeholder : undefined,
+    };
+    if (title.startsWith(APPROVAL_TITLE_PREFIX)) {
+      try {
+        const info = JSON.parse(title.slice(APPROVAL_TITLE_PREFIX.length));
+        ui.title = String(info.title ?? "Approve this action?");
+        ui.approval = {
+          toolCallId: String(info.toolCallId),
+          toolName: String(info.toolName),
+          args: this.transcript.tools[info.toolCallId]?.args ?? info.args ?? {},
+        };
+      } catch {
+        /* show as a plain dialog */
+      }
+    }
+    this.setMeta({ pendingRequests: [...this.meta.pendingRequests, ui] });
+
+    if (typeof request.timeout === "number") {
+      // pi resolves timed-out dialogs itself; just drop ours.
+      setTimeout(() => this.dropRequest(id), request.timeout);
+    }
+  }
+
+  private dropRequest(id: string) {
+    if (!this.meta.pendingRequests.some((r) => r.id === id)) return;
+    this.setMeta({ pendingRequests: this.meta.pendingRequests.filter((r) => r.id !== id) });
+  }
+
+  /** Cancel every open dialog so blocked tool calls can unwind. */
+  private cancelPendingRequests() {
+    for (const request of this.meta.pendingRequests) {
+      try {
+        this.pi?.respondUI({ id: request.id, cancelled: true });
+      } catch {
+        /* pi already gone */
+      }
+    }
+    if (this.meta.pendingRequests.length) this.setMeta({ pendingRequests: [] });
+  }
+
+  // -------------------------------------------------------------------------
+  // Commands from the browser
+  // -------------------------------------------------------------------------
+
+  async handle(message: ClientMessage, client?: AgentClient): Promise<void> {
+    switch (message.type) {
+      case "load_history": {
+        if (!client) throw new Error("历史分页需要聊天连接。");
+        const history = this.history;
+        const pi = this.pi;
+        const fail = (error: string) => client.send({ type: "history_error", requestId: message.requestId, epoch: message.epoch, message: error });
+        if (!history || !pi || history.epoch !== message.epoch) return fail("聊天已切换，请重新打开历史记录。");
+        if (this.historyRequests.has(client)) return fail("历史记录正在加载，请稍后重试。");
+        this.historyRequests.add(client);
+        try {
+          const page = message.cursor
+            ? this.projectPage(await history.page({ cursor: message.cursor }))
+            : await this.latestHistoryPage(pi, history);
+          if (this.history !== history || this.pi !== pi) return fail("聊天已切换，请重新打开历史记录。");
+          client.send({ type: "history_page", requestId: message.requestId, epoch: history.epoch, page });
+        } catch (error) {
+          this.log(`could not load history page: ${error instanceof Error ? error.message : String(error)}`);
+          fail("无法读取历史记录，请返回最新后重新浏览历史。");
+        } finally {
+          this.historyRequests.delete(client);
+        }
+        return;
+      }
+      case "prompt": {
+        const text = message.text.trim();
+        if (!text && !message.images?.length) return;
+        const pi = await this.ensureStarted();
+        if (this.meta.userControl) {
+          this.interruptedByTakeOver = false;
+          this.setMeta({ userControl: false });
+        }
+        const busy = this.meta.status === "running";
+        await pi.send({
+          type: "prompt",
+          message: text,
+          images: message.images,
+          streamingBehavior: busy ? (message.behavior ?? "steer") : undefined,
+        });
+        return;
+      }
+      case "abort": {
+        this.cancelPendingRequests();
+        await this.pi?.send({ type: "abort" });
+        return;
+      }
+      case "restart": {
+        this.cancelPendingRequests();
+        await this.restartPi();
+        return;
+      }
+      case "new_session": {
+        let pi = await this.ensureStarted();
+        while (this.starting) pi = await this.starting;
+        const wasRunning = this.meta.status === "running";
+        this.setMeta({ status: "starting" });
+        this.starting = (async () => {
+          this.cancelPendingRequests();
+          if (wasRunning) await pi.send({ type: "abort" });
+          await pi.send({ type: "new_session" });
+          await this.refreshFromPi(pi);
+          // A new session starts on pi's default model; keep the selected model.
+          await this.applySavedModel(pi);
+          this.setMeta({ status: "idle" });
+          return pi;
+        })().catch((error) => {
+          this.setMeta({ status: "error", error: (error as Error).message });
+          throw error;
+        }).finally(() => { this.starting = null; });
+        await this.starting;
+        return;
+      }
+      case "set_model": {
+        const pi = await this.ensureStarted();
+        const model = await pi.send<Json>({
+          type: "set_model",
+          provider: message.provider,
+          modelId: message.id,
+        });
+        writeAgentSettings({ model: { provider: message.provider, id: message.id } });
+        this.setMeta({ model: toModelRef(model) });
+        return;
+      }
+      case "set_approval_mode": {
+        const settings = writeAgentSettings({ approvalMode: message.mode });
+        this.setMeta({ approvalMode: settings.approvalMode });
+        return;
+      }
+      case "set_api_key": {
+        if (this.meta.status === "running" || this.meta.status === "starting") {
+          throw new Error("请先等待 Agent 空闲再修改 API Key。");
+        }
+        saveApiKey(message.provider, message.key);
+        this.notify("info", `已保存 ${message.provider} 的 API Key，正在重启 Agent…`);
+        await this.restartPi();
+        return;
+      }
+      case "set_custom_provider": {
+        if (this.meta.status === "running" || this.meta.status === "starting") {
+          throw new Error("请先等待 Agent 空闲再修改服务商。");
+        }
+        const config = saveCustomProvider(message.config);
+        writeAgentSettings({ model: { provider: config.provider, id: config.modelId } });
+        this.setMeta({ customProviders: readCustomProviders() });
+        this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
+        await this.restartPi();
+        return;
+      }
+      case "ui_response": {
+        if (!this.meta.pendingRequests.some((r) => r.id === message.id)) return;
+        this.pi?.respondUI(message);
+        this.dropRequest(message.id);
+        return;
+      }
+      case "take_over": {
+        if (this.meta.userControl) return;
+        const wasRunning = this.meta.status === "running";
+        this.interruptedByTakeOver = wasRunning;
+        this.setMeta({ userControl: true });
+        if (wasRunning) {
+          this.cancelPendingRequests();
+          await this.pi?.send({ type: "abort" });
+        }
+        return;
+      }
+      case "hand_back": {
+        if (!this.meta.userControl) return;
+        this.setMeta({ userControl: false });
+        if (this.interruptedByTakeOver || message.note) {
+          this.interruptedByTakeOver = false;
+          const note = message.note?.trim();
+          await this.handle({
+            type: "prompt",
+            text: note ? `${HAND_BACK_PROMPT}\n\n补充说明：${note}` : HAND_BACK_PROMPT,
+          });
+        }
+        return;
+      }
+    }
+  }
+
+  async shutdown() {
+    this.cancelPendingRequests();
+    const pi = this.pi;
+    this.pi = null;
+    await pi?.stop();
+  }
+}
+
+function toModelRef(model: Json): ModelRef {
+  const input = model.input;
+  return {
+    provider: String(model.provider),
+    id: String(model.id),
+    images: Array.isArray(input) ? input.includes("image") : undefined,
+  };
+}
+
+/**
+ * The session's model, if it can actually be used. Without credentials pi
+ * reports a placeholder ({ provider: "unknown" }); treat any model that is not
+ * among the available (credentialed) ones as none, so the UI asks for a key.
+ */
+function usableModel(model: Json | undefined, available: ModelRef[]): ModelRef | null {
+  if (!model) return null;
+  const ref = toModelRef(model);
+  return available.some((m) => m.provider === ref.provider && m.id === ref.id) ? ref : null;
+}
+
+function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
+  if (!entry || entry.type !== "custom" || entry.customType !== REVIEW_ENTRY_TYPE) return null;
+  const data = entry.data as ReviewRecord | undefined;
+  return data && typeof data.toolCallId === "string" ? data : null;
+}
+
+function emptyHistoryPage(): HistoryPage {
+  return { messages: [], reviews: {}, olderCursor: null };
+}
+
+function withoutImages(event: AgentEvent): AgentEvent {
+  const content = (blocks: ChatMessage["content"]): ChatMessage["content"] => typeof blocks === "string" ? blocks
+    : blocks.map((block) => block.type === "image" ? { type: "text" as const, text: "[图片暂时无法加载]" } : block);
+  if (event.type === "message_start" || event.type === "message_end") return { ...event, message: { ...event.message, content: content(event.message.content) } };
+  if (event.type === "tool_execution_end") return { ...event, result: event.result && { ...event.result, content: content(event.result.content ?? []) as Exclude<ChatMessage["content"], string> } };
+  if (event.type === "tool_execution_update") return { ...event, partialResult: event.partialResult && { ...event.partialResult, content: content(event.partialResult.content ?? []) as Exclude<ChatMessage["content"], string> } };
+  return event;
+}

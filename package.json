@@ -1,0 +1,50 @@
+{
+  "name": "anywhere",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "next build",
+    "build:low-memory": "node scripts/build-low-memory.mjs",
+    "start": "NODE_ENV=production node --import tsx server.ts",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test:providers": "node --import tsx --test scripts/test-providers.ts",
+    "test:memory": "node --import tsx --test scripts/test-memory.ts scripts/test-ui-events.ts lib/agent/message-batcher.test.ts",
+    "test:history": "node --import tsx --test scripts/test-history-*.ts lib/agent/history-controller.test.ts",
+    "desktop": "tsx cli/anywhere.ts",
+    "desktop:start": "tsx cli/anywhere.ts start",
+    "desktop:stop": "tsx cli/anywhere.ts stop",
+    "desktop:status": "tsx cli/anywhere.ts status",
+    "desktop:doctor": "tsx cli/anywhere.ts doctor",
+    "mock:llm": "node scripts/mock-llm.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "^1.5.2",
+    "@earendil-works/pi-coding-agent": "^1.5.2",
+    "@novnc/novnc": "^1.7.0",
+    "lucide-react": "^1.73.0",
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tsx": "^4.23.15",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/ws": "^8.18.2",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.6",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  },
+  "description": "A headless Ubuntu desktop, rendered on the CPU and streamed to your browser.",
+  "engines": {
+    "node": ">=22.19"
+  }
+}
