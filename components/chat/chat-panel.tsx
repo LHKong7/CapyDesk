@@ -34,11 +34,12 @@ export function ChatPanel({
   /** Mobile only: switch to the desktop view. */
   onShowDesktop?: () => void;
 }) {
-  const { state, connected, send } = agent;
+  const { state, connected, connection, send } = agent;
   const [showKeys, setShowKeys] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
 
-  const status: AgentStatus | "offline" = !connected ? "offline" : (state?.status ?? "starting");
+  const status: AgentStatus | "offline" | "connecting" =
+    connection === "connecting" ? "connecting" : !connected ? "offline" : (state?.status ?? "starting");
   const running = status === "running";
   const needsKey = state !== null && !state.model && (status === "idle" || status === "error");
 
@@ -324,8 +325,9 @@ function Welcome({ onPick, disabled }: { onPick: (text: string) => void; disable
   );
 }
 
-const STATUS_TEXT: Record<AgentStatus | "offline", [string, string]> = {
-  offline: ["未连接", "bg-zinc-500"],
+const STATUS_TEXT: Record<AgentStatus | "offline" | "connecting", [string, string]> = {
+  connecting: ["连接中", "bg-amber-400 animate-pulse"],
+  offline: ["未连接", "bg-red-400"],
   stopped: ["未启动", "bg-zinc-500"],
   starting: ["启动中", "bg-amber-400 animate-pulse"],
   idle: ["空闲", "bg-emerald-400"],
@@ -333,7 +335,7 @@ const STATUS_TEXT: Record<AgentStatus | "offline", [string, string]> = {
   error: ["出错", "bg-red-400"],
 };
 
-function AgentStatusPill({ status }: { status: AgentStatus | "offline" }) {
+function AgentStatusPill({ status }: { status: AgentStatus | "offline" | "connecting" }) {
   const [text, tone] = STATUS_TEXT[status];
   return (
     <span className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs text-zinc-300">
