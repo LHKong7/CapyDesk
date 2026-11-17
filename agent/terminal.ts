@@ -49,7 +49,8 @@ export class AgentTerminal {
   }
 
   private tmux(...args: string[]) {
-    return exec("tmux", ["-L", TMUX_SOCKET, ...args]);
+    // -u: always treat the terminal as UTF-8 (otherwise wide characters become "_").
+    return exec("tmux", ["-u", "-L", TMUX_SOCKET, ...args]);
   }
 
   /** Run jobs one at a time, in submission order. */
@@ -90,7 +91,7 @@ export class AgentTerminal {
   }
 
   private openWindow() {
-    const attach = ["tmux", "-L", TMUX_SOCKET, "attach", "-t", SESSION];
+    const attach = ["tmux", "-u", "-L", TMUX_SOCKET, "attach", "-t", SESSION];
     const [command, args] = which("xfce4-terminal")
       ? ["xfce4-terminal", [`--title=${WINDOW_TITLE}`, "--geometry=120x34+40+60", "--hide-menubar", "-x", ...attach]]
       : ["xterm", ["-T", WINDOW_TITLE, "-geometry", "120x34+40+60", "-fa", "Monospace", "-fs", "10", "-e", ...attach]];

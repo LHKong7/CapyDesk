@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveStateDir } from "../desktop/config";
-import { startDesktop } from "../desktop/manager";
+import { startDesktop, withUtf8Locale } from "../desktop/manager";
 import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import type {
@@ -141,7 +141,8 @@ export class AgentBridge {
         cwd: process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
         args,
         env: {
-          ...process.env,
+          // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
+          ...withUtf8Locale({ ...process.env }),
           NODE_ENV: undefined,
           DISPLAY: `:${display}`,
           PI_CODING_AGENT_DIR: piAgentDir(stateDir),

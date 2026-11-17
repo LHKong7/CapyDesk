@@ -351,6 +351,21 @@ async function killGroup(pgid: number, graceMs = 4_000) {
  */
 type Env = Record<string, string | undefined>;
 
+/**
+ * Make sure programs use a UTF-8 locale. Minimal servers and containers often
+ * leave LANG unset (POSIX locale), which makes terminals show non-ASCII text
+ * (e.g. Chinese) as "?" or "_". C.UTF-8 is built into glibc, so it always exists.
+ */
+export function withUtf8Locale<T extends Record<string, string | undefined>>(env: T): T {
+  const active = env.LC_ALL || env.LC_CTYPE || env.LANG || "";
+  if (/utf-?8/i.test(active)) return env;
+  const fixed: Record<string, string | undefined> = { ...env, LANG: "C.UTF-8" };
+  // A non-UTF-8 LC_ALL/LC_CTYPE would override LANG.
+  delete fixed.LC_ALL;
+  delete fixed.LC_CTYPE;
+  return fixed as T;
+}
+
 function desktopEnv(display: number): Env {
   const env: Env = {};
   const drop = new Set([
@@ -371,7 +386,7 @@ function desktopEnv(display: number): Env {
     env[key] = value;
   }
   return {
-    ...env,
+    ...withUtf8Locale(env),
     DISPLAY: `:${display}`,
     XDG_SESSION_TYPE: "x11",
     // Software (CPU) OpenGL via Mesa llvmpipe — there is no GPU in the loop.
