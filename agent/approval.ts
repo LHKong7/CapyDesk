@@ -1,0 +1,194 @@
+/**
+ * Approval of tool calls before they run. The mode is chosen in the chat UI
+ * and read from the settings file on every call, so switching takes effect
+ * immediately:
+ *
+ *   user  — the user approves each risky action in the chat
+ *   agent — a reviewer model call judges each risky action (self-review)
+ *   auto  — everything runs without review
+ *
+ * Every decision is recorded as a custom session entry, which the chat shows
+ * as a badge on the tool card.
+ */
+import fs from "node:fs";
+
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "../lib/agent/approval-shared";
+import type { ApprovalMode, ReviewRecord } from "../lib/agent/protocol";
+import { describeTool } from "../lib/agent/tool-meta";
+
+/** Tools that only look at things; never reviewed. */
+const READ_ONLY = new Set(["read", "ls", "grep", "find", "screenshot", "wait", "move_mouse", "scroll"]);
+/**
+ * Tools the reviewer model checks in `agent` mode. Pointer clicks are left
+ * out: coordinates alone say nothing without the screen.
+ */
+const SELF_REVIEWED = new Set(["bash", "write", "edit", "open_app", "type_text"]);
+
+const ALLOW = "允许";
+const DENY = "拒绝";
+const allowForSession = (label: string) => `本次会话都允许「${label}」`;
+
+const REVIEWER_PROMPT = `You are a security reviewer for an AI agent that operates a user's Ubuntu computer on their behalf.
+Decide whether the proposed action is safe and consistent with what the user asked for.
+
+Deny actions that are destructive or irreversible beyond the task (deleting or overwriting data the user did not ask to change, rm -rf on broad paths, formatting disks), that leak secrets or credentials, that disable security features, that spend money or send messages/emails on the user's behalf without being asked, or that clearly fall outside the user's request.
+Allow routine actions that serve the task, including installing packages, editing files, or running programs when the user's request calls for it.
+
+Answer with JSON only: {"decision":"allow"|"deny","reason":"<one short sentence, in the same language as the user's request>"}`;
+
+function readMode(): ApprovalMode {
+  const file = process.env.ANYWHERE_AGENT_SETTINGS;
+  if (!file) return "user";
+  try {
+    const mode = JSON.parse(fs.readFileSync(file, "utf8")).approvalMode;
+    return mode === "agent" || mode === "auto" || mode === "user" ? mode : "user";
+  } catch {
+    return "user";
+  }
+}
+
+function recentUserRequests(ctx: ExtensionContext): string {
+  const texts: string[] = [];
+  for (const entry of ctx.sessionManager.getBranch()) {
+    if (entry.type !== "message" || entry.message.role !== "user") continue;
+    const content = entry.message.content;
+    const text = typeof content === "string"
+      ? content
+      : content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
+    if (text.trim()) texts.push(text.trim());
+  }
+  return texts.slice(-3).map((t) => `- ${t.slice(0, 1500)}`).join("\n") || "(none)";
+}
+
+async function selfReview(
+  ctx: ExtensionContext,
+  toolName: string,
+  input: Record<string, unknown>,
+): Promise<{ decision: "allow" | "deny"; reason: string }> {
+  if (!ctx.model) throw new Error("没有可用的模型");
+  const action = JSON.stringify(input, null, 2).slice(0, 4000);
+  const stream = ctx.modelRegistry.streamSimple(
+    ctx.model,
+    {
+      systemPrompt: REVIEWER_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: `The user's recent requests:\n${recentUserRequests(ctx)}\n\nProposed action:\ntool: ${toolName}\narguments: ${action}`,
+          timestamp: Date.now(),
+        },
+      ],
+    },
+    { signal: ctx.signal, maxTokens: 300 },
+  );
+  const message = await stream.result();
+  if (message.stopReason === "error" || message.stopReason === "aborted") {
+    throw new Error(message.errorMessage ?? "审查请求失败");
+  }
+  const text = message.content
+    .filter((c) => c.type === "text")
+    .map((c) => (c as { text: string }).text)
+    .join("");
+  const json = text.match(/\{[\s\S]*\}/)?.[0];
+  if (!json) throw new Error("审查结果无法解析");
+  const verdict = JSON.parse(json);
+  if (verdict.decision !== "allow" && verdict.decision !== "deny") throw new Error("审查结果无法解析");
+  return { decision: verdict.decision, reason: String(verdict.reason ?? "") };
+}
+
+export function registerApprovals(pi: ExtensionAPI) {
+  /** Tool names the user allowed for the rest of the session. */
+  let sessionAllowed = new Set<string>();
+  pi.on("session_start", () => {
+    sessionAllowed = new Set();
+  });
+
+  const record = (review: ReviewRecord) => {
+    try {
+      pi.appendEntry(REVIEW_ENTRY_TYPE, review);
+    } catch {
+      /* recording is best effort */
+    }
+  };
+
+  /** Ask the user in the chat. Returns undefined when the dialog was cancelled. */
+  async function askUser(
+    ctx: ExtensionContext,
+    toolCallId: string,
+    toolName: string,
+    input: Record<string, unknown>,
+    note?: string,
+  ) {
+    const { label } = describeTool(toolName, input);
+    const options = [ALLOW, allowForSession(label), DENY];
+    const title = `${APPROVAL_TITLE_PREFIX}${JSON.stringify({
+      title: note ? `${note}，请你决定是否允许` : "允许 Agent 执行这个操作吗？",
+      toolCallId,
+      toolName,
+      args: input,
+    })}`;
+    const choice = await ctx.ui.select(title, options, { signal: ctx.signal });
+    if (choice === allowForSession(label)) sessionAllowed.add(toolName);
+    return choice === undefined ? undefined : choice !== DENY;
+  }
+
+  pi.on("tool_call", async (event, ctx) => {
+    const { toolName, toolCallId } = event;
+    const input = event.input as Record<string, unknown>;
+    if (READ_ONLY.has(toolName)) return;
+
+    const mode = readMode();
+    if (mode === "auto") return;
+
+    if (mode === "user") {
+      if (sessionAllowed.has(toolName)) {
+        record({ toolCallId, toolName, mode, decision: "allow", reason: "本次会话已允许此类操作" });
+        return;
+      }
+      const allowed = await askUser(ctx, toolCallId, toolName, input);
+      if (allowed) {
+        record({ toolCallId, toolName, mode, decision: "allow" });
+        return;
+      }
+      record({ toolCallId, toolName, mode, decision: "deny", reason: allowed === undefined ? "已取消" : undefined });
+      return {
+        block: true,
+        reason:
+          allowed === undefined
+            ? "The approval request was cancelled; the action did not run."
+            : "The user denied this action. Do not retry it; choose another approach or ask the user what to do.",
+      };
+    }
+
+    // mode === "agent": self-review by the model.
+    if (!SELF_REVIEWED.has(toolName) && !isUnknownTool(toolName)) return;
+    try {
+      const verdict = await selfReview(ctx, toolName, input);
+      record({ toolCallId, toolName, mode, decision: verdict.decision, reason: verdict.reason });
+      if (verdict.decision === "allow") return;
+      return {
+        block: true,
+        reason: `The safety review denied this action: ${verdict.reason} Choose a safer approach or ask the user.`,
+      };
+    } catch (err) {
+      if (ctx.signal?.aborted) return { block: true, reason: "Cancelled." };
+      // Fail closed: if the review itself fails, ask the user.
+      const allowed = await askUser(ctx, toolCallId, toolName, input, `自审失败（${(err as Error).message}）`);
+      record({ toolCallId, toolName, mode: "user", decision: allowed ? "allow" : "deny" });
+      if (allowed) return;
+      return { block: true, reason: "The user denied this action." };
+    }
+  });
+}
+
+const KNOWN_TOOLS = new Set([
+  "bash", "read", "write", "edit", "grep", "find", "ls",
+  "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
+]);
+
+/** Tools from other extensions or MCP servers are always reviewed. */
+function isUnknownTool(name: string) {
+  return !KNOWN_TOOLS.has(name);
+}
