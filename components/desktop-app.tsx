@@ -223,7 +223,7 @@ export function DesktopApp({
           <ToolbarButton
             label={chatOpen ? "隐藏聊天" : "显示聊天"}
             onClick={onToggleChat}
-            className="hidden md:inline-flex"
+            className="max-md:hidden"
           >
             {chatOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
           </ToolbarButton>
@@ -255,6 +255,7 @@ export function DesktopApp({
                 pressed={scale === "actual"}
                 onClick={() => setScale(scale === "fit" ? "actual" : "fit")}
                 disabled={!connected}
+                className="max-sm:hidden"
               >
                 <Scaling className="size-4" />
               </ToolbarButton>
@@ -263,6 +264,7 @@ export function DesktopApp({
                 pressed={viewOnly}
                 onClick={() => setViewOnly(!viewOnly)}
                 disabled={!connected}
+                className="max-sm:hidden"
               >
                 {viewOnly ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
               </ToolbarButton>
@@ -271,6 +273,7 @@ export function DesktopApp({
                 pressed={clipboardOpen}
                 onClick={() => setClipboardOpen(!clipboardOpen)}
                 disabled={!connected}
+                className="max-sm:hidden"
               >
                 <ClipboardList className="size-4" />
               </ToolbarButton>
@@ -278,6 +281,7 @@ export function DesktopApp({
                 label="Ctrl+Alt+Del"
                 onClick={() => viewerRef.current?.sendCtrlAltDel()}
                 disabled={!connected || effectiveViewOnly}
+                className="max-sm:hidden"
               >
                 <Keyboard className="size-4" />
               </ToolbarButton>
@@ -531,7 +535,7 @@ function AgentButton({
     <button
       type="button"
       onClick={onClick}
-      className={`mr-1 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${
+      className={`mr-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
         tone === "amber"
           ? "bg-amber-400 text-zinc-950 hover:bg-amber-300"
           : "bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
