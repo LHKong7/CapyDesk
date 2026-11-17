@@ -52,6 +52,8 @@ export interface DesktopAgentProps {
   userControl: boolean;
   /** Most recent tool call, for the on-screen overlay. */
   tool: ToolRun | null;
+  /** That tool call is waiting for the user's approval in the chat. */
+  awaitingApproval: boolean;
   onTakeOver: () => void;
   onHandBack: () => void;
 }
@@ -324,6 +326,7 @@ export function DesktopApp({
         {connected && agent && desktop?.width && desktop.height && (
           <AgentOverlay
             tool={agent.tool}
+            note={agent.awaitingApproval ? "等待你在聊天中批准" : undefined}
             desktopWidth={desktop.width}
             desktopHeight={desktop.height}
             containerRef={mainRef}

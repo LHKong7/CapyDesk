@@ -12,9 +12,10 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agent";
-import type { AgentStatus, ModelRef } from "@/lib/agent/protocol";
+import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef } from "@/lib/agent/protocol";
 
 import { ApiKeyForm } from "./api-key-form";
+import { APPROVAL_MODE_LABELS, ApprovalCard, ReviewBadge } from "./approval-card";
 import { Composer } from "./composer";
 import { DialogCard } from "./dialog-card";
 import { MessageList } from "./message-list";
@@ -28,17 +29,10 @@ const EXAMPLES = [
 export function ChatPanel({
   agent,
   onShowDesktop,
-  extraHeader,
-  renderRequest,
-  renderReview,
 }: {
   agent: AgentConnection;
   /** Mobile only: switch to the desktop view. */
   onShowDesktop?: () => void;
-  extraHeader?: ReactNode;
-  /** Custom rendering for some dialogs (e.g. approvals); return null to use the default. */
-  renderRequest?: Parameters<typeof MessageListFooter>[0]["renderRequest"];
-  renderReview?: Parameters<typeof MessageList>[0]["renderReview"];
 }) {
   const { state, connected, send } = agent;
   const [showKeys, setShowKeys] = useState(false);
@@ -69,7 +63,6 @@ export function ChatPanel({
         <span className="font-semibold tracking-tight">anywhere</span>
         <AgentStatusPill status={status} />
         <div className="ml-auto flex items-center gap-0.5">
-          {extraHeader}
           <IconButton title="API Key" onClick={() => setShowKeys(!showKeys)} pressed={showKeys}>
             <KeyRound className="size-4" />
           </IconButton>
@@ -93,13 +86,21 @@ export function ChatPanel({
         )}
       </header>
 
-      {state && state.models.length > 0 && (
-        <ModelBar
-          model={state.model}
-          models={state.models}
-          disabled={running}
-          onChange={(m) => send({ type: "set_model", provider: m.provider, id: m.id })}
-        />
+      {state && (
+        <div className="flex items-center gap-3 border-b border-white/10 px-3 py-1.5 text-xs">
+          {state.models.length > 0 && (
+            <ModelPicker
+              model={state.model}
+              models={state.models}
+              disabled={running}
+              onChange={(m) => send({ type: "set_model", provider: m.provider, id: m.id })}
+            />
+          )}
+          <ApprovalPicker
+            mode={state.approvalMode}
+            onChange={(mode) => send({ type: "set_approval_mode", mode })}
+          />
+        </div>
       )}
 
       <Notices agent={agent} />
@@ -113,7 +114,7 @@ export function ChatPanel({
           transcript={state.transcript}
           running={running}
           reviews={state.reviews}
-          renderReview={renderReview}
+          renderReview={(review) => <ReviewBadge review={review} />}
           empty={
             needsKey ? (
               <div className="mx-auto max-w-sm rounded-xl border border-white/10 bg-zinc-900 p-5">
@@ -127,11 +128,7 @@ export function ChatPanel({
             )
           }
           footer={
-            <MessageListFooter
-              agent={agent}
-              renderRequest={renderRequest}
-              onRestart={() => send({ type: "restart" })}
-            />
+            <MessageListFooter agent={agent} onRestart={() => send({ type: "restart" })} />
           }
         />
       )}
@@ -149,18 +146,7 @@ export function ChatPanel({
   );
 }
 
-function MessageListFooter({
-  agent,
-  renderRequest,
-  onRestart,
-}: {
-  agent: AgentConnection;
-  renderRequest?: (
-    request: NonNullable<AgentConnection["state"]>["pendingRequests"][number],
-    respond: (response: { value?: string; confirmed?: boolean; cancelled?: boolean }) => void,
-  ) => ReactNode | null;
-  onRestart: () => void;
-}) {
+function MessageListFooter({ agent, onRestart }: { agent: AgentConnection; onRestart: () => void }) {
   const state = agent.state!;
   return (
     <>
@@ -169,7 +155,11 @@ function MessageListFooter({
           agent.send({ type: "ui_response", id: request.id, ...response });
         return (
           <div key={request.id}>
-            {renderRequest?.(request, respond) ?? <DialogCard request={request} onRespond={respond} />}
+            {request.approval ? (
+              <ApprovalCard request={request} onRespond={respond} />
+            ) : (
+              <DialogCard request={request} onRespond={respond} />
+            )}
           </div>
         );
       })}
@@ -201,7 +191,7 @@ function MessageListFooter({
   );
 }
 
-function ModelBar({
+function ModelPicker({
   model,
   models,
   disabled,
@@ -215,8 +205,8 @@ function ModelBar({
   const key = (m: ModelRef) => `${m.provider}/${m.id}`;
   const providers = [...new Set(models.map((m) => m.provider))];
   return (
-    <div className="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs">
-      <span className="text-zinc-500">模型</span>
+    <label className="flex min-w-0 flex-1 items-center gap-1.5">
+      <span className="shrink-0 text-zinc-500">模型</span>
       <select
         value={model ? key(model) : ""}
         disabled={disabled}
@@ -244,7 +234,28 @@ function ModelBar({
           <TriangleAlert className="size-3.5" />
         </span>
       )}
-    </div>
+    </label>
+  );
+}
+
+function ApprovalPicker({ mode, onChange }: { mode: ApprovalMode; onChange: (mode: ApprovalMode) => void }) {
+  return (
+    <label className="flex shrink-0 items-center gap-1.5" title={APPROVAL_MODE_LABELS[mode].description}>
+      <span className="text-zinc-500">审批</span>
+      <select
+        value={mode}
+        onChange={(e) => onChange(e.target.value as ApprovalMode)}
+        className={`rounded border bg-zinc-950 px-2 py-1 outline-none focus:border-sky-500 ${
+          mode === "auto" ? "border-amber-400/40 text-amber-200" : "border-white/10 text-zinc-200"
+        }`}
+      >
+        {APPROVAL_MODES.map((m) => (
+          <option key={m} value={m}>
+            {APPROVAL_MODE_LABELS[m].label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 

@@ -7,6 +7,7 @@
  *   - bash runs in the "Agent Terminal" window (agent/terminal.ts)
  *   - file reads/edits are echoed into that terminal
  *   - computer-use tools see and drive the screen (agent/tools.ts)
+ *   - risky tool calls are approved by the user or a reviewer model (agent/approval.ts)
  * The bridge starts pi with DISPLAY pointing at the desktop the user watches.
  */
 import path from "node:path";
@@ -21,6 +22,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { screenshotGeometry } from "../lib/agent/coords";
+import { registerApprovals } from "./approval";
 import { displaySize } from "./desktop";
 import { AgentTerminal } from "./terminal";
 import { registerDesktopTools } from "./tools";
@@ -39,6 +41,7 @@ How to work:
 - For anything graphical, take a screenshot first, act with click/type_text/press_keys/scroll/drag, then check the screenshot returned after each action.${shot ? `\n- Screenshots are ${shot.width}x${shot.height}; always give coordinates in screenshot pixels.` : ""}
 - Prefer reliable keyboard shortcuts (e.g. ctrl+l in a browser address bar) over hunting for small buttons.
 - If a step needs the user's credentials, a CAPTCHA or a decision only they can make, stop and ask them. They can take over the desktop and hand it back.
+- Some actions may need approval first. If an action is denied, don't retry it unchanged: pick another approach or ask the user.
 - Keep the user informed with short progress updates, and answer in the language the user writes in.`;
 }
 
@@ -73,6 +76,7 @@ export default function anywhere(pi: ExtensionAPI) {
   });
 
   registerDesktopTools(pi, stateDir);
+  registerApprovals(pi);
 
   // Echo file activity into the Agent Terminal so it is visible on the desktop.
   pi.on("tool_result", (event) => {

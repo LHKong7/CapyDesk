@@ -24,6 +24,9 @@ export function Workspace() {
         active: state.status === "running",
         userControl: state.userControl,
         tool: state.status === "running" ? latestTool : null,
+        awaitingApproval: Boolean(
+          latestTool && state.pendingRequests.some((r) => r.approval?.toolCallId === latestTool.toolCallId),
+        ),
         onTakeOver: () => send({ type: "take_over" }),
         onHandBack: () => send({ type: "hand_back" }),
       }

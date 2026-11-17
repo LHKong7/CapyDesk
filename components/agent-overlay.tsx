@@ -21,11 +21,14 @@ interface Layout {
  */
 export function AgentOverlay({
   tool,
+  note,
   desktopWidth,
   desktopHeight,
   containerRef,
 }: {
   tool: ToolRun | null;
+  /** Extra status shown in the caption, e.g. waiting for approval. */
+  note?: string;
   desktopWidth: number;
   desktopHeight: number;
   containerRef: RefObject<HTMLElement | null>;
@@ -119,7 +122,8 @@ export function AgentOverlay({
         <Bot className={`size-4 shrink-0 text-sky-400 ${tool.status === "running" ? "animate-pulse" : ""}`} />
         <span className="shrink-0 font-medium text-zinc-100">{label}</span>
         <span className="truncate text-zinc-400">{summary}</span>
-        {tool.toolName === "bash" && <span className="shrink-0 text-xs text-zinc-500">· Agent 终端</span>}
+        {tool.toolName === "bash" && !note && <span className="shrink-0 text-xs text-zinc-500">· Agent 终端</span>}
+        {note && <span className="shrink-0 text-xs text-amber-300">· {note}</span>}
       </div>
     </div>
   );

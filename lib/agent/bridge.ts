@@ -12,6 +12,7 @@ import path from "node:path";
 
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop } from "../desktop/manager";
+import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import type {
   AgentEvent,
@@ -38,11 +39,6 @@ type Json = Record<string, unknown>;
 export interface AgentClient {
   send(message: ServerMessage): void;
 }
-
-/** Custom session entry the extension appends for every approval decision. */
-export const REVIEW_ENTRY_TYPE = "anywhere-review";
-/** Dialog titles starting with this marker carry a JSON approval request. */
-export const APPROVAL_TITLE_PREFIX = "anywhere-approval:";
 
 const HAND_BACK_PROMPT =
   "我刚才接管了桌面并手动操作过。请先截图查看桌面的当前状态，然后继续完成之前的任务。";
