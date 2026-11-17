@@ -1,14 +1,18 @@
 /**
  * Custom Next.js server.
  *
- * Next.js renders the UI and API routes; this file adds one thing Next can't
- * do on its own: a WebSocket endpoint (`/websockify`) that bridges the
- * browser's noVNC client to the x11vnc server of the headless desktop.
+ * Next.js renders the UI and API routes; this file adds the WebSocket
+ * endpoints Next can't serve on its own:
+ *
+ *   /websockify  bridges the browser's noVNC client to the desktop's x11vnc
+ *   /agent       connects the chat UI to the pi agent (lib/agent/bridge.ts)
  */
 import { createServer } from "node:http";
 
 import next from "next";
 
+import { createAgentSocket } from "./lib/agent/agent-ws";
+import { AgentBridge } from "./lib/agent/bridge";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
 import { allowedOriginsFromEnv } from "./lib/desktop/origin";
 import { createVncProxy } from "./lib/desktop/vnc-proxy";
@@ -25,7 +29,10 @@ async function main() {
   const handle = app.getRequestHandler();
   await app.prepare();
 
-  const vncProxy = createVncProxy({ allowedOrigins: allowedOriginsFromEnv(), log });
+  const allowedOrigins = allowedOriginsFromEnv();
+  const vncProxy = createVncProxy({ allowedOrigins, log });
+  const bridge = new AgentBridge({ log });
+  const agentSocket = createAgentSocket(bridge, { allowedOrigins, log });
 
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
@@ -39,11 +46,14 @@ async function main() {
   // paths that don't match a route, so the two can coexist.
   server.on("upgrade", (req, socket, head) => {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
-    if (pathname !== vncProxy.path) return;
-    vncProxy.handleUpgrade(req, socket, head).catch((err) => {
-      console.error("[anywhere] VNC proxy error", err);
-      socket.destroy();
-    });
+    if (pathname === agentSocket.path) {
+      agentSocket.handleUpgrade(req, socket, head);
+    } else if (pathname === vncProxy.path) {
+      vncProxy.handleUpgrade(req, socket, head).catch((err) => {
+        console.error("[anywhere] VNC proxy error", err);
+        socket.destroy();
+      });
+    }
   });
 
   server.listen(port, host, () => {
@@ -78,8 +88,9 @@ async function main() {
   const shutdown = () => {
     // The desktop is intentionally left running; stop it with `npm run desktop:stop`.
     vncProxy.close();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2_000).unref();
+    agentSocket.close();
+    bridge.shutdown().finally(() => server.close(() => process.exit(0)));
+    setTimeout(() => process.exit(0), 4_000).unref();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

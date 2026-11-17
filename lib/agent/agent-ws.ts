@@ -1,0 +1,102 @@
+/**
+ * `/agent` WebSocket endpoint: JSON messages between the chat UI and the
+ * AgentBridge (see protocol.ts for the message shapes).
+ */
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+
+import { WebSocketServer } from "ws";
+
+import { isAllowedOrigin } from "../desktop/origin";
+import type { AgentBridge } from "./bridge";
+import { AGENT_WEBSOCKET_PATH, APPROVAL_MODES, type ClientMessage, type ServerMessage } from "./protocol";
+
+const MAX_MESSAGE_BYTES = 25 * 1024 * 1024; // room for pasted screenshots
+
+/** Validate the shape of a browser message before it reaches the bridge. */
+export function parseClientMessage(raw: string): ClientMessage | null {
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const str = (value: unknown) => typeof value === "string";
+  switch (data?.type) {
+    case "prompt":
+      if (!str(data.text)) return null;
+      if (data.behavior !== undefined && data.behavior !== "steer" && data.behavior !== "followUp") return null;
+      if (data.images !== undefined) {
+        if (!Array.isArray(data.images)) return null;
+        for (const image of data.images) {
+          if (image?.type !== "image" || !str(image.data) || !/^image\/(png|jpeg|gif|webp)$/.test(image.mimeType)) {
+            return null;
+          }
+        }
+      }
+      return data as ClientMessage;
+    case "abort":
+    case "new_session":
+    case "take_over":
+      return { type: data.type };
+    case "hand_back":
+      return { type: "hand_back", note: str(data.note) ? (data.note as string) : undefined };
+    case "set_model":
+      return str(data.provider) && str(data.id) ? (data as ClientMessage) : null;
+    case "set_approval_mode":
+      return APPROVAL_MODES.includes(data.mode as never) ? (data as ClientMessage) : null;
+    case "set_api_key":
+      return str(data.provider) && str(data.key) ? (data as ClientMessage) : null;
+    case "ui_response":
+      return str(data.id) ? (data as ClientMessage) : null;
+    default:
+      return null;
+  }
+}
+
+export function createAgentSocket(
+  bridge: AgentBridge,
+  { allowedOrigins = [], log = () => {} }: { allowedOrigins?: string[]; log?: (m: string) => void } = {},
+) {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
+
+  wss.on("connection", (ws) => {
+    const client = {
+      send(message: ServerMessage) {
+        if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+      },
+    };
+    const remove = bridge.addClient(client);
+    ws.on("close", remove);
+    ws.on("error", remove);
+    ws.on("message", (data) => {
+      const message = parseClientMessage(data.toString());
+      if (!message) {
+        client.send({ type: "error", message: "Invalid message." });
+        return;
+      }
+      bridge.handle(message).catch((err: Error) => {
+        log(`agent command "${message.type}" failed: ${err.message}`);
+        client.send({ type: "error", message: err.message });
+      });
+    });
+  });
+
+  function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    if (!isAllowedOrigin(req.headers.origin, req.headers.host, allowedOrigins)) {
+      log(`rejected agent connection from origin ${req.headers.origin}`);
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  }
+
+  return {
+    path: AGENT_WEBSOCKET_PATH,
+    handleUpgrade,
+    close: () => {
+      for (const client of wss.clients) client.terminate();
+      wss.close();
+    },
+  };
+}
