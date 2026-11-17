@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { screenshotGeometry } from "../lib/agent/coords";
+import { describeTool } from "../lib/agent/tool-meta";
 import { registerApprovals } from "./approval";
 import { displaySize } from "./desktop";
 import { AgentTerminal } from "./terminal";
@@ -76,7 +77,16 @@ export default function anywhere(pi: ExtensionAPI) {
   });
 
   registerDesktopTools(pi, stateDir);
-  registerApprovals(pi);
+  // Blocked actions never reach the desktop; note them in the Agent Terminal
+  // so someone watching only the desktop still sees what the agent tried.
+  registerApprovals(pi, ({ toolName, input, by, reason }) => {
+    const { label, summary } = describeTool(toolName, input);
+    const what = toolName === "bash" ? `$ ${String(input.command ?? "")}` : `${label} ${summary}`;
+    const who = by === "user" ? "用户拒绝" : "自审拒绝";
+    terminal
+      .note(`\x1b[1;31m[denied]\x1b[0m ${what}\n\x1b[31m  ${who}${reason ? `：${reason}` : ""}\x1b[0m`)
+      .catch(() => {});
+  });
 
   // Echo file activity into the Agent Terminal so it is visible on the desktop.
   pi.on("tool_result", (event) => {
