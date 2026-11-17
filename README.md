@@ -175,6 +175,7 @@ same variables, for example when you click Start in the UI.
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
+| `ANYWHERE_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
 | `HOST` / `PORT`            | `127.0.0.1` / `3000` | Where the web server listens                                  |
 
 With `auto`, the first installed session wins, in this order: Xfce, LXQt,
@@ -197,7 +198,9 @@ by default.
   then open http://localhost:3000 on your laptop.
 - **Exposing it directly:** set `HOST=0.0.0.0`, set `ANYWHERE_VNC_PASSWORD`,
   and put it behind a TLS-terminating reverse proxy that adds its own
-  authentication. The proxy must forward WebSocket upgrades on `/websockify`.
+  authentication. The proxy must forward WebSocket upgrades on `/websockify`
+  and `/agent`. If it is reached by a domain name, list that name in
+  `ANYWHERE_ALLOWED_HOSTS` (for example `ANYWHERE_ALLOWED_HOSTS=desk.example.com`).
 
 The agent runs with the permissions of the user who started the server, and
 web pages or files it reads can try to steer it (prompt injection). Approval
@@ -212,6 +215,10 @@ Built-in protections:
   reject foreign `Origin`s. This stops other websites from driving your
   desktop or agent through your browser (cross-site WebSocket hijacking and
   CSRF).
+- These requests are also refused unless the `Host` is localhost, an IP
+  address, or a name in `ANYWHERE_ALLOWED_HOSTS` / `ANYWHERE_ALLOWED_ORIGINS`.
+  This blocks DNS rebinding, where a website points its own domain at
+  127.0.0.1 to look same-origin.
 - API keys stay on the server. The browser can save a key but never reads one
   back, and keys starting with `!` (which pi would run as a command) are
   rejected.

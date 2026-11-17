@@ -90,6 +90,7 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
   - `meta`：部分状态更新
   - `error`
 - 服务器会检查 Origin（同源，或在 `ANYWHERE_ALLOWED_ORIGINS` 中），并校验收到的每条消息的结构。
+- 同源请求还要求 Host 是 localhost、IP 地址，或在 `ANYWHERE_ALLOWED_HOSTS` 中，用来防止 DNS 重绑定（恶意网站把自己的域名解析到 127.0.0.1，冒充同源）。
 
 ## 数据存放位置
 
