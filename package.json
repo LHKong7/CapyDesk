@@ -5,10 +5,12 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "next build",
-    "start": "NODE_ENV=production tsx server.ts",
+    "build:low-memory": "node scripts/build-low-memory.mjs",
+    "start": "NODE_ENV=production node --import tsx server.ts",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test:providers": "node --import tsx --test scripts/test-providers.ts",
+    "test:memory": "node --import tsx --test scripts/test-memory.ts scripts/test-ui-events.ts lib/agent/message-batcher.test.ts",
     "desktop": "tsx cli/anywhere.ts",
     "desktop:start": "tsx cli/anywhere.ts start",
     "desktop:stop": "tsx cli/anywhere.ts stop",

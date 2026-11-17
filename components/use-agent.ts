@@ -8,20 +8,7 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from "@/lib/agent/protocol";
-import { applyEvent } from "@/lib/agent/transcript";
-
-function reduce(state: AgentSnapshot | null, message: ServerMessage): AgentSnapshot | null {
-  switch (message.type) {
-    case "snapshot":
-      return message.snapshot;
-    case "meta":
-      return state && { ...state, ...message.meta };
-    case "event":
-      return state && { ...state, transcript: applyEvent(state.transcript, message.event) };
-    default:
-      return state;
-  }
-}
+import { createAgentMessageBatcher } from "@/lib/agent/message-batcher";
 
 export interface AgentConnection {
   state: AgentSnapshot | null;
@@ -36,8 +23,8 @@ export interface AgentConnection {
 
 /**
  * Connects to the agent bridge over `/agent`, keeps the shared agent state in
- * sync and reconnects with backoff. Incoming messages are applied once per
- * animation frame so streaming text doesn't re-render on every token.
+ * sync and reconnects with backoff. Incoming messages update one latest state;
+ * React renders at most once per animation frame, with a background-tab timer.
  */
 export function useAgent(): AgentConnection {
   const [state, setState] = useState<AgentSnapshot | null>(null);
@@ -49,15 +36,16 @@ export function useAgent(): AgentConnection {
     let disposed = false;
     let retry = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let frame = 0;
-    let pending: ServerMessage[] = [];
-
-    const flush = () => {
-      frame = 0;
-      const batch = pending;
-      pending = [];
-      setState((current) => batch.reduce(reduce, current));
-    };
+    const batcher = createAgentMessageBatcher(setState, {
+      frame(callback) {
+        const frame = requestAnimationFrame(callback);
+        return () => cancelAnimationFrame(frame);
+      },
+      fallback(callback) {
+        const timer = setTimeout(callback, 100);
+        return () => clearTimeout(timer);
+      },
+    });
 
     const connect = () => {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -65,10 +53,12 @@ export function useAgent(): AgentConnection {
       socketRef.current = socket;
 
       socket.onopen = () => {
+        if (disposed || socketRef.current !== socket) return;
         retry = 0;
         setConnection("open");
       };
       socket.onmessage = (event) => {
+        if (disposed || socketRef.current !== socket) return;
         let message: ServerMessage;
         try {
           message = JSON.parse(event.data);
@@ -79,12 +69,11 @@ export function useAgent(): AgentConnection {
           setError(message.message);
           return;
         }
-        pending.push(message);
-        if (!frame) frame = requestAnimationFrame(flush);
+        batcher.push(message);
       };
       socket.onclose = () => {
-        if (socketRef.current === socket) socketRef.current = null;
-        if (disposed) return;
+        if (disposed || socketRef.current !== socket) return;
+        socketRef.current = null;
         setConnection("lost");
         const delay = Math.min(10_000, 500 * 2 ** retry++);
         retryTimer = setTimeout(connect, delay);
@@ -95,8 +84,10 @@ export function useAgent(): AgentConnection {
     return () => {
       disposed = true;
       clearTimeout(retryTimer);
-      cancelAnimationFrame(frame);
-      socketRef.current?.close();
+      batcher.dispose();
+      const socket = socketRef.current;
+      socketRef.current = null;
+      socket?.close();
     };
   }, []);
 

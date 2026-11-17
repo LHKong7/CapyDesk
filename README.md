@@ -213,6 +213,34 @@ npm run build
 ANYWHERE_AUTOSTART=1 npm start
 ```
 
+For a small-memory build machine, use `npm run build:low-memory`. It generates
+Next's route types, runs the full TypeScript check in a separate process, and
+only then builds the production bundle. This releases the type checker's
+memory before loading Turbopack. The bundle phase uses one static-generation
+worker, worker threads for build plugins, and no persistent Turbopack build
+cache. A failed type check stops the build; the normal `npm run build` retains
+Next's integrated type check. Do not set the runner's internal
+`ANYWHERE_BUILD_TYPECHECKED` flag yourself.
+
+This reduces the build peak, but is not a limit on total process memory.
+On a 2 GiB server also running the desktop, build on a separate Linux machine
+with the same architecture, or enforce resource limits on the entire build
+process group. A Node heap limit alone does not cover Turbopack's native
+allocations or child processes. Run `npm run lint`, `npm run test:providers`
+and `npm run test:memory` before deployment.
+
+Production starts the custom server directly with `node --import tsx`, without
+the extra tsx CLI process. For a lightweight desktop, install with `--minimal`
+and set `ANYWHERE_SESSION=openbox` and `ANYWHERE_RESOLUTION=1280x720x24`.
+The web UI's **服务器默认** resolution respects that setting; an explicitly
+selected or previously saved resolution takes precedence.
+
+Chat streaming omits repeated end-of-turn message batches, retains one latest
+state in background tabs, and reconnects clients whose outgoing stream is
+backed up. Complete conversation text and screenshots are retained, so long
+conversations still grow in memory. Desktop log reads inspect at most the
+last 256 KiB instead of loading the entire log file.
+
 ## Accessing it from another machine
 
 Anyone who can open this page controls the desktop and the agent, and through

@@ -15,7 +15,6 @@ import { startDesktop, withUtf8Locale } from "../desktop/manager";
 import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import type {
-  AgentEvent,
   AgentMeta,
   AgentSnapshot,
   ChatMessage,
@@ -35,6 +34,7 @@ import {
   writeAgentSettings,
 } from "./settings";
 import { applyEvent, emptyTranscript, transcriptFromMessages } from "./transcript";
+import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
 
@@ -244,7 +244,8 @@ export class AgentBridge {
 
   private onPiEvent(event: Json) {
     const type = event.type as string;
-    this.transcript = applyEvent(this.transcript, event as AgentEvent);
+    const uiEvent = toUiEvent(event);
+    if (uiEvent) this.transcript = applyEvent(this.transcript, uiEvent);
 
     switch (type) {
       case "agent_start":
@@ -274,7 +275,7 @@ export class AgentBridge {
         break;
     }
 
-    this.broadcast({ type: "event", event: event as AgentEvent });
+    if (uiEvent) this.broadcast({ type: "event", event: uiEvent });
   }
 
   private onUIRequest(request: Json) {

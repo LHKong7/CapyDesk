@@ -12,6 +12,7 @@ import type { AgentBridge } from "./bridge";
 import { AGENT_WEBSOCKET_PATH, APPROVAL_MODES, type ClientMessage, type ServerMessage } from "./protocol";
 
 const MAX_MESSAGE_BYTES = 25 * 1024 * 1024; // room for pasted screenshots
+const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
 /** Validate the shape of a browser message before it reaches the bridge. */
 export function parseClientMessage(raw: string): ClientMessage | null {
@@ -70,9 +71,29 @@ export function createAgentSocket(
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
   wss.on("connection", (ws) => {
+    let snapshotAllowance = 0;
     const client = {
       send(message: ServerMessage) {
-        if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+        if (ws.readyState !== ws.OPEN) return;
+        const buffered = ws.bufferedAmount;
+        if (buffered <= MAX_BUFFERED_BYTES) snapshotAllowance = 0;
+        if (buffered > MAX_BUFFERED_BYTES + snapshotAllowance) {
+          // Stop queuing for a stalled tab. Let the queued frame drain before
+          // closing; reconnect supplies a fresh snapshot without losing the run.
+          log("agent client is too slow; reconnecting with a fresh snapshot");
+          ws.close(1013, "Client too slow; reconnect for the latest state");
+          return;
+        }
+        const payload = JSON.stringify(message);
+        // A history snapshot may itself exceed the streaming watermark. Give
+        // one in-flight snapshot extra room so its next small delta does not
+        // force a reconnect loop. Further snapshots cannot add more allowance;
+        // release it once the socket drains back to the normal watermark.
+        // The check happens before sending, so one final frame may exceed it.
+        if (message.type === "snapshot" && snapshotAllowance === 0) {
+          snapshotAllowance = Buffer.byteLength(payload);
+        }
+        ws.send(payload);
       },
     };
     const remove = bridge.addClient(client);

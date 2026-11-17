@@ -100,7 +100,7 @@ export function DesktopApp({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending>(null);
   const [actionError, setActionError] = useState<{ message: string; hint?: string } | null>(null);
-  const [resolution, setResolution] = useState<string>("1920x1080");
+  const [resolution, setResolution] = useState<string>("");
 
   const [viewer, setViewer] = useState<ViewerState>({ kind: "connecting" });
   const [connectKey, setConnectKey] = useState(0);
@@ -167,7 +167,7 @@ export function DesktopApp({
     setPending(action);
     setActionError(null);
     try {
-      const next = await postAction(action, action === "start" ? resolution : undefined);
+      const next = await postAction(action, action === "start" ? resolution || undefined : undefined);
       setDesktop(next);
       if (action === "start") {
         reconnects.current = 0;
@@ -401,6 +401,7 @@ export function DesktopApp({
                 disabled={pending !== null}
                 className="mt-1.5 w-full rounded-md border border-white/10 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-sky-500"
               >
+                <option value="">服务器默认</option>
                 {RESOLUTION_PRESETS.map((preset) => (
                   <option key={preset} value={preset}>
                     {preset.replace("x", " × ")}

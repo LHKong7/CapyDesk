@@ -16,6 +16,8 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
+import { tailFile } from "./log-tail";
+
 import {
   KNOWN_SESSIONS,
   resolveConfig,
@@ -283,14 +285,6 @@ function spawnDaemon(
   });
   child.unref();
   return daemon;
-}
-
-function tailFile(file: string, lines: number): string {
-  try {
-    return fs.readFileSync(file, "utf8").trimEnd().split("\n").slice(-lines).join("\n");
-  } catch {
-    return "";
-  }
 }
 
 function describeExit(daemon: Daemon): string {
