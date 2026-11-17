@@ -163,10 +163,12 @@ export class AgentBridge {
       return pi;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const stderr = this.pi?.getStderr();
-      this.setMeta({ status: "error", error: stderr ? `${message}\n${stderr}` : message });
-      await this.pi?.stop();
+      const failed = this.pi;
+      // Detach first so onPiExit doesn't replace this error with "exited unexpectedly".
       this.pi = null;
+      const stderr = failed?.getStderr();
+      this.setMeta({ status: "error", error: stderr ? `${message}\n${stderr}` : message });
+      await failed?.stop();
       throw err;
     }
   }
@@ -201,7 +203,7 @@ export class AgentBridge {
     this.transcript = transcriptFromMessages(messages ?? []);
     this.meta = {
       ...this.meta,
-      model: state.model ? toModelRef(state.model as Json) : null,
+      model: usableModel(state.model as Json | undefined, modelRefs),
       models: modelRefs,
       configuredProviders: [...new Set(modelRefs.map((m) => m.provider))],
       sessionId: typeof state.sessionId === "string" ? state.sessionId : undefined,
@@ -445,6 +447,17 @@ function toModelRef(model: Json): ModelRef {
     id: String(model.id),
     images: Array.isArray(input) ? input.includes("image") : undefined,
   };
+}
+
+/**
+ * The session's model, if it can actually be used. Without credentials pi
+ * reports a placeholder ({ provider: "unknown" }); treat any model that is not
+ * among the available (credentialed) ones as none, so the UI asks for a key.
+ */
+function usableModel(model: Json | undefined, available: ModelRef[]): ModelRef | null {
+  if (!model) return null;
+  const ref = toModelRef(model);
+  return available.some((m) => m.provider === ref.provider && m.id === ref.id) ? ref : null;
 }
 
 function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
