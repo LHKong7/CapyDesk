@@ -26,6 +26,8 @@ function reduce(state: AgentSnapshot | null, message: ServerMessage): AgentSnaps
 export interface AgentConnection {
   state: AgentSnapshot | null;
   connected: boolean;
+  /** "connecting" until the first attempt succeeds or fails; "lost" while reconnecting. */
+  connection: "connecting" | "open" | "lost";
   /** Last error reported for a command sent from this tab. */
   error: string | null;
   clearError(): void;
@@ -39,7 +41,7 @@ export interface AgentConnection {
  */
 export function useAgent(): AgentConnection {
   const [state, setState] = useState<AgentSnapshot | null>(null);
-  const [connected, setConnected] = useState(false);
+  const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
   const [error, setError] = useState<string | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
 
@@ -64,7 +66,7 @@ export function useAgent(): AgentConnection {
 
       socket.onopen = () => {
         retry = 0;
-        setConnected(true);
+        setConnection("open");
       };
       socket.onmessage = (event) => {
         let message: ServerMessage;
@@ -82,8 +84,8 @@ export function useAgent(): AgentConnection {
       };
       socket.onclose = () => {
         if (socketRef.current === socket) socketRef.current = null;
-        setConnected(false);
         if (disposed) return;
+        setConnection("lost");
         const delay = Math.min(10_000, 500 * 2 ** retry++);
         retryTimer = setTimeout(connect, delay);
       };
@@ -110,5 +112,5 @@ export function useAgent(): AgentConnection {
 
   const clearError = useCallback(() => setError(null), []);
 
-  return { state, connected, error, clearError, send };
+  return { state, connected: connection === "open", connection, error, clearError, send };
 }
