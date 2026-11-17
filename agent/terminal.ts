@@ -7,7 +7,7 @@
  * Jobs are handed to agent/terminal-runner.sh through files and a FIFO.
  */
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -66,23 +66,34 @@ export class AgentTerminal {
     fs.mkdirSync(this.jobDir, { recursive: true });
     if (!fs.existsSync(this.fifo)) await exec("mkfifo", ["-m", "600", this.fifo]);
 
-    const exists = await this.tmux("has-session", "-t", SESSION).then(
+    let exists = await this.tmux("has-session", "-t", SESSION).then(
       () => true,
       () => false,
     );
+    // The tmux session outlives the server. If it runs an older runner script
+    // (e.g. after an update), replace it so fixes to the runner take effect.
+    const version = createHash("sha1").update(fs.readFileSync(this.runnerPath)).digest("hex").slice(0, 12);
+    if (exists) {
+      const running = await this.tmux("show-options", "-v", "-t", SESSION, "@anywhere_runner").catch(() => "");
+      if (running.trim() !== version) {
+        await this.tmux("kill-session", "-t", SESSION).catch(() => {});
+        exists = false;
+      }
+    }
     if (!exists) {
       await this.tmux(
         "new-session", "-d", "-s", SESSION, "-x", "120", "-y", "34",
         `bash ${shellQuote(this.runnerPath)} ${shellQuote(this.jobDir)}`,
       );
+      await this.tmux("set-option", "-t", SESSION, "@anywhere_runner", version);
       await this.tmux("set-option", "-t", SESSION, "status", "off");
       await this.tmux("set-option", "-t", SESSION, "history-limit", "20000");
       await this.tmux("set-option", "-t", SESSION, "mouse", "on");
     }
 
     const clients = await this.tmux("list-clients", "-t", SESSION).catch(() => "");
-    if (!clients.trim()) {
-      this.openWindow();
+    // Without a terminal emulator there is no window to wait for; don't stall every command.
+    if (!clients.trim() && this.openWindow()) {
       for (let i = 0; i < 40; i++) {
         await sleep(100);
         if ((await this.tmux("list-clients", "-t", SESSION).catch(() => "")).trim()) break;
@@ -90,11 +101,15 @@ export class AgentTerminal {
     }
   }
 
-  private openWindow() {
+  /** Open a terminal window attached to the session. False if no emulator is installed. */
+  private openWindow(): boolean {
     const attach = ["tmux", "-u", "-L", TMUX_SOCKET, "attach", "-t", SESSION];
     const [command, args] = which("xfce4-terminal")
       ? ["xfce4-terminal", [`--title=${WINDOW_TITLE}`, "--geometry=120x34+40+60", "--hide-menubar", "-x", ...attach]]
-      : ["xterm", ["-T", WINDOW_TITLE, "-geometry", "120x34+40+60", "-fa", "Monospace", "-fs", "10", "-e", ...attach]];
+      : which("xterm")
+        ? ["xterm", ["-T", WINDOW_TITLE, "-geometry", "120x34+40+60", "-fa", "Monospace", "-fs", "10", "-e", ...attach]]
+        : [null, []];
+    if (!command) return false;
     const child = spawn(command, args as string[], {
       detached: true,
       stdio: "ignore",
@@ -104,9 +119,10 @@ export class AgentTerminal {
       /* no terminal emulator; commands still run, just not visibly */
     });
     child.unref();
+    return true;
   }
 
-  /** Hand a job id to the runner. The FIFO only accepts writers while the runner is reading. */
+  /** Hand a job id to the runner. The runner holds the FIFO open, so ENXIO means it is gone. */
   private async submit(id: string) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const deadline = Date.now() + 3_000;
