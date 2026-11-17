@@ -126,8 +126,10 @@ export async function scroll(x: number, y: number, direction: ScrollDirection, a
 
 export async function typeText(text: string) {
   // Type in chunks so long text doesn't hit argument limits or xdotool hiccups.
-  for (let i = 0; i < text.length; i += 200) {
-    await xdotool("type", "--clearmodifiers", "--delay", "8", "--", text.slice(i, i + 200));
+  // Split by code point so emoji and other surrogate pairs are never cut in half.
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i += 200) {
+    await xdotool("type", "--clearmodifiers", "--delay", "8", "--", chars.slice(i, i + 200).join(""));
   }
 }
 

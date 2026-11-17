@@ -114,6 +114,15 @@ export function applyEvent(state: TranscriptState, event: AgentEvent): Transcrip
       const messages = state.messages.slice();
       if (state.openIndex !== null) messages[state.openIndex] = event.message;
       else messages.push(event.message);
+      // The toolResult message now holds the result (and any screenshot), and
+      // the UI prefers it; don't keep a second copy in `tools` for every tab.
+      const id = event.message.role === "toolResult" ? event.message.toolCallId : undefined;
+      const run = id ? state.tools[id] : undefined;
+      if (id && run?.result) {
+        const { result: _dropped, ...rest } = run;
+        void _dropped;
+        return { ...state, messages, openIndex: null, tools: { ...state.tools, [id]: rest } };
+      }
       return { ...state, messages, openIndex: null };
     }
     case "tool_execution_start": {
