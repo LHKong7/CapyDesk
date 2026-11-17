@@ -147,3 +147,23 @@ test("effect cleanup cancels work and ignores late callbacks and messages", () =
   assert.equal(published.length, 1);
   assert.equal(published[0]?.sessionId, "replacement");
 });
+
+test("history responses never replace or schedule a render of the live transcript", () => {
+  const scheduler = fakeScheduler();
+  const published: (AgentSnapshot | null)[] = [];
+  const batcher = createAgentMessageBatcher((state) => published.push(state), scheduler);
+  batcher.push({ type: "snapshot", snapshot: snapshot("live") });
+  next(scheduler.frames)();
+  batcher.push({
+    type: "history_page",
+    requestId: "old-page",
+    epoch: "first",
+    page: { messages: [{ id: "old", role: "user", content: "historical" }], reviews: {}, olderCursor: null },
+  });
+  batcher.push({ type: "history_error", requestId: "old-page", epoch: "first", message: "page unavailable" });
+  assert.equal(scheduler.frames.size, 0);
+  assert.equal(scheduler.timers.size, 0);
+  assert.equal(published.length, 1);
+  assert.equal(messageText(published[0]!.transcript.messages[0]), "live");
+  batcher.dispose();
+});

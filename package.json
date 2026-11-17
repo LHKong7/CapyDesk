@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test:providers": "node --import tsx --test scripts/test-providers.ts",
     "test:memory": "node --import tsx --test scripts/test-memory.ts scripts/test-ui-events.ts lib/agent/message-batcher.test.ts",
+    "test:history": "node --import tsx --test scripts/test-history-*.ts lib/agent/history-controller.test.ts",
     "desktop": "tsx cli/anywhere.ts",
     "desktop:start": "tsx cli/anywhere.ts start",
     "desktop:stop": "tsx cli/anywhere.ts stop",

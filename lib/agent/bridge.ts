@@ -9,16 +9,21 @@
  */
 import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale } from "../desktop/manager";
 import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
 import { PiProcess } from "./pi-process";
+import { HistoryMedia } from "./history-media";
+import { SessionHistory } from "./history-store";
 import type {
+  AgentEvent,
   AgentMeta,
   AgentSnapshot,
   ChatMessage,
   ClientMessage,
+  HistoryPage,
   ModelRef,
   ReviewRecord,
   ServerMessage,
@@ -55,6 +60,11 @@ export class AgentBridge {
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
+  private history: SessionHistory | null = null;
+  private readonly media = new HistoryMedia(resolveStateDir());
+  private readonly historyRequests = new WeakSet<AgentClient>();
+  private eventRevision = 0;
+  private refreshRevision = 0;
   private interruptedByTakeOver = false;
   private readonly log: (message: string) => void;
   private meta: AgentMeta;
@@ -117,6 +127,7 @@ export class AgentBridge {
   // -------------------------------------------------------------------------
 
   private ensureStarted(): Promise<PiProcess> {
+    if (this.starting) return this.starting;
     if (this.pi?.alive) return Promise.resolve(this.pi);
     if (!this.starting) {
       this.starting = this.startPi().finally(() => {
@@ -153,8 +164,8 @@ export class AgentBridge {
           ANYWHERE_STATE_DIR: stateDir,
         },
       });
-      pi.on("event", (event) => this.onPiEvent(event));
-      pi.on("ui_request", (request) => this.onUIRequest(request));
+      pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
+      pi.on("ui_request", (request) => { if (this.pi === pi) this.onUIRequest(request); });
       pi.on("exit", (exit) => this.onPiExit(pi, exit.stderr, exit.code));
       pi.start();
       this.pi = pi;
@@ -188,36 +199,99 @@ export class AgentBridge {
   }
 
   private async restartPi() {
+    while (this.starting) await this.starting;
     // Mark the whole restart busy, including the time spent stopping the old process.
     this.setMeta({ status: "starting", error: undefined });
     const old = this.pi;
     this.pi = null;
-    await old?.stop();
-    await this.ensureStarted();
+    this.starting = (async () => {
+      await old?.stop();
+      return this.startPi();
+    })().finally(() => { this.starting = null; });
+    await this.starting;
   }
 
   /** Pull state, models and messages from pi and push a fresh snapshot. */
   private async refreshFromPi(pi: PiProcess) {
+    const refresh = ++this.refreshRevision;
+    const revision = this.eventRevision;
     const state = await pi.send<Json>({ type: "get_state" }, 30_000);
     const { models } = await pi.send<{ models: Json[] }>({ type: "get_available_models" });
-    const { messages } = await pi.send<{ messages: ChatMessage[] }>({ type: "get_messages" });
-    const { entries } = await pi.send<{ entries: Json[] }>({ type: "get_entries" });
 
-    this.sessionFile = typeof state.sessionFile === "string" ? state.sessionFile : undefined;
+    const sessionFile = typeof state.sessionFile === "string" ? state.sessionFile : undefined;
+    const sessionId = typeof state.sessionId === "string" ? state.sessionId : undefined;
+    const history = sessionFile && sessionId ? new SessionHistory(sessionFile, sessionId) : null;
+    const page = history ? await this.latestHistoryPage(pi, history) : emptyHistoryPage();
+    if (this.pi !== pi || this.refreshRevision !== refresh) return;
+    this.sessionFile = sessionFile;
+    this.history = history;
     const modelRefs = (models ?? []).map(toModelRef);
-    this.transcript = transcriptFromMessages(messages ?? []);
+    const changed = revision !== this.eventRevision;
+    if (!changed) this.transcript = transcriptFromMessages(page.messages);
     this.meta = {
       ...this.meta,
       model: usableModel(state.model as Json | undefined, modelRefs),
       models: modelRefs,
       configuredProviders: [...new Set(modelRefs.map((m) => m.provider))],
       customProviders: readCustomProviders(),
-      sessionId: typeof state.sessionId === "string" ? state.sessionId : undefined,
-      reviews: reviewsFromEntries(entries ?? []),
+      sessionId,
+      history: history ? { epoch: history.epoch, hasEarlier: changed || Boolean(page.olderCursor) } : undefined,
+      reviews: changed ? { ...page.reviews, ...this.meta.reviews } : page.reviews,
       queue: { steering: [], followUp: [] },
       pendingRequests: [],
     };
+    this.pruneReviews();
     this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
+  }
+
+  private projectPage(page: HistoryPage): HistoryPage {
+    return { ...page, messages: page.messages.map((message) => this.media.projectMessage(message)) };
+  }
+
+  private async latestHistoryPage(pi: PiProcess, history: SessionHistory): Promise<HistoryPage> {
+    const since = await history.lastEntryId();
+    // A durable cursor avoids serializing all prior messages/images just to
+    // discover the current branch. This RPC is also a persistence barrier.
+    const result = await pi.send<{ entries: Json[]; leafId: string | null }>({
+      type: "get_entries", ...(since ? { since } : {}),
+    });
+    if (!since && !result.entries.some((entry) => entry.type === "message" || entry.type === "custom_message")) {
+      return emptyHistoryPage(); // New sessions have only in-memory setup entries.
+    }
+    return this.projectPage(await history.page({ leafId: result.leafId }));
+  }
+
+  private async refreshSettledHistory() {
+    const pi = this.pi;
+    const history = this.history;
+    const revision = this.eventRevision;
+    if (!pi || !history || this.starting || this.meta.status !== "idle") return;
+    try {
+      const page = await this.latestHistoryPage(pi, history);
+      // A new prompt/session can start while disk I/O is pending. Never replace
+      // its live deltas with a snapshot from an earlier revision.
+      if (this.pi !== pi || this.history !== history || revision !== this.eventRevision || this.meta.status !== "idle") return;
+      this.transcript = transcriptFromMessages(page.messages);
+      this.meta = { ...this.meta, reviews: page.reviews, history: { epoch: history.epoch, hasEarlier: Boolean(page.olderCursor) } };
+      this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
+    } catch (error) {
+      this.log(`could not refresh history: ${(error as Error).message}`);
+      // The live transcript and task result remain available if history fails.
+      this.notify("warning", "历史记录暂时无法读取，当前聊天仍可继续。");
+    }
+  }
+
+  private pruneReviews() {
+    const keep = new Set(Object.keys(this.transcript.tools));
+    for (const message of this.transcript.messages) {
+      if (message.toolCallId) keep.add(message.toolCallId);
+      if (Array.isArray(message.content)) {
+        for (const block of message.content) if (block.type === "toolCall") keep.add(block.id);
+      }
+    }
+    for (const request of this.meta.pendingRequests) if (request.approval) keep.add(request.approval.toolCallId);
+    const entries = Object.entries(this.meta.reviews).filter(([id]) => keep.has(id));
+    if (entries.length !== Object.keys(this.meta.reviews).length) this.setMeta({ reviews: Object.fromEntries(entries) });
   }
 
   private async applySavedModel(pi: PiProcess) {
@@ -243,16 +317,31 @@ export class AgentBridge {
   // -------------------------------------------------------------------------
 
   private onPiEvent(event: Json) {
+    this.eventRevision++;
     const type = event.type as string;
-    const uiEvent = toUiEvent(event);
+    let uiEvent = toUiEvent(event);
+    if (uiEvent) {
+      try {
+        uiEvent = this.media.projectEvent(uiEvent);
+      } catch {
+        uiEvent = withoutImages(uiEvent);
+        this.notify("warning", "图片暂时无法缓存，原图仍保存在会话记录中。");
+      }
+      if (uiEvent.type === "message_start") {
+        uiEvent = { ...uiEvent, message: { ...uiEvent.message, id: `live-${randomUUID()}` } };
+      } else if (uiEvent.type === "message_end") {
+        const id = this.transcript.openIndex === null ? undefined : this.transcript.messages[this.transcript.openIndex]?.id;
+        uiEvent = { ...uiEvent, message: { ...uiEvent.message, id: id ?? `live-${randomUUID()}` } };
+      }
+    }
     if (uiEvent) this.transcript = applyEvent(this.transcript, uiEvent);
 
     switch (type) {
       case "agent_start":
-        if (this.meta.status !== "running") this.setMeta({ status: "running" });
+        if (!this.starting && this.meta.status !== "running") this.setMeta({ status: "running" });
         break;
       case "agent_settled":
-        this.setMeta({ status: "idle", pendingRequests: [] });
+        this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
         break;
       case "queue_update":
         this.setMeta({
@@ -276,6 +365,8 @@ export class AgentBridge {
     }
 
     if (uiEvent) this.broadcast({ type: "event", event: uiEvent });
+    this.pruneReviews();
+    if (type === "agent_settled") void this.refreshSettledHistory();
   }
 
   private onUIRequest(request: Json) {
@@ -342,8 +433,30 @@ export class AgentBridge {
   // Commands from the browser
   // -------------------------------------------------------------------------
 
-  async handle(message: ClientMessage): Promise<void> {
+  async handle(message: ClientMessage, client?: AgentClient): Promise<void> {
     switch (message.type) {
+      case "load_history": {
+        if (!client) throw new Error("历史分页需要聊天连接。");
+        const history = this.history;
+        const pi = this.pi;
+        const fail = (error: string) => client.send({ type: "history_error", requestId: message.requestId, epoch: message.epoch, message: error });
+        if (!history || !pi || history.epoch !== message.epoch) return fail("聊天已切换，请重新打开历史记录。");
+        if (this.historyRequests.has(client)) return fail("历史记录正在加载，请稍后重试。");
+        this.historyRequests.add(client);
+        try {
+          const page = message.cursor
+            ? this.projectPage(await history.page({ cursor: message.cursor }))
+            : await this.latestHistoryPage(pi, history);
+          if (this.history !== history || this.pi !== pi) return fail("聊天已切换，请重新打开历史记录。");
+          client.send({ type: "history_page", requestId: message.requestId, epoch: history.epoch, page });
+        } catch (error) {
+          this.log(`could not load history page: ${error instanceof Error ? error.message : String(error)}`);
+          fail("无法读取历史记录，请返回最新后重新浏览历史。");
+        } finally {
+          this.historyRequests.delete(client);
+        }
+        return;
+      }
       case "prompt": {
         const text = message.text.trim();
         if (!text && !message.images?.length) return;
@@ -372,13 +485,24 @@ export class AgentBridge {
         return;
       }
       case "new_session": {
-        const pi = await this.ensureStarted();
-        this.cancelPendingRequests();
-        if (this.meta.status === "running") await pi.send({ type: "abort" });
-        await pi.send({ type: "new_session" });
-        await this.refreshFromPi(pi);
-        // A new session starts on pi's default model; keep the one picked in the UI.
-        await this.applySavedModel(pi);
+        let pi = await this.ensureStarted();
+        while (this.starting) pi = await this.starting;
+        const wasRunning = this.meta.status === "running";
+        this.setMeta({ status: "starting" });
+        this.starting = (async () => {
+          this.cancelPendingRequests();
+          if (wasRunning) await pi.send({ type: "abort" });
+          await pi.send({ type: "new_session" });
+          await this.refreshFromPi(pi);
+          // A new session starts on pi's default model; keep the selected model.
+          await this.applySavedModel(pi);
+          this.setMeta({ status: "idle" });
+          return pi;
+        })().catch((error) => {
+          this.setMeta({ status: "error", error: (error as Error).message });
+          throw error;
+        }).finally(() => { this.starting = null; });
+        await this.starting;
         return;
       }
       case "set_model": {
@@ -484,11 +608,15 @@ function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
   return data && typeof data.toolCallId === "string" ? data : null;
 }
 
-function reviewsFromEntries(entries: Json[]): Record<string, ReviewRecord> {
-  const reviews: Record<string, ReviewRecord> = {};
-  for (const entry of entries) {
-    const review = reviewFromEntry(entry);
-    if (review) reviews[review.toolCallId] = review;
-  }
-  return reviews;
+function emptyHistoryPage(): HistoryPage {
+  return { messages: [], reviews: {}, olderCursor: null };
+}
+
+function withoutImages(event: AgentEvent): AgentEvent {
+  const content = (blocks: ChatMessage["content"]): ChatMessage["content"] => typeof blocks === "string" ? blocks
+    : blocks.map((block) => block.type === "image" ? { type: "text" as const, text: "[图片暂时无法加载]" } : block);
+  if (event.type === "message_start" || event.type === "message_end") return { ...event, message: { ...event.message, content: content(event.message.content) } };
+  if (event.type === "tool_execution_end") return { ...event, result: event.result && { ...event.result, content: content(event.result.content ?? []) as Exclude<ChatMessage["content"], string> } };
+  if (event.type === "tool_execution_update") return { ...event, partialResult: event.partialResult && { ...event.partialResult, content: content(event.partialResult.content ?? []) as Exclude<ChatMessage["content"], string> } };
+  return event;
 }

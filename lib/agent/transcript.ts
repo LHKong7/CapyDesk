@@ -18,7 +18,52 @@ export function emptyTranscript(): TranscriptState {
 }
 
 export function transcriptFromMessages(messages: ChatMessage[]): TranscriptState {
-  return { messages, openIndex: null, tools: {} };
+  return boundTranscript({ messages, openIndex: null, tools: {} });
+}
+
+export const LIVE_MESSAGE_LIMIT = 40;
+export const LIVE_TEXT_BUDGET = 1024 * 1024;
+const messageSizes = new WeakMap<ChatMessage, number>();
+
+/** A soft budget: keep a whole tool-call/result group and any active work. */
+export function boundTranscript(state: TranscriptState): TranscriptState {
+  const { messages } = state;
+  let bytes = 0;
+  const sizes = messages.map((message) => {
+    let size = messageSizes.get(message);
+    if (size === undefined) {
+      size = JSON.stringify(message).length * 2;
+      messageSizes.set(message, size);
+    }
+    bytes += size;
+    return size;
+  });
+  const active = new Set(Object.values(state.tools).filter((tool) => tool.status === "running").map((tool) => tool.toolCallId));
+  let pinned = state.openIndex ?? messages.length;
+  messages.forEach((message, index) => {
+    if (Array.isArray(message.content) && message.content.some((block) => block.type === "toolCall" && active.has(block.id))) {
+      pinned = Math.min(pinned, index);
+    }
+  });
+  let start = 0;
+  while (messages.length - start > LIVE_MESSAGE_LIMIT || bytes > LIVE_TEXT_BUDGET) {
+    let next = start + 1;
+    while (next < messages.length && messages[next].role === "toolResult") next++;
+    if (next >= messages.length || next > pinned) break;
+    for (let i = start; i < next; i++) bytes -= sizes[i];
+    start = next;
+  }
+  const kept = start ? messages.slice(start) : messages;
+  const referenced = new Set(active);
+  for (const message of kept) {
+    if (message.toolCallId) referenced.add(message.toolCallId);
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) if (block.type === "toolCall") referenced.add(block.id);
+    }
+  }
+  const tools = Object.fromEntries(Object.entries(state.tools).filter(([id]) => referenced.has(id)));
+  if (!start && Object.keys(tools).length === Object.keys(state.tools).length) return state;
+  return { ...state, messages: kept, tools, openIndex: state.openIndex === null ? null : state.openIndex - start };
 }
 
 /** Streaming tool calls carry their partial JSON arguments here until complete. */
@@ -96,6 +141,14 @@ function applyStreamEvent(message: ChatMessage, event: AssistantStreamEvent): Ch
 }
 
 export function applyEvent(state: TranscriptState, event: AgentEvent): TranscriptState {
+  const next = applyRawEvent(state, event);
+  // The open message/tool is pinned anyway. Measuring its whole growing JSON
+  // on every token makes streaming quadratic; budget it at message boundaries.
+  return event.type === "message_update" || event.type === "tool_execution_update"
+    ? next : boundTranscript(next);
+}
+
+function applyRawEvent(state: TranscriptState, event: AgentEvent): TranscriptState {
   switch (event.type) {
     case "message_start": {
       const messages = [...state.messages, cloneMessage(event.message)];

@@ -9,6 +9,7 @@ import {
   type ServerMessage,
 } from "@/lib/agent/protocol";
 import { createAgentMessageBatcher } from "@/lib/agent/message-batcher";
+import { createHistoryController, EMPTY_HISTORY_VIEW, type HistoryView } from "@/lib/agent/history-controller";
 
 export interface AgentConnection {
   state: AgentSnapshot | null;
@@ -19,6 +20,12 @@ export interface AgentConnection {
   error: string | null;
   clearError(): void;
   send(message: ClientMessage): boolean;
+  history: HistoryView;
+  browseHistory(): void;
+  loadEarlierHistory(): void;
+  loadNewerHistory(): void;
+  retryHistory(): void;
+  returnToLatest(): void;
 }
 
 /**
@@ -30,12 +37,21 @@ export function useAgent(): AgentConnection {
   const [state, setState] = useState<AgentSnapshot | null>(null);
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryView>(EMPTY_HISTORY_VIEW);
   const socketRef = useRef<WebSocket | null>(null);
+  const historyRef = useRef<ReturnType<typeof createHistoryController> | null>(null);
 
   useEffect(() => {
     let disposed = false;
     let retry = 0;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const historyController = createHistoryController(setHistory, (request) => {
+      const socket = socketRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify(request));
+      return true;
+    });
+    historyRef.current = historyController;
     const batcher = createAgentMessageBatcher(setState, {
       frame(callback) {
         const frame = requestAnimationFrame(callback);
@@ -69,11 +85,20 @@ export function useAgent(): AgentConnection {
           setError(message.message);
           return;
         }
+        if (message.type === "history_page" || message.type === "history_error") {
+          historyController.receive(message);
+          return;
+        }
+        if (message.type === "snapshot") historyController.setEpoch(message.snapshot.history?.epoch);
+        else if (message.type === "meta" && message.meta.history) {
+          historyController.setEpoch(message.meta.history.epoch);
+        }
         batcher.push(message);
       };
       socket.onclose = () => {
         if (disposed || socketRef.current !== socket) return;
         socketRef.current = null;
+        historyController.disconnect();
         setConnection("lost");
         const delay = Math.min(10_000, 500 * 2 ** retry++);
         retryTimer = setTimeout(connect, delay);
@@ -85,6 +110,8 @@ export function useAgent(): AgentConnection {
       disposed = true;
       clearTimeout(retryTimer);
       batcher.dispose();
+      historyController.dispose();
+      if (historyRef.current === historyController) historyRef.current = null;
       const socket = socketRef.current;
       socketRef.current = null;
       socket?.close();
@@ -98,10 +125,19 @@ export function useAgent(): AgentConnection {
       return false;
     }
     socket.send(JSON.stringify(message));
+    if (message.type === "prompt" || message.type === "new_session") historyRef.current?.returnToLatest();
     return true;
   }, []);
 
   const clearError = useCallback(() => setError(null), []);
+  const browseHistory = useCallback(() => historyRef.current?.browse(), []);
+  const loadEarlierHistory = useCallback(() => historyRef.current?.earlier(), []);
+  const loadNewerHistory = useCallback(() => historyRef.current?.newer(), []);
+  const retryHistory = useCallback(() => historyRef.current?.retry(), []);
+  const returnToLatest = useCallback(() => historyRef.current?.returnToLatest(), []);
 
-  return { state, connected: connection === "open", connection, error, clearError, send };
+  return {
+    state, connected: connection === "open", connection, error, clearError, send,
+    history, browseHistory, loadEarlierHistory, loadNewerHistory, retryHistory, returnToLatest,
+  };
 }

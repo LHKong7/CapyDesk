@@ -85,7 +85,8 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
   - `ui_response`
   - `take_over`、`hand_back`
 - **服务器 → 浏览器**：
-  - `snapshot`：完整状态
+  - `snapshot`：当前状态和有界的最新消息窗口（约 40 条 / 1 MiB 文本，保留完整工具调用组）
+  - `load_history` / `history_page`：按会话 epoch 和游标定向读取更早的一页，不覆盖实时状态。图片通过同源 URL 按需读取；浏览器只保留一个历史页。pi 本身仍持有完整会话条目，因此总内存并非硬上限。
   - `event`：pi 的原始事件
   - `meta`：部分状态更新
   - `error`

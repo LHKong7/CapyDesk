@@ -57,6 +57,11 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       if (typeof config.contextWindow !== "number" || typeof config.maxTokens !== "number") return null;
       return data as ClientMessage;
     }
+    case "load_history":
+      return typeof data.requestId === "string" && data.requestId.length > 0 && data.requestId.length <= 128
+        && typeof data.epoch === "string" && data.epoch.length > 0 && data.epoch.length <= 128
+        && (data.cursor === undefined || (typeof data.cursor === "string" && data.cursor.length <= 4096))
+        ? data as ClientMessage : null;
     case "ui_response":
       return str(data.id) ? (data as ClientMessage) : null;
     default:
@@ -105,7 +110,7 @@ export function createAgentSocket(
         client.send({ type: "error", message: "无效的消息。" });
         return;
       }
-      bridge.handle(message).catch((err: Error) => {
+      bridge.handle(message, client).catch((err: Error) => {
         log(`agent command "${message.type}" failed: ${err.message}`);
         client.send({ type: "error", message: err.message });
       });

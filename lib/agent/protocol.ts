@@ -24,10 +24,12 @@ export const APPROVAL_MODES: ApprovalMode[] = ["user", "agent", "auto"];
 
 export type AgentStatus = "stopped" | "starting" | "idle" | "running" | "error";
 
-export type ContentBlock = TextContent | ThinkingContent | ImageContent | ToolCall;
+export type ContentBlock = TextContent | ThinkingContent | (ImageContent & { url?: string }) | ToolCall;
 
 /** A transcript message as pi reports it (user, assistant, toolResult, custom, …). */
 export interface ChatMessage {
+  /** Stable session entry id, or a temporary id until the live message is persisted. */
+  id?: string;
   role: string;
   content: string | ContentBlock[];
   timestamp?: number;
@@ -101,6 +103,7 @@ export interface AgentMeta {
   /** Editable endpoint/model metadata; never includes credentials. */
   customProviders: CustomProviderConfig[];
   sessionId?: string;
+  history?: { epoch: string; hasEarlier: boolean };
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
 }
 
@@ -115,6 +118,12 @@ export interface AgentSnapshot extends AgentMeta {
   transcript: TranscriptState;
 }
 
+export interface HistoryPage {
+  messages: ChatMessage[];
+  reviews: Record<string, ReviewRecord>;
+  olderCursor: string | null;
+}
+
 // --- browser -> server -------------------------------------------------------
 
 export type ClientMessage =
@@ -122,6 +131,7 @@ export type ClientMessage =
   | { type: "abort" }
   | { type: "restart" }
   | { type: "new_session" }
+  | { type: "load_history"; requestId: string; epoch: string; cursor?: string }
   | { type: "set_model"; provider: string; id: string }
   | { type: "set_approval_mode"; mode: ApprovalMode }
   | { type: "set_api_key"; provider: string; key: string }
@@ -142,6 +152,8 @@ export type ServerMessage =
   | { type: "snapshot"; snapshot: AgentSnapshot }
   | { type: "event"; event: AgentEvent }
   | { type: "meta"; meta: Partial<AgentMeta> }
+  | { type: "history_page"; requestId: string; epoch: string; page: HistoryPage }
+  | { type: "history_error"; requestId: string; epoch: string; message: string }
   | { type: "error"; message: string };
 
 /**

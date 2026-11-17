@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agent";
 import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef } from "@/lib/agent/protocol";
@@ -45,6 +45,12 @@ export function ChatPanel({
     connection === "connecting" ? "connecting" : !connected ? "offline" : (state?.status ?? "starting");
   const running = status === "running";
   const needsKey = state !== null && !state.model && (status === "idle" || status === "error");
+  const historyPage = agent.history.active ? agent.history.page : null;
+  const historyTranscript = useMemo(
+    () => historyPage && { messages: historyPage.messages, openIndex: null, tools: {} },
+    [historyPage],
+  );
+  const hasLiveFooter = state && (state.pendingRequests.length > 0 || state.status === "error" || state.userControl);
 
   // Follow the restart through status changes (state adjusted during render).
   const [seen, setSeen] = useState({ status, error: agent.error });
@@ -141,12 +147,25 @@ export function ChatPanel({
         </div>
       ) : (
         <MessageList
-          transcript={state.transcript}
+          transcript={historyTranscript ?? state.transcript}
           running={running}
-          reviews={state.reviews}
+          historical={Boolean(historyPage)}
+          reviews={historyPage?.reviews ?? state.reviews}
+          history={{
+            view: agent.history,
+            available: Boolean(state.history && (state.history.hasEarlier || state.transcript.messages.length)),
+            connected,
+            onBrowse: agent.browseHistory,
+            onEarlier: agent.loadEarlierHistory,
+            onNewer: agent.loadNewerHistory,
+            onRetry: agent.retryHistory,
+            onLatest: agent.returnToLatest,
+          }}
           renderReview={(review) => <ReviewBadge review={review} />}
           empty={
-            needsKey ? (
+            historyPage ? (
+              <p className="py-8 text-center text-xs text-zinc-500">暂无可显示的历史记录。</p>
+            ) : needsKey ? (
               <div className="mx-auto max-w-sm rounded-xl border border-white/10 bg-zinc-900 p-5">
                 <ApiKeyForm
                   configured={state.configuredProviders}
@@ -165,7 +184,7 @@ export function ChatPanel({
             )
           }
           footer={
-            <MessageListFooter agent={agent} onRestart={() => send({ type: "restart" })} />
+            hasLiveFooter ? <MessageListFooter agent={agent} onRestart={() => send({ type: "restart" })} /> : undefined
           }
         />
       )}

@@ -125,7 +125,10 @@ Every decision appears as a badge on the tool card. The mode applies to the
 next tool call immediately.
 
 Conversations are pi sessions stored in `.anywhere/pi/sessions`. After a restart
-the chat continues the latest one.
+the chat continues the latest one. **浏览历史** opens an older page; use **更早**
+and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
+message returns to the live conversation. Approvals remain available while
+reading history.
 
 ### Try it without an API key
 
@@ -227,7 +230,7 @@ On a 2 GiB server also running the desktop, build on a separate Linux machine
 with the same architecture, or enforce resource limits on the entire build
 process group. A Node heap limit alone does not cover Turbopack's native
 allocations or child processes. Run `npm run lint`, `npm run test:providers`
-and `npm run test:memory` before deployment.
+and `npm run test:memory` plus `npm run test:history` before deployment.
 
 Production starts the custom server directly with `node --import tsx`, without
 the extra tsx CLI process. For a lightweight desktop, install with `--minimal`
@@ -237,9 +240,19 @@ selected or previously saved resolution takes precedence.
 
 Chat streaming omits repeated end-of-turn message batches, retains one latest
 state in background tabs, and reconnects clients whose outgoing stream is
-backed up. Complete conversation text and screenshots are retained, so long
-conversations still grow in memory. Desktop log reads inspect at most the
-last 256 KiB instead of loading the entire log file.
+backed up. The server and browser retain a recent window of about 40 messages
+or 1 MiB of text, plus one older page in the browser. Tool-call groups and
+active messages stay intact, so a single large group can exceed those limits.
+History pages are read backwards from the session file, following its active
+branch, instead of loading the entire conversation through RPC.
+
+Screenshots are served on demand from private files under
+`ANYWHERE_STATE_DIR/history-images`; WebSocket messages carry URLs instead of
+base64 image copies. Session history and original screenshots are preserved.
+This bounds anywhere's retained transcript, but pi itself still keeps its
+session entries in memory, so total agent memory can grow with a long session.
+Start a new conversation to release that session. Desktop log reads inspect
+at most the last 256 KiB instead of loading the entire log file.
 
 ## Accessing it from another machine
 

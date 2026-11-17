@@ -13,6 +13,8 @@ import next from "next";
 
 import { createAgentSocket } from "./lib/agent/agent-ws";
 import { AgentBridge } from "./lib/agent/bridge";
+import { HistoryMedia } from "./lib/agent/history-media";
+import { resolveStateDir } from "./lib/desktop/config";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
 import { allowedOriginsFromEnv } from "./lib/desktop/origin";
 import { createVncProxy } from "./lib/desktop/vnc-proxy";
@@ -34,8 +36,10 @@ async function main() {
   const vncProxy = createVncProxy({ allowedOrigins, log });
   const bridge = new AgentBridge({ log });
   const agentSocket = createAgentSocket(bridge, { allowedOrigins, log });
+  const media = new HistoryMedia(resolveStateDir());
 
   const server = createServer((req, res) => {
+    if (media.handle(req, res)) return;
     handle(req, res).catch((err) => {
       console.error(err);
       res.statusCode = 500;

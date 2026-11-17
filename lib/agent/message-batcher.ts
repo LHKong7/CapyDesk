@@ -15,6 +15,9 @@ function reduce(state: AgentSnapshot | null, message: ServerMessage): AgentSnaps
       return state && { ...state, ...message.meta };
     case "event":
       return state && { ...state, transcript: applyEvent(state.transcript, message.event) };
+    case "history_page":
+    case "history_error":
+      return state; // History browsing is independent of the live transcript.
     default:
       return state;
   }

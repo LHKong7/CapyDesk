@@ -151,13 +151,14 @@ export function ToolCard({
                 </pre>
               )}
               {images.map((image, i) => {
-                const src = `data:${image.mimeType};base64,${image.data}`;
+                const src = image.url ?? `data:${image.mimeType};base64,${image.data}`;
                 return (
                   // eslint-disable-next-line @next/next/no-img-element -- inline data URLs
                   <img
                     key={i}
                     src={src}
                     alt="截图"
+                    loading="lazy"
                     onClick={() => setZoomed(src)}
                     className="mt-1 w-full max-w-sm cursor-zoom-in rounded border border-white/10"
                   />
