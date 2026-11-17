@@ -1,35 +1,43 @@
 # anywhere
 
-A headless Ubuntu desktop that runs on the CPU and shows up in your browser.
+A general-purpose AI agent that works on a real Ubuntu desktop while you watch
+and steer it from a chat.
 
-`anywhere` is a Next.js app with a small CLI. On an Ubuntu machine it starts a
-virtual desktop with no monitor or GPU: Xvfb draws into RAM, Xfce runs on top,
-and x11vnc serves the framebuffer. The web UI streams that desktop to your
-browser with [noVNC](https://github.com/novnc/noVNC). Mouse, keyboard and
-clipboard all work.
+`anywhere` is a Next.js app. On an Ubuntu machine it starts a virtual desktop
+with no monitor or GPU (Xvfb draws into RAM, Xfce runs on top, x11vnc serves the
+framebuffer) and streams it to your browser with
+[noVNC](https://github.com/novnc/noVNC). Next to it is a chat with the
+[pi](https://github.com/earendil-works/pi) agent. The agent's shell commands run
+in a visible "Agent Terminal" window, and it can see the screen and use the
+mouse and keyboard. You see every step live, can interrupt or redirect it, and
+can take over the desktop at any time.
 
 ```
- Browser (Next.js UI + noVNC canvas)
-        │  HTTP: /, /api/desktop          WebSocket: /websockify
-        ▼
- server.ts (Next.js custom server + WebSocket→TCP bridge)
-        │                                         │ RFB over TCP, 127.0.0.1 only
-        │ spawns / stops (lib/desktop/manager.ts) ▼
-        ├──────────────► x11vnc ◄── reads framebuffer ──┐
-        ├──────────────► Xfce session (dbus-launch) ──► Xvfb :99 (CPU, in RAM)
-        └──────────────► Xvfb ──────────────────────────┘
+ Browser:  chat panel ──── WS /agent ────┐      desktop (noVNC) ── WS /websockify ──┐
+                                         ▼                                          ▼
+ server.ts:  AgentBridge ⇄ pi --mode rpc (+ agent/extension.ts)     VNC proxy ⇄ x11vnc
+                                 │  bash → tmux "Agent Terminal" window              │
+                                 │  screenshot / click / type → xdotool, ImageMagick │
+                                 ▼                                                    ▼
+                      Virtual desktop DISPLAY=:99  (Xvfb + Xfce, rendered on the CPU)
 ```
+
+Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md).
 
 ## Requirements
 
 - Ubuntu 22.04 or 24.04 (Debian should work too)
-- Node.js 20.9 or newer
-- System packages: `xvfb`, `x11vnc`, `dbus-x11` and a desktop session (Xfce by default)
+- Node.js 22.19 or newer
+- System packages: `xvfb`, `x11vnc`, `dbus-x11`, a desktop session (Xfce by
+  default), and for the agent `tmux`, `xdotool` and `imagemagick`
+- An API key for a model provider. Operating the desktop needs a model that
+  accepts images; Claude is recommended.
 
 ## Quick start
 
 ```bash
-# 1. System packages (Xvfb, x11vnc, Xfce). Use --minimal for Openbox + xterm.
+# 1. System packages (Xvfb, x11vnc, Xfce, tmux, xdotool, ImageMagick).
+#    Use --minimal for Openbox + xterm instead of Xfce.
 sudo ./scripts/install-ubuntu-deps.sh
 
 # 2. Node dependencies
@@ -38,9 +46,13 @@ npm install
 # 3. Check that everything is in place
 npm run desktop:doctor
 
-# 4. Start the web app, then open http://localhost:3000 and click "Start desktop"
+# 4. Start the web app and open http://localhost:3000
 npm run dev
 ```
+
+On first use the chat asks for an API key (stored in `.anywhere/pi/auth.json`,
+mode 600). You can instead export the provider's variable before starting, for
+example `ANTHROPIC_API_KEY`. The desktop starts automatically with the agent.
 
 You can also start the desktop from the CLI before opening the page. The UI
 picks up whatever is running:
@@ -48,6 +60,47 @@ picks up whatever is running:
 ```bash
 npm run desktop:start
 ```
+
+## The agent
+
+The agent is [pi](https://github.com/earendil-works/pi) running as a child
+process in RPC mode, plus anywhere's pi extension (`agent/extension.ts`):
+
+| Tool | What you see on the desktop |
+| ---- | --------------------------- |
+| `bash` | The command and its output in the **Agent Terminal** window (tmux) |
+| `read` / `write` / `edit` | A `[read]`/`[write]`/`[edit]` line in the Agent Terminal, with a diff for edits |
+| `screenshot` | The agent looks at the screen (the image appears in the chat) |
+| `click`, `type_text`, `press_keys`, `scroll`, `drag`, `move_mouse` | The real pointer and keyboard; the page overlays a ripple at the target and a caption |
+| `open_app` | The application window opens |
+| `wait` | Waits for something to load, then looks again |
+
+Screenshots are scaled to fit 1280×800. The model gives coordinates in
+screenshot pixels and the tools map them back to the desktop.
+
+In the chat you can:
+
+- **Steer or queue** while it runs: messages either interrupt after the current
+  step or wait until the task is done. **Stop** aborts the run.
+- **Take over** the desktop (the agent is paused and the view becomes
+  interactive), then **hand back**. The agent is asked to re-check the screen
+  before continuing.
+- Pick the **model** and the **approval mode**, start a **new conversation**,
+  and manage **API keys**.
+
+### Approval modes
+
+| Mode | Behavior |
+| ---- | -------- |
+| 我来审批 (user, default) | Risky actions (bash, file changes, opening apps, clicks, typing, keys, drags, unknown tools) wait for your approval in the chat: allow once, allow that kind for the session, or deny. Read-only actions run directly. |
+| 智能体自审 (agent) | The current model reviews bash, file changes, `open_app`, typing and unknown tools against your recent requests and allows or denies each one with a reason. If a review fails, you are asked instead. |
+| 完全放行 (auto) | Everything runs without review. |
+
+Every decision appears as a badge on the tool card. The mode applies to the
+next tool call immediately.
+
+Conversations are pi sessions stored in `.anywhere/pi/sessions`. After a restart
+the chat continues the latest one.
 
 ## CLI
 
@@ -92,7 +145,11 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_SESSION`         | `auto`             | `auto`, `xfce`, `lxqt`, `mate`, `openbox`, `fluxbox`, `xterm`, or any shell command (CLI and env only) |
 | `ANYWHERE_VNC_PORT`        | `5900 + display`   | Local x11vnc port, always bound to 127.0.0.1                    |
 | `ANYWHERE_VNC_PASSWORD`    | none               | Require a VNC password. Classic VNC auth uses only the first 8 characters |
-| `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files and logs are kept                               |
+| `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files, logs and agent settings are kept               |
+| `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the agent                                 |
+| `ANYWHERE_PI_AGENT_DIR`    | `./.anywhere/pi`   | pi's config directory: `auth.json`, `models.json`, sessions     |
+| `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point                          |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `HOST` / `PORT`            | `127.0.0.1` / `3000` | Where the web server listens                                  |
@@ -109,8 +166,9 @@ ANYWHERE_AUTOSTART=1 npm start
 
 ## Accessing it from another machine
 
-Anyone who can open this page controls the desktop, and through it a shell on
-the server. For that reason the server listens on `127.0.0.1` by default.
+Anyone who can open this page controls the desktop and the agent, and through
+them a shell on the server. For that reason the server listens on `127.0.0.1`
+by default.
 
 - **Recommended: SSH tunnel.** Run `ssh -L 3000:localhost:3000 you@server`,
   then open http://localhost:3000 on your laptop.
@@ -118,13 +176,22 @@ the server. For that reason the server listens on `127.0.0.1` by default.
   and put it behind a TLS-terminating reverse proxy that adds its own
   authentication. The proxy must forward WebSocket upgrades on `/websockify`.
 
+The agent runs with the permissions of the user who started the server, and
+web pages or files it reads can try to steer it (prompt injection). Approval
+modes reduce the risk but are not a sandbox. For anything sensitive, run
+anywhere as a dedicated user or inside a container or VM.
+
 Built-in protections:
 
 - x11vnc only listens on 127.0.0.1. The browser reaches it only through the
   `/websockify` bridge.
-- WebSocket handshakes and `POST /api/desktop` reject foreign `Origin`s. This
-  stops other websites from driving your desktop through your browser
-  (cross-site WebSocket hijacking and CSRF).
+- WebSocket handshakes (`/websockify` and `/agent`) and `POST /api/desktop`
+  reject foreign `Origin`s. This stops other websites from driving your
+  desktop or agent through your browser (cross-site WebSocket hijacking and
+  CSRF).
+- API keys stay on the server. The browser can save a key but never reads one
+  back, and keys starting with `!` (which pi would run as a command) are
+  rejected.
 - The web API accepts only known session names. Arbitrary session commands
   are allowed from the CLI only.
 
@@ -153,9 +220,27 @@ few percent of one core.
 app/
   page.tsx               UI entry (static shell)
   api/desktop/route.ts   GET status / POST start|stop|restart
+agent/                   pi extension, loaded into the pi process
+  extension.ts           registers tools, approvals and the desktop prompt
+  tools.ts, desktop.ts   computer-use tools (xdotool, ImageMagick)
+  terminal.ts            bash backend that runs in the visible Agent Terminal
+  terminal-runner.sh     job runner inside the Agent Terminal's tmux pane
+  approval.ts            user / agent / auto approval of tool calls
 components/
-  desktop-app.tsx        Toolbar, start screen, overlays, clipboard panel
+  workspace.tsx          chat + desktop layout
+  use-agent.ts           /agent WebSocket client and state
+  chat/                  messages, tool cards, composer, approvals, API keys
+  agent-overlay.tsx      the agent's current step drawn over the desktop
+  desktop-app.tsx        desktop toolbar, start screen, take over / hand back
   vnc-viewer.tsx         noVNC (RFB) wrapper
+lib/agent/
+  bridge.ts              owns the pi process; state shared with every tab
+  pi-process.ts          JSONL client for `pi --mode rpc`
+  agent-ws.ts            /agent WebSocket endpoint
+  protocol.ts            browser ⇄ server message types
+  transcript.ts          event reducer shared by server and browser
+  coords.ts, tool-meta.ts  screenshot scaling, tool labels for the UI
+  settings.ts            approval mode, model and API key storage
 lib/desktop/
   config.ts              Defaults + ANYWHERE_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files
@@ -163,7 +248,7 @@ lib/desktop/
   origin.ts              Same-origin checks
   types.ts               Types shared with the browser
 cli/anywhere.ts          `npm run desktop -- …`
-server.ts                Custom Next.js server (UI + /websockify)
+server.ts                Custom Next.js server (UI + /websockify + /agent)
 scripts/install-ubuntu-deps.sh
 types/novnc.d.ts         Typings for @novnc/novnc
 ```
@@ -178,6 +263,10 @@ types/novnc.d.ts         Typings for @novnc/novnc
 - **Black screen with a cursor**: the session exited. Run
   `npm run desktop -- logs session`. The status pill also shows
   "session exited" in this case.
+- **Agent errors**: the chat shows pi's error output with a restart button.
+  Apps started with `open_app` log to `.anywhere/logs/apps.log`.
+- **Agent can't see the screen**: the selected model must accept images; the
+  model picker shows a warning icon otherwise.
 
 ## License
 
