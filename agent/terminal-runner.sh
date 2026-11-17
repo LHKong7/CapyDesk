@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Runs inside the "Agent Terminal" tmux pane on the virtual desktop.
+#
+# The pi extension (agent/terminal.ts) submits jobs by writing files into
+# $JOBDIR and their id into the $JOBDIR/queue FIFO. Each job is printed and
+# executed here, so the user watches the agent's commands and output live,
+# while the extension streams the same output back to the model.
+#
+#   <id>.cmd   script to execute with bash           -> <id>.out, <id>.exit
+#   <id>.show  the command as displayed (without injected environment)
+#   <id>.cwd   working directory
+#   <id>.note  text to print instead of running anything
+
+jobdir="$1"
+fifo="$jobdir/queue"
+
+# Survive Ctrl+C (used to interrupt jobs); a handler, not "ignore", so the
+# job itself still receives SIGINT.
+trap 'true' INT
+
+printf '\033]0;Agent Terminal\007'
+printf '\033[2m%s\033[0m\n' "anywhere - Agent Terminal: commands run by the agent appear here."
+
+while true; do
+  if ! read -r id < "$fifo"; then
+    sleep 0.1
+    continue
+  fi
+  [ -n "$id" ] || continue
+
+  if [ -f "$jobdir/$id.note" ]; then
+    printf '\n%s\n' "$(cat "$jobdir/$id.note")"
+    rm -f "$jobdir/$id.note"
+    continue
+  fi
+  [ -f "$jobdir/$id.cmd" ] || continue
+
+  cwd=$(cat "$jobdir/$id.cwd" 2>/dev/null || echo "$HOME")
+  shown_cwd=${cwd/#$HOME/\~}
+  shown_cmd=$(cat "$jobdir/$id.show" 2>/dev/null || cat "$jobdir/$id.cmd")
+  printf '\n\033[1;36m%s\033[0m \033[1;32m$\033[0m %s\n' "$shown_cwd" "$shown_cmd"
+
+  (cd "$cwd" 2>/dev/null || cd "$HOME"; exec bash "$jobdir/$id.cmd") </dev/null 2>&1 | tee "$jobdir/$id.out"
+  code=${PIPESTATUS[0]}
+  [ "$code" -eq 0 ] || printf '\033[31m[exit %s]\033[0m\n' "$code"
+
+  echo "$code" > "$jobdir/$id.exit.tmp" && mv "$jobdir/$id.exit.tmp" "$jobdir/$id.exit"
+done

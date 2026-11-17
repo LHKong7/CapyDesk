@@ -435,6 +435,9 @@ export function checkDependencies(): DependencyCheck[] {
     { name: "Xvfb", purpose: "virtual X server (CPU framebuffer)", kind: "required" },
     { name: "x11vnc", purpose: "VNC server for the framebuffer", kind: "required" },
     { name: "dbus-launch", purpose: "session bus for desktop apps", kind: "optional" },
+    { name: "tmux", purpose: "agent: visible Agent Terminal", kind: "optional" },
+    { name: "xdotool", purpose: "agent: mouse and keyboard control", kind: "optional" },
+    { name: "import", purpose: "agent: screenshots (ImageMagick)", kind: "optional" },
     ...(Object.keys(KNOWN_SESSIONS) as KnownSession[]).map((key) => ({
       name: KNOWN_SESSIONS[key].command[0],
       purpose: `${KNOWN_SESSIONS[key].label} desktop session`,
