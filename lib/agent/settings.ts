@@ -4,9 +4,16 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
 import { APPROVAL_MODES, type ApprovalMode } from "./protocol";
+import {
+  BUILTIN_PROVIDER_IDS,
+  CUSTOM_PROVIDER_APIS,
+  type CustomProviderConfig,
+  type CustomProviderInput,
+} from "./providers";
 
 export interface AgentSettings {
   approvalMode: ApprovalMode;
@@ -55,28 +62,226 @@ export function writeAgentSettings(
 }
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const NO_AUTH_KEY = "anywhere-local-no-auth";
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validateProvider(provider: string) {
+  if (!PROVIDER_ID.test(provider) || ["constructor", "prototype", "__proto__"].includes(provider)) {
+    throw new Error("服务商标识需为 1–64 位小写字母、数字、点、横线或下划线，并以字母或数字开头。");
+  }
+}
+
+/** Do not silently overwrite a malformed credential or model file. */
+function readJsonObject(file: string): JsonObject {
+  try {
+    let source = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    if (path.basename(file) === "models.json") {
+      // Match pi 1.5.2's utils/json.js: line comments and trailing commas, preserving strings.
+      source = source
+        .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, (match) => match[0] === '"' ? match : "")
+        .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (match, tail) => tail ?? match);
+    }
+    const value: unknown = JSON.parse(source);
+    if (!isObject(value)) throw new Error("Expected an object");
+    return value;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`${path.basename(file)} 无法读取，请先修复配置文件；原文件未被覆盖。`);
+  }
+}
+
+function writePrivateJson(file: string, value: JsonObject) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+function literalApiKey(key: string) {
+  const trimmed = key.trim();
+  if (!trimmed) throw new Error("API Key 为空。");
+  // pi evaluates command prefixes and environment interpolation in auth.json.
+  if (trimmed.startsWith("!")) throw new Error("API Key 不能以 ! 开头。");
+  if ([...trimmed].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
+    throw new Error("API Key 不能包含换行或控制字符。");
+  }
+  return trimmed.split("$").join("$$");
+}
 
 /**
  * Store an API key in pi's auth.json (mode 0600). pi reads it on startup, so
  * the bridge restarts pi afterwards.
  */
 export function saveApiKey(provider: string, key: string, stateDir = resolveStateDir()) {
-  if (!PROVIDER_ID.test(provider)) throw new Error(`无效的服务商 "${provider}"。`);
-  const trimmed = key.trim();
-  if (!trimmed) throw new Error("API Key 为空。");
-  // A leading "!" makes pi execute the value as a shell command; never allow that from the web.
-  if (trimmed.startsWith("!")) throw new Error("API Key 不能以 ! 开头。");
+  validateProvider(provider);
+  const literal = literalApiKey(key);
+  const file = path.join(piAgentDir(stateDir), "auth.json");
+  const auth = readJsonObject(file);
+  const previous = isObject(auth[provider]) && auth[provider].type === "api_key" ? auth[provider] : {};
+  auth[provider] = { ...previous, type: "api_key", key: literal };
+  writePrivateJson(file, auth);
+}
 
-  const dir = piAgentDir(stateDir);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, "auth.json");
-  let auth: Record<string, unknown> = {};
-  try {
-    auth = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    /* new file */
+function normalizeCustomConfig(input: CustomProviderConfig): CustomProviderConfig {
+  const provider = input.provider.trim();
+  validateProvider(provider);
+  if (BUILTIN_PROVIDER_IDS.includes(provider)) {
+    throw new Error("该标识属于内置服务商，请为自定义接口选择另一个标识。");
   }
-  auth[provider] = { type: "api_key", key: trimmed };
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(auth, null, 2), { mode: 0o600 });
-  fs.renameSync(`${file}.tmp`, file);
+  if (!CUSTOM_PROVIDER_APIS.some(({ id }) => id === input.api)) throw new Error("不支持的接口协议。");
+  let url: URL;
+  try {
+    url = new URL(input.baseUrl.trim());
+  } catch {
+    throw new Error("请输入有效的 HTTP 或 HTTPS 服务地址。");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("服务地址必须使用 HTTP 或 HTTPS，且不能包含账号、密码、查询参数或片段。");
+  }
+  const modelId = input.modelId.trim();
+  if (!modelId || modelId.length > 256 || [...modelId].some((char) => char.charCodeAt(0) < 32)) {
+    throw new Error("模型名称需为 1–256 个字符，不能包含控制字符。");
+  }
+  if (typeof input.supportsImages !== "boolean" || typeof input.noAuth !== "boolean") {
+    throw new Error("模型图片能力或认证设置无效。");
+  }
+  if (!Number.isSafeInteger(input.contextWindow) || input.contextWindow < 1 ||
+      !Number.isSafeInteger(input.maxTokens) || input.maxTokens < 1 || input.maxTokens > input.contextWindow) {
+    throw new Error("上下文和最大输出需为正整数，最大输出不能超过上下文长度。");
+  }
+  return {
+    provider,
+    modelId,
+    baseUrl: url.href.replace(/\/+$/, ""),
+    api: input.api,
+    supportsImages: input.supportsImages,
+    contextWindow: input.contextWindow,
+    maxTokens: input.maxTokens,
+    noAuth: input.noAuth,
+  };
+}
+
+/** Public configuration only: never return keys, headers, or arbitrary model fields to the browser. */
+export function readCustomProviders(stateDir = resolveStateDir()): CustomProviderConfig[] {
+  try {
+    const dir = piAgentDir(stateDir);
+    const config = readJsonObject(path.join(dir, "models.json"));
+    const auth = readJsonObject(path.join(dir, "auth.json"));
+    if (!isObject(config.providers)) return [];
+    const result: CustomProviderConfig[] = [];
+    for (const [provider, value] of Object.entries(config.providers)) {
+      if (!isObject(value) || !Array.isArray(value.models)) continue;
+      const credential = auth[provider];
+      const noAuth = isObject(credential) && credential.type === "api_key"
+        ? credential.key === NO_AUTH_KEY
+        : value.apiKey === NO_AUTH_KEY;
+      for (const model of value.models) {
+        if (!isObject(model)) continue;
+        const overrides = isObject(value.modelOverrides) ? value.modelOverrides : {};
+        const override = typeof model.id === "string" ? overrides[model.id] : undefined;
+        const effective = { ...model, ...(isObject(override) ? override : {}) };
+        try {
+          result.push(normalizeCustomConfig({
+            provider,
+            baseUrl: String(model.baseUrl ?? value.baseUrl ?? ""),
+            api: (model.api ?? value.api) as CustomProviderConfig["api"],
+            modelId: typeof model.id === "string" ? model.id : "",
+            supportsImages: Array.isArray(effective.input) && effective.input.includes("image"),
+            contextWindow: typeof effective.contextWindow === "number" ? effective.contextWindow : 128000,
+            maxTokens: typeof effective.maxTokens === "number" ? effective.maxTokens : 16384,
+            noAuth,
+          }));
+        } catch {
+          // Unsupported or advanced hand-written configurations remain untouched.
+        }
+      }
+    }
+    return result;
+  } catch {
+    return []; // pi reports invalid configuration; do not expose file contents in the UI.
+  }
+}
+
+/** Add or update one model without dropping other providers, models, or credentials. */
+export function saveCustomProvider(input: CustomProviderInput, stateDir = resolveStateDir()): CustomProviderConfig {
+  const { key, ...publicInput } = input;
+  const config = normalizeCustomConfig(publicInput);
+  const dir = piAgentDir(stateDir);
+  const modelsFile = path.join(dir, "models.json");
+  const authFile = path.join(dir, "auth.json");
+  const models = readJsonObject(modelsFile);
+  const auth = readJsonObject(authFile);
+  if (models.providers !== undefined && !isObject(models.providers)) throw new Error("models.json 的 providers 必须是对象。");
+  const providers = (models.providers ?? {}) as JsonObject;
+  const previous = providers[config.provider];
+  if (previous !== undefined && !isObject(previous)) throw new Error("已有服务商配置无效，请先修复 models.json。");
+  const entry: JsonObject = { ...(previous as JsonObject | undefined) };
+  if (entry.models !== undefined && (!Array.isArray(entry.models) || !entry.models.every(isObject))) {
+    throw new Error("已有模型列表无效，请先修复 models.json。");
+  }
+  const credential = auth[config.provider];
+  const hasCredential = isObject(credential) && credential.type === "api_key" &&
+    typeof credential.key === "string" && !!credential.key && credential.key !== NO_AUTH_KEY;
+  const hasConfigKey = typeof entry.apiKey === "string" && !!entry.apiKey && entry.apiKey !== NO_AUTH_KEY;
+  if (!config.noAuth && !key.trim() && !hasCredential && !hasConfigKey) {
+    throw new Error("请填写 API Key，或选择无需密钥的服务。");
+  }
+  const nextAuth = { ...auth };
+  if (config.noAuth || key.trim()) {
+    nextAuth[config.provider] = {
+      ...(isObject(credential) && credential.type === "api_key" ? credential : {}),
+      type: "api_key",
+      key: config.noAuth ? NO_AUTH_KEY : literalApiKey(key),
+    };
+    delete entry.apiKey;
+  }
+  const entries = (entry.models ?? []) as JsonObject[];
+  const existing = entries.find((model) => model.id === config.modelId);
+  const model: JsonObject = {
+    ...existing,
+    id: config.modelId,
+    // Set these per model so adding another endpoint/model does not reroute existing models.
+    api: config.api,
+    baseUrl: config.baseUrl,
+    input: config.supportsImages ? ["text", "image"] : ["text"],
+    contextWindow: config.contextWindow,
+    maxTokens: config.maxTokens,
+  };
+  if (!entry.baseUrl) entry.baseUrl = config.baseUrl;
+  if (!entry.api) entry.api = config.api;
+  entry.models = [...entries.filter((item) => item.id !== config.modelId), model];
+  // pi applies modelOverrides last. Keep UI-managed fields consistent with the effective model.
+  const overrides = isObject(entry.modelOverrides) ? entry.modelOverrides : {};
+  const override = overrides[config.modelId];
+  if (isObject(override)) {
+    entry.modelOverrides = {
+      ...overrides,
+      [config.modelId]: {
+        ...override,
+        input: model.input,
+        contextWindow: config.contextWindow,
+        maxTokens: config.maxTokens,
+      },
+    };
+  }
+  const nextModels = { ...models, providers: { ...providers, [config.provider]: entry } };
+  // Validate everything before either file is changed. Restore auth if the model write fails.
+  const hadAuth = fs.existsSync(authFile);
+  writePrivateJson(authFile, nextAuth);
+  try {
+    writePrivateJson(modelsFile, nextModels);
+  } catch (error) {
+    if (hadAuth) writePrivateJson(authFile, auth);
+    else fs.rmSync(authFile, { force: true });
+    throw error;
+  }
+  return config;
 }

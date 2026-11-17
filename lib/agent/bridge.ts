@@ -29,7 +29,9 @@ import {
   agentSettingsPath,
   piAgentDir,
   readAgentSettings,
+  readCustomProviders,
   saveApiKey,
+  saveCustomProvider,
   writeAgentSettings,
 } from "./settings";
 import { applyEvent, emptyTranscript, transcriptFromMessages } from "./transcript";
@@ -69,6 +71,7 @@ export class AgentBridge {
       reviews: {},
       userControl: false,
       configuredProviders: [],
+      customProviders: readCustomProviders(),
     };
   }
 
@@ -185,6 +188,8 @@ export class AgentBridge {
   }
 
   private async restartPi() {
+    // Mark the whole restart busy, including the time spent stopping the old process.
+    this.setMeta({ status: "starting", error: undefined });
     const old = this.pi;
     this.pi = null;
     await old?.stop();
@@ -206,6 +211,7 @@ export class AgentBridge {
       model: usableModel(state.model as Json | undefined, modelRefs),
       models: modelRefs,
       configuredProviders: [...new Set(modelRefs.map((m) => m.provider))],
+      customProviders: readCustomProviders(),
       sessionId: typeof state.sessionId === "string" ? state.sessionId : undefined,
       reviews: reviewsFromEntries(entries ?? []),
       queue: { steering: [], followUp: [] },
@@ -391,11 +397,22 @@ export class AgentBridge {
         return;
       }
       case "set_api_key": {
-        if (this.meta.status === "running") {
-          throw new Error("请先停止 Agent 再修改 API Key。");
+        if (this.meta.status === "running" || this.meta.status === "starting") {
+          throw new Error("请先等待 Agent 空闲再修改 API Key。");
         }
         saveApiKey(message.provider, message.key);
         this.notify("info", `已保存 ${message.provider} 的 API Key，正在重启 Agent…`);
+        await this.restartPi();
+        return;
+      }
+      case "set_custom_provider": {
+        if (this.meta.status === "running" || this.meta.status === "starting") {
+          throw new Error("请先等待 Agent 空闲再修改服务商。");
+        }
+        const config = saveCustomProvider(message.config);
+        writeAgentSettings({ model: { provider: config.provider, id: config.modelId } });
+        this.setMeta({ customProviders: readCustomProviders() });
+        this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
         await this.restartPi();
         return;
       }

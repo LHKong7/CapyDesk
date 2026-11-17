@@ -48,6 +48,14 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return APPROVAL_MODES.includes(data.mode as never) ? (data as ClientMessage) : null;
     case "set_api_key":
       return str(data.provider) && str(data.key) ? (data as ClientMessage) : null;
+    case "set_custom_provider": {
+      if (!data.config || typeof data.config !== "object" || Array.isArray(data.config)) return null;
+      const config = data.config as Record<string, unknown>;
+      if (![config.provider, config.baseUrl, config.api, config.modelId, config.key].every(str)) return null;
+      if (typeof config.supportsImages !== "boolean" || typeof config.noAuth !== "boolean") return null;
+      if (typeof config.contextWindow !== "number" || typeof config.maxTokens !== "number") return null;
+      return data as ClientMessage;
+    }
     case "ui_response":
       return str(data.id) ? (data as ClientMessage) : null;
     default:

@@ -3,76 +3,319 @@
 import { KeyRound, Loader2 } from "lucide-react";
 import { useState } from "react";
 
-/** Providers with a single API key, as named in pi (see pi's providers docs). */
-const PROVIDERS = [
-  { id: "anthropic", name: "Anthropic (Claude)", env: "ANTHROPIC_API_KEY" },
-  { id: "openai", name: "OpenAI", env: "OPENAI_API_KEY" },
-  { id: "google", name: "Google Gemini", env: "GEMINI_API_KEY" },
-  { id: "openrouter", name: "OpenRouter", env: "OPENROUTER_API_KEY" },
-  { id: "deepseek", name: "DeepSeek", env: "DEEPSEEK_API_KEY" },
-  { id: "xai", name: "xAI", env: "XAI_API_KEY" },
-  { id: "mistral", name: "Mistral", env: "MISTRAL_API_KEY" },
-  { id: "groq", name: "Groq", env: "GROQ_API_KEY" },
-];
+import {
+  API_KEY_PROVIDERS,
+  CUSTOM_PROVIDER_APIS,
+  type CustomProviderApi,
+  type CustomProviderConfig,
+  type CustomProviderInput,
+} from "@/lib/agent/providers";
+
+const EMPTY_CUSTOM: CustomProviderConfig = {
+  provider: "",
+  baseUrl: "",
+  api: "openai-completions",
+  modelId: "",
+  supportsImages: false,
+  contextWindow: 128000,
+  maxTokens: 16384,
+  noAuth: false,
+};
+
+const inputClass =
+  "w-full min-w-0 rounded-md border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
 
 export function ApiKeyForm({
   configured,
+  customProviders,
   busy,
+  saving,
   onSave,
+  onSaveCustom,
 }: {
   configured: string[];
+  customProviders: CustomProviderConfig[];
   busy: boolean;
-  onSave: (provider: string, key: string) => void;
+  saving: boolean;
+  onSave: (provider: string, key: string) => boolean;
+  onSaveCustom: (config: CustomProviderInput) => boolean;
 }) {
-  const [provider, setProvider] = useState(PROVIDERS[0].id);
+  const [mode, setMode] = useState<"builtin" | "custom">("builtin");
+  const [provider, setProvider] = useState<string>(API_KEY_PROVIDERS[0].id);
   const [key, setKey] = useState("");
-  const env = PROVIDERS.find((p) => p.id === provider)?.env;
+  const [custom, setCustom] = useState<CustomProviderConfig>({ ...EMPTY_CUSTOM });
+  const [customKey, setCustomKey] = useState("");
+  const [savedChoice, setSavedChoice] = useState("");
+  const env = API_KEY_PROVIDERS.find((p) => p.id === provider)?.env;
+  const savedProvider = customProviders.find((p) => p.provider === custom.provider.trim());
+  const canKeepKey = Boolean(savedProvider && !savedProvider.noAuth);
+  const validTokenLimits =
+    Number.isInteger(custom.contextWindow) &&
+    custom.contextWindow > 0 &&
+    Number.isInteger(custom.maxTokens) &&
+    custom.maxTokens > 0 &&
+    custom.maxTokens <= custom.contextWindow;
+  const ready =
+    mode === "builtin"
+      ? Boolean(key.trim())
+      : Boolean(
+          custom.provider.trim() &&
+            custom.baseUrl.trim() &&
+            custom.modelId.trim() &&
+            (custom.noAuth || customKey.trim() || canKeepKey) &&
+            validTokenLimits,
+        );
 
   return (
     <form
       className="space-y-3 text-sm"
       onSubmit={(e) => {
         e.preventDefault();
-        if (key.trim()) {
-          onSave(provider, key.trim());
-          setKey("");
+        if (busy || !ready) return;
+        if (mode === "builtin") {
+          if (onSave(provider, key.trim())) setKey("");
+        } else if (
+          onSaveCustom({
+            ...custom,
+            provider: custom.provider.trim(),
+            baseUrl: custom.baseUrl.trim(),
+            modelId: custom.modelId.trim(),
+            key: custom.noAuth ? "" : customKey.trim(),
+          })
+        ) {
+          setCustomKey("");
         }
       }}
     >
       <div className="flex items-center gap-2 font-medium text-zinc-100">
-        <KeyRound className="size-4 text-sky-400" /> 配置模型 API Key
+        <KeyRound className="size-4 text-sky-400" /> 配置模型服务
       </div>
       <p className="text-xs leading-relaxed text-zinc-400">
-        密钥保存在本项目的 <code className="text-zinc-300">.anywhere/pi/auth.json</code>（权限 600，不会提交到
-        git）。也可以在启动前设置环境变量{env ? <code className="text-zinc-300"> {env}</code> : null}。
-        操作桌面需要支持图片输入的模型，推荐 Claude。
+        密钥仅保存在服务器，权限为 600，不会回传浏览器。操作桌面请选择支持图片输入的模型。
       </p>
-      <select
-        value={provider}
-        onChange={(e) => setProvider(e.target.value)}
-        className="w-full rounded-md border border-white/10 bg-zinc-950 px-2.5 py-2 outline-none focus:border-sky-500"
-      >
-        {PROVIDERS.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-            {configured.includes(p.id) ? "（已配置）" : ""}
-          </option>
-        ))}
-      </select>
-      <input
-        type="password"
-        value={key}
-        onChange={(e) => setKey(e.target.value)}
-        placeholder="粘贴 API Key"
-        autoComplete="off"
-        className="w-full rounded-md border border-white/10 bg-zinc-950 px-2.5 py-2 font-mono text-xs outline-none focus:border-sky-500"
-      />
+      <fieldset disabled={busy} className="min-w-0 space-y-3 disabled:opacity-70">
+        <div className="flex rounded-md bg-zinc-950 p-1" role="group" aria-label="服务类型">
+          {([
+            ["builtin", "内置服务商"],
+            ["custom", "自定义接口"],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={mode === value}
+              onClick={() => setMode(value)}
+              className={`flex-1 rounded px-2 py-1.5 text-xs ${mode === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {mode === "builtin" ? (
+          <>
+            <label className="block space-y-1">
+              <span className="text-xs text-zinc-300">服务商</span>
+              <select
+                value={provider}
+                onChange={(e) => {
+                  setProvider(e.target.value);
+                  setKey("");
+                }}
+                className={inputClass}
+              >
+                {API_KEY_PROVIDERS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {configured.includes(p.id) ? "（已配置）" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs text-zinc-300">API Key</span>
+              <input
+                type="password"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                placeholder="粘贴 API Key"
+                autoComplete="off"
+                required
+                className={`${inputClass} font-mono`}
+              />
+            </label>
+            {env && (
+              <p className="break-words text-xs leading-relaxed text-zinc-500">
+                也可以在服务器启动前设置 <code>{env}</code>。
+              </p>
+            )}
+          </>
+        ) : (
+          <>
+            {customProviders.length > 0 && (
+              <label className="block space-y-1">
+                <span className="text-xs text-zinc-300">已有配置</span>
+                <select
+                  value={savedChoice}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setSavedChoice(value);
+                    const saved = customProviders.find((p) => `${p.provider}/${p.modelId}` === value);
+                    setCustom(saved ? { ...saved } : { ...EMPTY_CUSTOM });
+                    setCustomKey("");
+                  }}
+                  className={inputClass}
+                >
+                  <option value="">添加新服务商</option>
+                  {customProviders.map((p) => (
+                    <option key={`${p.provider}/${p.modelId}`} value={`${p.provider}/${p.modelId}`}>
+                      {p.provider} / {p.modelId}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="block space-y-1">
+              <span className="text-xs text-zinc-300">服务商标识</span>
+              <input
+                value={custom.provider}
+                onChange={(e) => setCustom({ ...custom, provider: e.target.value })}
+                placeholder="例如 my-provider 或 ollama"
+                pattern={"[a-z0-9][a-z0-9._\\-]{0,63}"}
+                title="以小写字母或数字开头，可包含小写字母、数字、点、下划线和连字符，最多 64 个字符"
+                maxLength={64}
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                className={inputClass}
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs text-zinc-300">服务地址（Base URL）</span>
+              <input
+                type="url"
+                value={custom.baseUrl}
+                onChange={(e) => setCustom({ ...custom, baseUrl: e.target.value })}
+                placeholder="https://api.example.com/v1"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                className={inputClass}
+              />
+            </label>
+            <p className="text-xs leading-relaxed text-zinc-500">
+              地址需能从部署服务器访问；localhost 指部署 Anywhere 的服务器。
+            </p>
+            <label className="block space-y-1">
+              <span className="text-xs text-zinc-300">接口协议</span>
+              <select
+                value={custom.api}
+                onChange={(e) => setCustom({ ...custom, api: e.target.value as CustomProviderApi })}
+                className={inputClass}
+              >
+                {CUSTOM_PROVIDER_APIS.map((api) => (
+                  <option key={api.id} value={api.id}>
+                    {api.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs text-zinc-300">模型名称（Model ID）</span>
+              <input
+                value={custom.modelId}
+                onChange={(e) => setCustom({ ...custom, modelId: e.target.value })}
+                placeholder="填写接口接受的完整模型名称"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                className={inputClass}
+              />
+            </label>
+            {savedProvider && (
+              <p className="text-xs leading-relaxed text-zinc-500">
+                修改模型名称可添加模型，已有模型会保留。同一服务商的模型共用 API Key。
+              </p>
+            )}
+            <label className="flex items-center gap-2 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={custom.noAuth}
+                onChange={(e) => {
+                  setCustom({ ...custom, noAuth: e.target.checked });
+                  if (e.target.checked) setCustomKey("");
+                }}
+                className="accent-sky-500"
+              />
+              此服务无需 API Key
+            </label>
+            {!custom.noAuth && (
+              <label className="block space-y-1">
+                <span className="text-xs text-zinc-300">API Key</span>
+                <input
+                  type="password"
+                  value={customKey}
+                  onChange={(e) => setCustomKey(e.target.value)}
+                  placeholder={canKeepKey ? "留空保留已保存的密钥" : "粘贴 API Key"}
+                  autoComplete="off"
+                  required={!canKeepKey}
+                  className={`${inputClass} font-mono`}
+                />
+              </label>
+            )}
+            <label className="flex items-center gap-2 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={custom.supportsImages}
+                onChange={(e) => setCustom({ ...custom, supportsImages: e.target.checked })}
+                className="accent-sky-500"
+              />
+              模型支持图片输入（桌面操作需要）
+            </label>
+            <details className="rounded-md border border-white/10 px-2.5 py-2">
+              <summary className="cursor-pointer text-xs text-zinc-400">高级设置</summary>
+              <div className="mt-3 space-y-3">
+                <label className="block space-y-1">
+                  <span className="text-xs text-zinc-300">上下文长度（tokens）</span>
+                  <input
+                    type="number"
+                    value={custom.contextWindow || ""}
+                    onChange={(e) => setCustom({ ...custom, contextWindow: Number(e.target.value) })}
+                    min={1}
+                    step={1}
+                    required
+                    className={inputClass}
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs text-zinc-300">最大输出长度（tokens）</span>
+                  <input
+                    type="number"
+                    value={custom.maxTokens || ""}
+                    onChange={(e) => setCustom({ ...custom, maxTokens: Number(e.target.value) })}
+                    min={1}
+                    max={custom.contextWindow || 1}
+                    step={1}
+                    required
+                    className={inputClass}
+                  />
+                </label>
+                <p className="text-xs leading-relaxed text-zinc-500">请按服务商公布的模型限制填写。</p>
+              </div>
+            </details>
+            {!validTokenLimits && (
+              <p role="alert" className="text-xs text-amber-300">
+                长度必须为正整数，且最大输出长度不能超过上下文长度。
+              </p>
+            )}
+          </>
+        )}
+      </fieldset>
       <button
         type="submit"
-        disabled={busy || !key.trim()}
+        disabled={busy || !ready}
         className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-3 py-2 text-sm font-medium text-zinc-950 hover:bg-sky-400 disabled:opacity-50"
       >
-        {busy && <Loader2 className="size-4 animate-spin" />}
+        {saving && <Loader2 className="size-4 animate-spin" />}
         保存并重启 Agent
       </button>
     </form>

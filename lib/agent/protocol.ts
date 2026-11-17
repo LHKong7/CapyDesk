@@ -9,6 +9,7 @@ import type {
   ToolCall,
   Usage,
 } from "@earendil-works/pi-ai";
+import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -97,6 +98,8 @@ export interface AgentMeta {
   userControl: boolean;
   /** Providers with a stored or environment API key. */
   configuredProviders: string[];
+  /** Editable endpoint/model metadata; never includes credentials. */
+  customProviders: CustomProviderConfig[];
   sessionId?: string;
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
 }
@@ -122,6 +125,7 @@ export type ClientMessage =
   | { type: "set_model"; provider: string; id: string }
   | { type: "set_approval_mode"; mode: ApprovalMode }
   | { type: "set_api_key"; provider: string; key: string }
+  | { type: "set_custom_provider"; config: CustomProviderInput }
   | {
       type: "ui_response";
       id: string;

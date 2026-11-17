@@ -13,6 +13,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agent";
 import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef } from "@/lib/agent/protocol";
+import type { CustomProviderInput } from "@/lib/agent/providers";
 
 import { ApiKeyForm } from "./api-key-form";
 import { APPROVAL_MODE_LABELS, ApprovalCard, ReviewBadge } from "./approval-card";
@@ -60,12 +61,23 @@ export function ChatPanel({
     return () => clearTimeout(timer);
   }, [saving]);
   const savingKey = saving !== "no";
+  const configurationBusy = savingKey || running || status === "starting" || !connected;
 
   const saveKey = (provider: string, key: string) => {
+    agent.clearError();
     if (send({ type: "set_api_key", provider, key })) {
       setSaving("sent");
-      setShowKeys(false);
+      return true;
     }
+    return false;
+  };
+  const saveCustom = (config: CustomProviderInput) => {
+    agent.clearError();
+    if (send({ type: "set_custom_provider", config })) {
+      setSaving("sent");
+      return true;
+    }
+    return false;
   };
 
   return (
@@ -91,8 +103,15 @@ export function ChatPanel({
           )}
         </div>
         {showKeys && state && (
-          <div className="absolute right-3 top-full z-30 mt-2 w-80 rounded-lg border border-white/10 bg-zinc-900 p-4 shadow-2xl">
-            <ApiKeyForm configured={state.configuredProviders} busy={savingKey} onSave={saveKey} />
+          <div className="absolute right-3 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-4 shadow-2xl">
+            <ApiKeyForm
+              configured={state.configuredProviders}
+              customProviders={state.customProviders ?? []}
+              busy={configurationBusy}
+              saving={savingKey}
+              onSave={saveKey}
+              onSaveCustom={saveCustom}
+            />
           </div>
         )}
       </header>
@@ -129,7 +148,14 @@ export function ChatPanel({
           empty={
             needsKey ? (
               <div className="mx-auto max-w-sm rounded-xl border border-white/10 bg-zinc-900 p-5">
-                <ApiKeyForm configured={state.configuredProviders} busy={savingKey} onSave={saveKey} />
+                <ApiKeyForm
+                  configured={state.configuredProviders}
+                  customProviders={state.customProviders ?? []}
+                  busy={configurationBusy}
+                  saving={savingKey}
+                  onSave={saveKey}
+                  onSaveCustom={saveCustom}
+                />
               </div>
             ) : (
               <Welcome

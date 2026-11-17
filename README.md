@@ -54,6 +54,31 @@ On first use the chat asks for an API key (stored in `.anywhere/pi/auth.json`,
 mode 600). You can instead export the provider's variable before starting, for
 example `ANTHROPIC_API_KEY`. The desktop starts automatically with the agent.
 
+The API Key panel includes 37 built-in providers supported by the bundled pi
+version, including Kimi, Moonshot, MiniMax, Qwen, Z.AI, NVIDIA, Together,
+Fireworks, Cerebras and Hugging Face. Pick a provider and save its key; its
+available models appear after the agent restarts. Providers requiring OAuth
+or extra cloud configuration still need pi's provider-specific setup.
+
+Choose **自定义接口** for an OpenAI Chat Completions, OpenAI Responses,
+Anthropic Messages or Google Gemini compatible endpoint. Enter a unique
+provider ID, its Base URL and the exact model ID. For example, Ollama can use
+`http://127.0.0.1:11434/v1` with an installed model ID and **无需 API Key**.
+The URL must be reachable from the server running anywhere: `127.0.0.1`
+refers to that server, not to the computer viewing the page. The local model
+server must already be running and support tool calls. Enable image input
+only for vision-capable models; desktop screenshots require that capability.
+
+Custom model definitions are kept in the configured pi directory's
+`models.json`; credentials stay in `auth.json` with mode 600 and are never
+returned to the browser. Saved models can be selected for editing, and
+leaving the key blank preserves the existing credential. Models with the
+same provider ID share its credential; use separate IDs for different
+accounts. Adding a model preserves the other providers and models. The
+no-key option supplies a non-secret placeholder for compatible local servers
+that ignore authentication. Saving selects the custom model and restarts
+the agent, so wait for any current task to finish first.
+
 You can also start the desktop from the CLI before opening the page. The UI
 picks up whatever is running:
 

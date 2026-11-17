@@ -8,6 +8,7 @@
     "start": "NODE_ENV=production tsx server.ts",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "test:providers": "node --import tsx --test scripts/test-providers.ts",
     "desktop": "tsx cli/anywhere.ts",
     "desktop:start": "tsx cli/anywhere.ts start",
     "desktop:stop": "tsx cli/anywhere.ts stop",
