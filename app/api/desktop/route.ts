@@ -57,8 +57,12 @@ export async function POST(request: Request) {
     return errorResponse(400, "Invalid JSON body.");
   }
 
+  if (typeof body !== "object" || body === null) {
+    return errorResponse(400, "Invalid JSON body.");
+  }
   // The web UI may only pick a known session; arbitrary commands are CLI-only.
-  if (body.session && body.session !== "auto" && !(body.session in KNOWN_SESSIONS)) {
+  // Own keys only: `in` would also accept "toString", "constructor", ….
+  if (body.session && body.session !== "auto" && !Object.hasOwn(KNOWN_SESSIONS, body.session)) {
     return errorResponse(400, `Unknown session "${body.session}".`);
   }
   const overrides = { resolution: body.resolution, session: body.session };

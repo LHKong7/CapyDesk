@@ -137,7 +137,9 @@ export function registerApprovals(pi: ExtensionAPI, onDenied?: (action: DeniedAc
     input: Record<string, unknown>,
     note?: string,
   ) {
-    const { label } = describeTool(toolName, input);
+    // The session grant covers the whole tool, so name the tool, not this call
+    // (e.g. "点击", not "右键点击" or "双击").
+    const { label } = describeTool(toolName);
     const options = [ALLOW, allowForSession(label), DENY];
     const title = `${APPROVAL_TITLE_PREFIX}${JSON.stringify({
       title: note ? `${note}，请你决定是否允许` : "允许 Agent 执行这个操作吗？",
