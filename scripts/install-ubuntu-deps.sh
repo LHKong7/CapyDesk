@@ -35,6 +35,10 @@ packages=(
   xauth
   xterm            # fallback terminal / session
   fonts-dejavu-core
+  # agent tools
+  tmux             # the visible "Agent Terminal" where the agent's commands run
+  xdotool          # mouse and keyboard control
+  imagemagick      # screenshots for the agent
 )
 if [[ ${desktop} == xfce ]]; then
   packages+=(xfce4 xfce4-terminal)

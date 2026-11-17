@@ -1,0 +1,214 @@
+/**
+ * "Agent Terminal": a tmux session shown in a terminal window on the virtual
+ * desktop. pi's bash tool runs its commands here (via BashOperations), so the
+ * user sees every command and its output live, while the output is also
+ * streamed back to the model exactly like pi's normal bash tool.
+ *
+ * Jobs are handed to agent/terminal-runner.sh through files and a FIFO.
+ */
+import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
+
+const TMUX_SOCKET = "anywhere-agent";
+const SESSION = "agent";
+const WINDOW_TITLE = "Agent Terminal";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function exec(command: string, args: string[]) {
+  return new Promise<string>((resolve, reject) => {
+    execFile(command, args, { env: process.env, timeout: 10_000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`${command} ${args[0] ?? ""} failed: ${stderr || error.message}`));
+      else resolve(stdout);
+    });
+  });
+}
+
+const which = (command: string) =>
+  (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((dir) => dir && fs.existsSync(path.join(dir, command)));
+
+const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+
+type ExecOptions = Parameters<BashOperations["exec"]>[2];
+
+export class AgentTerminal {
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly fifo: string;
+
+  constructor(
+    private readonly jobDir: string,
+    private readonly runnerPath: string,
+  ) {
+    this.fifo = path.join(jobDir, "queue");
+  }
+
+  private tmux(...args: string[]) {
+    return exec("tmux", ["-L", TMUX_SOCKET, ...args]);
+  }
+
+  /** Run jobs one at a time, in submission order. */
+  private enqueue<T>(job: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(job, job);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  /** Make sure the tmux session exists and a window shows it on the desktop. */
+  async ensure() {
+    if (!which("tmux")) throw new Error("tmux is not installed. Run scripts/install-ubuntu-deps.sh.");
+    fs.mkdirSync(this.jobDir, { recursive: true });
+    if (!fs.existsSync(this.fifo)) await exec("mkfifo", ["-m", "600", this.fifo]);
+
+    const exists = await this.tmux("has-session", "-t", SESSION).then(
+      () => true,
+      () => false,
+    );
+    if (!exists) {
+      await this.tmux(
+        "new-session", "-d", "-s", SESSION, "-x", "120", "-y", "34",
+        `bash ${shellQuote(this.runnerPath)} ${shellQuote(this.jobDir)}`,
+      );
+      await this.tmux("set-option", "-t", SESSION, "status", "off");
+      await this.tmux("set-option", "-t", SESSION, "history-limit", "20000");
+      await this.tmux("set-option", "-t", SESSION, "mouse", "on");
+    }
+
+    const clients = await this.tmux("list-clients", "-t", SESSION).catch(() => "");
+    if (!clients.trim()) {
+      this.openWindow();
+      for (let i = 0; i < 40; i++) {
+        await sleep(100);
+        if ((await this.tmux("list-clients", "-t", SESSION).catch(() => "")).trim()) break;
+      }
+    }
+  }
+
+  private openWindow() {
+    const attach = ["tmux", "-L", TMUX_SOCKET, "attach", "-t", SESSION];
+    const [command, args] = which("xfce4-terminal")
+      ? ["xfce4-terminal", [`--title=${WINDOW_TITLE}`, "--geometry=120x34+40+60", "--hide-menubar", "-x", ...attach]]
+      : ["xterm", ["-T", WINDOW_TITLE, "-geometry", "120x34+40+60", "-fa", "Monospace", "-fs", "10", "-e", ...attach]];
+    const child = spawn(command, args as string[], {
+      detached: true,
+      stdio: "ignore",
+      env: process.env,
+    });
+    child.on("error", () => {
+      /* no terminal emulator; commands still run, just not visibly */
+    });
+    child.unref();
+  }
+
+  /** Hand a job id to the runner. The FIFO only accepts writers while the runner is reading. */
+  private async submit(id: string) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        try {
+          const fd = fs.openSync(this.fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+          fs.writeSync(fd, `${id}\n`);
+          fs.closeSync(fd);
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENXIO") throw err;
+          await sleep(50); // Runner busy finishing the previous job.
+        }
+      }
+      // The runner is gone (e.g. the session was killed): recreate it once.
+      await this.tmux("kill-session", "-t", SESSION).catch(() => {});
+      await this.ensure();
+    }
+    throw new Error("The Agent Terminal is not responding.");
+  }
+
+  /** Print a line in the Agent Terminal without running anything. */
+  note(text: string): Promise<void> {
+    return this.enqueue(async () => {
+      await this.ensure();
+      const id = randomUUID();
+      fs.writeFileSync(path.join(this.jobDir, `${id}.note`), text);
+      await this.submit(id);
+    });
+  }
+
+  interrupt() {
+    return this.tmux("send-keys", "-t", SESSION, "C-c").catch(() => {});
+  }
+
+  operations(): BashOperations {
+    return {
+      exec: (command, cwd, options) => this.enqueue(() => this.run(command, cwd, options)),
+    };
+  }
+
+  private async run(command: string, cwd: string, { onData, signal, timeout, env }: ExecOptions) {
+    if (signal?.aborted) throw new Error("aborted");
+    await this.ensure();
+
+    const id = randomUUID();
+    const file = (ext: string) => path.join(this.jobDir, `${id}.${ext}`);
+    // Pass DISPLAY and pi's PI_* session variables to the command.
+    const exports = Object.entries(env ?? {})
+      .filter(([key, value]) => value !== undefined && (key === "DISPLAY" || key.startsWith("PI_")))
+      .map(([key, value]) => `export ${key}=${shellQuote(String(value))}`)
+      .join("\n");
+    fs.writeFileSync(file("cmd"), exports ? `${exports}\n${command}` : command);
+    fs.writeFileSync(file("show"), command);
+    fs.writeFileSync(file("cwd"), cwd);
+    await this.submit(id);
+
+    let offset = 0;
+    const pump = () => {
+      let fd: number;
+      try {
+        fd = fs.openSync(file("out"), "r");
+      } catch {
+        return; // Not started yet.
+      }
+      try {
+        const buffer = Buffer.alloc(64 * 1024);
+        let read: number;
+        while ((read = fs.readSync(fd, buffer, 0, buffer.length, offset)) > 0) {
+          offset += read;
+          onData(Buffer.from(buffer.subarray(0, read)));
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    };
+
+    const timeoutAt = timeout ? Date.now() + timeout * 1000 : Infinity;
+    let stopReason: "aborted" | "timeout" | null = null;
+    let stopDeadline = Infinity;
+    try {
+      for (;;) {
+        pump();
+        if (fs.existsSync(file("exit"))) {
+          pump();
+          const code = Number(fs.readFileSync(file("exit"), "utf8").trim());
+          if (stopReason === "aborted") throw new Error("aborted");
+          if (stopReason === "timeout") throw new Error(`timeout:${timeout}`);
+          return { exitCode: Number.isFinite(code) ? code : 1 };
+        }
+        if (!stopReason && (signal?.aborted || Date.now() > timeoutAt)) {
+          stopReason = signal?.aborted ? "aborted" : "timeout";
+          stopDeadline = Date.now() + 5_000;
+          await this.interrupt();
+        } else if (stopReason && Date.now() > stopDeadline) {
+          // The command ignored Ctrl+C: restart the terminal session.
+          await this.tmux("kill-session", "-t", SESSION).catch(() => {});
+          throw new Error(stopReason === "aborted" ? "aborted" : `timeout:${timeout}`);
+        }
+        await sleep(80);
+      }
+    } finally {
+      for (const ext of ["cmd", "show", "cwd", "out", "exit"]) fs.rmSync(file(ext), { force: true });
+    }
+  }
+}
