@@ -98,7 +98,23 @@ async function selfReview(
   return { decision: verdict.decision, reason: String(verdict.reason ?? "") };
 }
 
-export function registerApprovals(pi: ExtensionAPI) {
+export interface DeniedAction {
+  toolName: string;
+  input: Record<string, unknown>;
+  /** Who blocked it: the user or the reviewer model. */
+  by: "user" | "agent";
+  reason?: string;
+}
+
+export function registerApprovals(pi: ExtensionAPI, onDenied?: (action: DeniedAction) => void) {
+  const denied = (action: DeniedAction) => {
+    try {
+      onDenied?.(action);
+    } catch {
+      /* display only */
+    }
+  };
+
   /** Tool names the user allowed for the rest of the session. */
   let sessionAllowed = new Set<string>();
   pi.on("session_start", () => {
@@ -153,6 +169,7 @@ export function registerApprovals(pi: ExtensionAPI) {
         return;
       }
       record({ toolCallId, toolName, mode, decision: "deny", reason: allowed === undefined ? "已取消" : undefined });
+      denied({ toolName, input, by: "user", reason: allowed === undefined ? "已取消" : undefined });
       return {
         block: true,
         reason:
@@ -168,6 +185,7 @@ export function registerApprovals(pi: ExtensionAPI) {
       const verdict = await selfReview(ctx, toolName, input);
       record({ toolCallId, toolName, mode, decision: verdict.decision, reason: verdict.reason });
       if (verdict.decision === "allow") return;
+      denied({ toolName, input, by: "agent", reason: verdict.reason });
       return {
         block: true,
         reason: `The safety review denied this action: ${verdict.reason} Choose a safer approach or ask the user.`,
@@ -178,6 +196,7 @@ export function registerApprovals(pi: ExtensionAPI) {
       const allowed = await askUser(ctx, toolCallId, toolName, input, `自审失败（${(err as Error).message}）`);
       record({ toolCallId, toolName, mode: "user", decision: allowed ? "allow" : "deny" });
       if (allowed) return;
+      denied({ toolName, input, by: "user" });
       return { block: true, reason: "The user denied this action." };
     }
   });
