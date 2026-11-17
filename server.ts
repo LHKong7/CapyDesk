@@ -28,6 +28,7 @@ async function main() {
   const app = next({ dev, hostname: host, port });
   const handle = app.getRequestHandler();
   await app.prepare();
+  const nextUpgrade = app.getUpgradeHandler();
 
   const allowedOrigins = allowedOriginsFromEnv();
   const vncProxy = createVncProxy({ allowedOrigins, log });
@@ -42,8 +43,9 @@ async function main() {
     });
   });
 
-  // Next.js attaches its own upgrade listener (for HMR in dev) and ignores
-  // paths that don't match a route, so the two can coexist.
+  // Next.js attaches its own upgrade listener (for HMR in dev) on the first
+  // HTTP request and ignores paths that don't match a route, so the two can
+  // coexist.
   server.on("upgrade", (req, socket, head) => {
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
     if (pathname === agentSocket.path) {
@@ -53,6 +55,12 @@ async function main() {
         console.error("[anywhere] VNC proxy error", err);
         socket.destroy();
       });
+    } else if (server.listenerCount("upgrade") === 1) {
+      // Next hasn't attached its listener yet (no HTTP request since start),
+      // e.g. an open tab reconnecting HMR right after a restart. Hand it over
+      // ourselves: an unanswered handshake makes the browser queue every other
+      // WebSocket to this host behind it, including /agent.
+      nextUpgrade(req, socket, head).catch(() => socket.destroy());
     }
   });
 
@@ -89,7 +97,9 @@ async function main() {
     // The desktop is intentionally left running; stop it with `npm run desktop:stop`.
     vncProxy.close();
     agentSocket.close();
-    bridge.shutdown().finally(() => server.close(() => process.exit(0)));
+    // Once the agent is stopped, exit right away: open keep-alive and HMR
+    // connections would otherwise hold `server.close()` open.
+    bridge.shutdown().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 4_000).unref();
   };
   process.on("SIGINT", shutdown);
