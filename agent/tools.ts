@@ -221,6 +221,7 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
       async execute(_id, params, signal) {
         const until = Date.now() + params.seconds * 1000;
         while (Date.now() < until && !signal?.aborted) await desktop.sleep(100);
+        if (signal?.aborted) throw new Error("Cancelled.");
         return result(`Waited ${params.seconds} seconds.`, {}, { settleMs: 0 });
       },
     }),

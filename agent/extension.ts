@@ -80,11 +80,11 @@ export default function anywhere(pi: ExtensionAPI) {
     const file = input.path ?? "";
     let note: string | null = null;
     if (isEditToolResult(event) && !event.isError) {
-      note = `\x1b[1;33m✎ edit\x1b[0m ${file}\n${colorDiff(event.details?.diff ?? "")}`;
+      note = `\x1b[1;33m[edit]\x1b[0m ${file}\n${colorDiff(event.details?.diff ?? "")}`;
     } else if (isWriteToolResult(event) && !event.isError) {
-      note = `\x1b[1;33m✎ write\x1b[0m ${file}`;
+      note = `\x1b[1;33m[write]\x1b[0m ${file}`;
     } else if (isReadToolResult(event)) {
-      note = `\x1b[2m📖 read ${file}\x1b[0m`;
+      note = `\x1b[2m[read] ${file}\x1b[0m`;
     }
     if (note) terminal.note(note).catch(() => {});
   });
