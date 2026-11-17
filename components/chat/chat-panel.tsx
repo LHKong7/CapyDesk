@@ -36,24 +36,34 @@ export function ChatPanel({
 }) {
   const { state, connected, connection, send } = agent;
   const [showKeys, setShowKeys] = useState(false);
-  const [savingKey, setSavingKey] = useState(false);
+  // Saving a key restarts the agent: "sent" until it goes to "starting", then
+  // "restarting" until it is idle (or failed) again.
+  const [saving, setSaving] = useState<"no" | "sent" | "restarting">("no");
 
   const status: AgentStatus | "offline" | "connecting" =
     connection === "connecting" ? "connecting" : !connected ? "offline" : (state?.status ?? "starting");
   const running = status === "running";
   const needsKey = state !== null && !state.model && (status === "idle" || status === "error");
 
-  // A restart after saving a key ends the "saving" state.
+  // Follow the restart through status changes (state adjusted during render).
+  const [seen, setSeen] = useState({ status, error: agent.error });
+  if (seen.status !== status || seen.error !== agent.error) {
+    setSeen({ status, error: agent.error });
+    if (saving === "sent" && agent.error && agent.error !== seen.error) setSaving("no"); // rejected
+    else if (saving === "sent" && status === "starting") setSaving("restarting");
+    else if (saving === "restarting" && (status === "idle" || status === "error")) setSaving("no");
+  }
+  // Never leave the spinner on if a status change was missed.
   useEffect(() => {
-    if (savingKey && (status === "idle" || status === "error")) {
-      const timer = setTimeout(() => setSavingKey(false), 0);
-      return () => clearTimeout(timer);
-    }
-  }, [savingKey, status]);
+    if (saving === "no") return;
+    const timer = setTimeout(() => setSaving("no"), 20_000);
+    return () => clearTimeout(timer);
+  }, [saving]);
+  const savingKey = saving !== "no";
 
   const saveKey = (provider: string, key: string) => {
     if (send({ type: "set_api_key", provider, key })) {
-      setSavingKey(true);
+      setSaving("sent");
       setShowKeys(false);
     }
   };
