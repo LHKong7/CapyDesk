@@ -371,6 +371,8 @@ export class AgentBridge {
         if (this.meta.status === "running") await pi.send({ type: "abort" });
         await pi.send({ type: "new_session" });
         await this.refreshFromPi(pi);
+        // A new session starts on pi's default model; keep the one picked in the UI.
+        await this.applySavedModel(pi);
         return;
       }
       case "set_model": {
