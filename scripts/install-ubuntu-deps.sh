@@ -35,6 +35,7 @@ packages=(
   xauth
   xterm            # fallback terminal / session
   fonts-dejavu-core
+  fonts-wqy-microhei  # CJK glyphs, so Chinese text renders on the desktop
   # agent tools
   tmux             # the visible "Agent Terminal" where the agent's commands run
   xdotool          # mouse and keyboard control
