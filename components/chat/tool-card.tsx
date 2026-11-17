@@ -102,6 +102,8 @@ export function ToolCard({
 
   return (
     <div
+      data-tool={call.name}
+      data-status={status}
       className={`overflow-hidden rounded-lg border text-sm ${
         status === "error" ? "border-red-500/30 bg-red-500/5" : "border-white/10 bg-white/[0.03]"
       }`}

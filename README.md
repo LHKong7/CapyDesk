@@ -102,6 +102,29 @@ next tool call immediately.
 Conversations are pi sessions stored in `.anywhere/pi/sessions`. After a restart
 the chat continues the latest one.
 
+### Try it without an API key
+
+`scripts/mock-llm.mjs` is a stand-in model: an OpenAI-compatible endpoint
+that replays scripted tool calls. Everything else is real: pi, the tools,
+approvals and the desktop. Only the model's decisions are canned.
+
+```bash
+npm run mock:llm -- --install   # registers mock/mock-agent with pi, then serves on :4010
+```
+
+Start (or restart) `npm run dev` in another terminal, pick **mock-agent** in the
+chat if it isn't selected, and send:
+
+- `演示`: a guided tour that uses every desktop tool. It looks at the screen,
+  runs commands in the Agent Terminal, writes and edits a file, opens the file
+  manager and a terminal, types, and right-clicks.
+- `PLAN: [{"tool":"bash","args":{"command":"ls"}}, {"say":"done"}]`: exact steps
+  of your own. Each step is `{"tool", "args"}` or a final `{"say"}`.
+
+In 智能体自审 mode the mock reviewer denies actions containing `rm -rf` or
+`DENY` and allows the rest. Options: `--port`, `--delay <ms>` (pause before each
+reply, default 500).
+
 ## CLI
 
 ```bash

@@ -12,7 +12,8 @@
     "desktop:start": "tsx cli/anywhere.ts start",
     "desktop:stop": "tsx cli/anywhere.ts stop",
     "desktop:status": "tsx cli/anywhere.ts status",
-    "desktop:doctor": "tsx cli/anywhere.ts doctor"
+    "desktop:doctor": "tsx cli/anywhere.ts doctor",
+    "mock:llm": "node scripts/mock-llm.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "^1.5.2",
