@@ -117,6 +117,7 @@ export interface AgentSnapshot extends AgentMeta {
 export type ClientMessage =
   | { type: "prompt"; text: string; images?: ImageContent[]; behavior?: "steer" | "followUp" }
   | { type: "abort" }
+  | { type: "restart" }
   | { type: "new_session" }
   | { type: "set_model"; provider: string; id: string }
   | { type: "set_approval_mode"; mode: ApprovalMode }

@@ -61,11 +61,11 @@ const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
  * the bridge restarts pi afterwards.
  */
 export function saveApiKey(provider: string, key: string, stateDir = resolveStateDir()) {
-  if (!PROVIDER_ID.test(provider)) throw new Error(`Invalid provider "${provider}".`);
+  if (!PROVIDER_ID.test(provider)) throw new Error(`无效的服务商 "${provider}"。`);
   const trimmed = key.trim();
-  if (!trimmed) throw new Error("The API key is empty.");
+  if (!trimmed) throw new Error("API Key 为空。");
   // A leading "!" makes pi execute the value as a shell command; never allow that from the web.
-  if (trimmed.startsWith("!")) throw new Error("API keys must not start with '!'.");
+  if (trimmed.startsWith("!")) throw new Error("API Key 不能以 ! 开头。");
 
   const dir = piAgentDir(stateDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

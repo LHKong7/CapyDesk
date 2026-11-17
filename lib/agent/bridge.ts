@@ -133,7 +133,7 @@ export class AgentBridge {
       // The agent works on the virtual desktop, so make sure it is up.
       const desktop = await startDesktop();
       const display = desktop.state?.display;
-      if (display === undefined) throw new Error("The desktop did not start.");
+      if (display === undefined) throw new Error("桌面没有启动。");
 
       const stateDir = resolveStateDir();
       const args = ["-e", path.join(process.cwd(), "agent", "extension.ts"), "--no-approve"];
@@ -180,7 +180,7 @@ export class AgentBridge {
     this.log(`pi agent exited (code ${code})`);
     this.setMeta({
       status: "error",
-      error: `The agent process exited unexpectedly.${stderr ? `\n${stderr}` : ""}`,
+      error: `Agent 进程意外退出。${stderr ? `\n${stderr}` : ""}`,
       pendingRequests: [],
     });
   }
@@ -262,10 +262,10 @@ export class AgentBridge {
         break;
       }
       case "extension_error":
-        this.notify("error", `Extension error (${event.event}): ${event.error}`);
+        this.notify("error", `扩展出错（${event.event}）：${event.error}`);
         break;
       case "auto_retry_start":
-        this.notify("warning", `Model request failed, retrying: ${event.errorMessage}`);
+        this.notify("warning", `模型请求失败，正在重试：${event.errorMessage}`);
         break;
     }
 
@@ -360,6 +360,11 @@ export class AgentBridge {
         await this.pi?.send({ type: "abort" });
         return;
       }
+      case "restart": {
+        this.cancelPendingRequests();
+        await this.restartPi();
+        return;
+      }
       case "new_session": {
         const pi = await this.ensureStarted();
         this.cancelPendingRequests();
@@ -386,10 +391,10 @@ export class AgentBridge {
       }
       case "set_api_key": {
         if (this.meta.status === "running") {
-          throw new Error("Stop the agent before changing API keys.");
+          throw new Error("请先停止 Agent 再修改 API Key。");
         }
         saveApiKey(message.provider, message.key);
-        this.notify("info", `Saved the API key for ${message.provider}. Restarting the agent…`);
+        this.notify("info", `已保存 ${message.provider} 的 API Key，正在重启 Agent…`);
         await this.restartPi();
         return;
       }
