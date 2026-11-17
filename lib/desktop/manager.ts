@@ -49,6 +49,8 @@ export interface DesktopState {
   session: { name: string; label: string; command: string[] };
   passwordProtected: boolean;
   startedAt: string;
+  /** Kernel boot id when the desktop started; pids from another boot are meaningless. */
+  bootId?: string;
   pids: Record<ProcessName, number>;
 }
 
@@ -141,6 +143,21 @@ async function isPortListening(port: number): Promise<boolean> {
   }
 }
 
+/** Changes on every reboot, so recorded pids can be told apart from reused ones. */
+function currentBootId(): string | undefined {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** False when the state was written before a reboot (its pids now belong to other processes). */
+function fromThisBoot(state: DesktopState): boolean {
+  const now = currentBootId();
+  return !state.bootId || !now || state.bootId === now;
+}
+
 const xSocketPath = (display: number) => `/tmp/.X11-unix/X${display}`;
 const xLockPath = (display: number) => `/tmp/.X${display}-lock`;
 
@@ -193,8 +210,18 @@ async function withLock<T>(stateDir: string, fn: () => Promise<T>): Promise<T> {
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      const owner = Number(fs.readFileSync(file, "utf8").trim());
-      if (!isAlive(owner)) {
+      let owner: number;
+      let ageMs: number;
+      try {
+        owner = Number(fs.readFileSync(file, "utf8").trim());
+        ageMs = Date.now() - fs.statSync(file).mtimeMs;
+      } catch {
+        continue; // Released while we looked.
+      }
+      // An empty file is a lock whose owner hasn't written its pid yet; only
+      // treat it as stale once it has stayed empty for a while.
+      const pending = !owner && ageMs < 5_000;
+      if (!pending && !isAlive(owner)) {
         fs.rmSync(file, { force: true });
         continue;
       }
@@ -418,7 +445,7 @@ function resolveSession(session: string): ResolvedSession {
     );
   }
 
-  if (session in KNOWN_SESSIONS) {
+  if (Object.hasOwn(KNOWN_SESSIONS, session)) {
     const resolved = known(session as KnownSession);
     if (!which(resolved.command[0])) {
       throw new DesktopError(
@@ -467,10 +494,11 @@ export async function getDesktopStatus(stateDir = resolveStateDir()): Promise<De
   if (!state) {
     return { running: false, healthy: false, state: null, processes: null, stateDir };
   }
+  const sameBoot = fromThisBoot(state);
   const processes = {
-    xvfb: isAlive(state.pids.xvfb),
-    session: isAlive(state.pids.session),
-    vnc: isAlive(state.pids.vnc),
+    xvfb: sameBoot && isAlive(state.pids.xvfb),
+    session: sameBoot && isAlive(state.pids.session),
+    vnc: sameBoot && isAlive(state.pids.vnc),
   };
   const vncReachable =
     processes.vnc && (await isPortListening(state.vncPort));
@@ -607,6 +635,7 @@ export async function startDesktop(overrides: ConfigOverrides = {}): Promise<Des
         session,
         passwordProtected: Boolean(config.vncPassword),
         startedAt: new Date().toISOString(),
+        bootId: currentBootId(),
         pids: { xvfb: xvfb.pid, session: sessionDaemon.pid, vnc: vnc.pid },
       });
     } catch (err) {
@@ -620,6 +649,13 @@ export async function startDesktop(overrides: ConfigOverrides = {}): Promise<Des
 }
 
 async function stopProcesses(stateDir: string, state: DesktopState) {
+  // After a reboot the recorded pids may belong to unrelated process groups:
+  // only clean up the files then.
+  if (!fromThisBoot(state)) {
+    fs.rmSync(statePath(stateDir), { force: true });
+    fs.rmSync(passwordPath(stateDir), { force: true });
+    return;
+  }
   // VNC first, then the X server: once X is gone every client of the session
   // exits immediately, instead of xfce4-session's ~3s graceful logout.
   await killGroup(state.pids.vnc);
