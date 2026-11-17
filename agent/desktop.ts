@@ -77,13 +77,15 @@ export async function toDesktop(x: number, y: number) {
   return toDesktopPoint(x, y, width, height);
 }
 
+// No `mousemove --sync`: it hangs forever when the pointer is already at the
+// target. xdotool sends move and click in order on one connection anyway.
 const BUTTONS = { left: "1", middle: "2", right: "3" } as const;
 export type MouseButton = keyof typeof BUTTONS;
 
 export async function click(x: number, y: number, button: MouseButton = "left", count = 1) {
   const p = await toDesktop(x, y);
   await xdotool(
-    "mousemove", "--sync", String(p.x), String(p.y),
+    "mousemove", String(p.x), String(p.y),
     "click", "--repeat", String(count), "--delay", "90", BUTTONS[button],
   );
   return p;
@@ -91,7 +93,7 @@ export async function click(x: number, y: number, button: MouseButton = "left", 
 
 export async function moveMouse(x: number, y: number) {
   const p = await toDesktop(x, y);
-  await xdotool("mousemove", "--sync", String(p.x), String(p.y));
+  await xdotool("mousemove", String(p.x), String(p.y));
   return p;
 }
 
@@ -99,11 +101,11 @@ export async function drag(fromX: number, fromY: number, toX: number, toY: numbe
   const a = await toDesktop(fromX, fromY);
   const b = await toDesktop(toX, toY);
   const steps = 8;
-  const path: string[] = ["mousemove", "--sync", String(a.x), String(a.y), "mousedown", "1"];
+  const path: string[] = ["mousemove", String(a.x), String(a.y), "mousedown", "1"];
   for (let i = 1; i <= steps; i++) {
     const x = Math.round(a.x + ((b.x - a.x) * i) / steps);
     const y = Math.round(a.y + ((b.y - a.y) * i) / steps);
-    path.push("sleep", "0.03", "mousemove", "--sync", String(x), String(y));
+    path.push("sleep", "0.03", "mousemove", String(x), String(y));
   }
   path.push("mouseup", "1");
   await xdotool(...path);
@@ -116,7 +118,7 @@ export type ScrollDirection = keyof typeof SCROLL_BUTTONS;
 export async function scroll(x: number, y: number, direction: ScrollDirection, amount: number) {
   const p = await toDesktop(x, y);
   await xdotool(
-    "mousemove", "--sync", String(p.x), String(p.y),
+    "mousemove", String(p.x), String(p.y),
     "click", "--repeat", String(amount), "--delay", "40", SCROLL_BUTTONS[direction],
   );
   return p;
