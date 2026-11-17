@@ -21,8 +21,13 @@ trap 'true' INT
 printf '\033]0;Agent Terminal\007'
 printf '\033[2m%s\033[0m\n' "anywhere - Agent Terminal: commands run by the agent appear here."
 
+# Keep the queue open (read-write, so it never hits EOF) for the runner's whole
+# life. Reopening it for every read would drop an id written while the previous
+# read was closing: a FIFO discards its buffer once no end is open.
+exec 3<>"$fifo"
+
 while true; do
-  if ! read -r id < "$fifo"; then
+  if ! read -r id <&3; then
     sleep 0.1
     continue
   fi
@@ -40,7 +45,8 @@ while true; do
   shown_cmd=$(cat "$jobdir/$id.show" 2>/dev/null || cat "$jobdir/$id.cmd")
   printf '\n\033[1;36m%s\033[0m \033[1;32m$\033[0m %s\n' "$shown_cwd" "$shown_cmd"
 
-  (cd "$cwd" 2>/dev/null || cd "$HOME"; exec bash "$jobdir/$id.cmd") </dev/null 2>&1 | tee "$jobdir/$id.out"
+  # 3<&-: jobs (and anything they leave running) must not hold the queue open.
+  (cd "$cwd" 2>/dev/null || cd "$HOME"; exec bash "$jobdir/$id.cmd") </dev/null 3<&- 2>&1 | tee "$jobdir/$id.out" 3<&-
   code=${PIPESTATUS[0]}
   [ "$code" -eq 0 ] || printf '\033[31m[exit %s]\033[0m\n' "$code"
 
