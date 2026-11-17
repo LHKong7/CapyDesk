@@ -36,6 +36,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       }
       return data as ClientMessage;
     case "abort":
+    case "restart":
     case "new_session":
     case "take_over":
       return { type: data.type };
@@ -72,7 +73,7 @@ export function createAgentSocket(
     ws.on("message", (data) => {
       const message = parseClientMessage(data.toString());
       if (!message) {
-        client.send({ type: "error", message: "Invalid message." });
+        client.send({ type: "error", message: "无效的消息。" });
         return;
       }
       bridge.handle(message).catch((err: Error) => {
