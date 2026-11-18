@@ -32,6 +32,18 @@ import { registerDesktopTools } from "./tools";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.ANYWHERE_STATE_DIR ?? path.join(process.cwd(), ".anywhere");
 const agentId = process.env.ANYWHERE_AGENT_ID || DEFAULT_AGENT_ID;
+/** Agents configured without a desktop get no GUI tools and no desktop instructions. */
+const hasDesktop = process.env.ANYWHERE_AGENT_DESKTOP !== "none";
+
+function noDesktopGuide() {
+  return `You are a general-purpose assistant working on an Ubuntu computer through its shell and files. You have no graphical desktop: do not try to open or control GUI applications.
+
+How to work:
+- Shell commands (bash) are non-interactive: avoid commands that wait for input, and pass flags like -y. The user sees each command and its output in the chat.
+- Do not start long-running servers in the foreground.
+- Some actions may need approval first. If an action is denied, don't retry it unchanged: pick another approach or ask the user.
+- Keep the user informed with short progress updates, and answer in the language the user writes in.`;
+}
 
 function desktopGuide(size: { width: number; height: number } | null) {
   const shot = size ? screenshotGeometry(size.width, size.height) : null;
@@ -64,6 +76,7 @@ export default function anywhere(pi: ExtensionAPI) {
   const terminal = new AgentTerminal(paths.terminalDir, path.join(here, "terminal-runner.sh"), {
     socket: paths.tmuxSocket,
     title: terminalTitle(agentId, process.env.ANYWHERE_AGENT_NAME),
+    window: hasDesktop,
   });
 
   // bash -> the visible Agent Terminal. Same tool, prompt and output handling
@@ -72,7 +85,9 @@ export default function anywhere(pi: ExtensionAPI) {
   const bash = createBashToolDefinition(process.cwd(), { operations });
   pi.registerTool({
     ...bash,
-    description: `${bash.description} Commands run visibly in the "Agent Terminal" window on the user's desktop.`,
+    description: hasDesktop
+      ? `${bash.description} Commands run visibly in the "Agent Terminal" window on the user's desktop.`
+      : bash.description,
     executionMode: "sequential",
     execute(id, params, signal, onUpdate, ctx) {
       const tool = ctx.cwd === process.cwd() ? bash : createBashToolDefinition(ctx.cwd, { operations });
@@ -80,7 +95,7 @@ export default function anywhere(pi: ExtensionAPI) {
     },
   });
 
-  registerDesktopTools(pi, stateDir);
+  if (hasDesktop) registerDesktopTools(pi, stateDir);
   // Blocked actions never reach the desktop; note them in the Agent Terminal
   // so someone watching only the desktop still sees what the agent tried.
   registerApprovals(pi, ({ toolName, input, by, reason }) => {
@@ -108,6 +123,10 @@ export default function anywhere(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event) => {
+    if (!hasDesktop) {
+      event.systemPromptOptions.sections.anywhere_desktop = noDesktopGuide();
+      return;
+    }
     const size = await displaySize().catch(() => null);
     event.systemPromptOptions.sections.anywhere_desktop = desktopGuide(size);
   });

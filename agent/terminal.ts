@@ -40,6 +40,8 @@ export interface AgentTerminalOptions {
   socket?: string;
   /** Window title shown on the desktop. */
   title?: string;
+  /** Open a terminal window on the desktop; false for agents without a desktop. */
+  window?: boolean;
 }
 
 export class AgentTerminal {
@@ -47,15 +49,17 @@ export class AgentTerminal {
   private readonly fifo: string;
   private readonly socket: string;
   private readonly title: string;
+  private readonly window: boolean;
 
   constructor(
     private readonly jobDir: string,
     private readonly runnerPath: string,
-    { socket = "anywhere-agent", title = "Agent Terminal" }: AgentTerminalOptions = {},
+    { socket = "anywhere-agent", title = "Agent Terminal", window = true }: AgentTerminalOptions = {},
   ) {
     this.fifo = path.join(jobDir, "queue");
     this.socket = socket;
     this.title = title;
+    this.window = window;
   }
 
   private tmux(...args: string[]) {
@@ -101,6 +105,7 @@ export class AgentTerminal {
       await this.tmux("set-option", "-t", SESSION, "mouse", "on");
     }
 
+    if (!this.window) return;
     const clients = await this.tmux("list-clients", "-t", SESSION).catch(() => "");
     // Without a terminal emulator there is no window to wait for; don't stall every command.
     if (!clients.trim() && this.openWindow()) {

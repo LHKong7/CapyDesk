@@ -5,15 +5,15 @@
  * endpoints Next can't serve on its own:
  *
  *   /websockify  bridges the browser's noVNC client to the desktop's x11vnc
- *   /agent       connects the chat UI to the pi agent (lib/agent/bridge.ts)
+ *   /agent       connects the chat UI to the pi agents (lib/agent/registry.ts)
  */
 import { createServer } from "node:http";
 
 import next from "next";
 
 import { createAgentSocket } from "./lib/agent/agent-ws";
-import { AgentBridge } from "./lib/agent/bridge";
 import { HistoryMedia } from "./lib/agent/history-media";
+import { AgentRegistry } from "./lib/agent/registry";
 import { resolveStateDir } from "./lib/desktop/config";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
 import { allowedOriginsFromEnv } from "./lib/desktop/origin";
@@ -34,8 +34,8 @@ async function main() {
 
   const allowedOrigins = allowedOriginsFromEnv();
   const vncProxy = createVncProxy({ allowedOrigins, log });
-  const bridge = new AgentBridge({ log });
-  const agentSocket = createAgentSocket(bridge, { allowedOrigins, log });
+  const agents = new AgentRegistry({ log });
+  const agentSocket = createAgentSocket(agents, { allowedOrigins, log });
   const media = new HistoryMedia(resolveStateDir());
 
   const server = createServer((req, res) => {
@@ -103,7 +103,7 @@ async function main() {
     agentSocket.close();
     // Once the agent is stopped, exit right away: open keep-alive and HMR
     // connections would otherwise hold `server.close()` open.
-    bridge.shutdown().finally(() => process.exit(0));
+    agents.shutdown().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 4_000).unref();
   };
   process.on("SIGINT", shutdown);

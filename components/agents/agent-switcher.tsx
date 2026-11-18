@@ -1,0 +1,100 @@
+"use client";
+
+import { ChevronDown, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import type { AgentSummary } from "@/lib/agent/protocol";
+
+import { AgentAvatar } from "./agent-avatar";
+import { agentActivity } from "./agent-rail";
+
+/** The selected agent's name in the chat header; on narrow screens it opens the agent list. */
+export function AgentSwitcher({
+  agents,
+  selectedId,
+  onSelect,
+  onCreate,
+}: {
+  agents: AgentSummary[] | null;
+  selectedId: string;
+  onSelect: (id: string) => void;
+  onCreate: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const selected = agents?.find((agent) => agent.id === selectedId);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
+
+  if (!selected) return <span className="font-semibold tracking-tight">anywhere</span>;
+  const others = (agents ?? []).filter((agent) => agent.id !== selectedId);
+  const waiting = others.some((agent) => agent.requests.length > 0);
+
+  return (
+    <div ref={root} className="relative min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1 hover:bg-white/5 md:pointer-events-none"
+      >
+        <AgentAvatar name={selected.name} avatar={selected.avatar} size="sm" />
+        <span className="truncate font-semibold tracking-tight">{selected.name}</span>
+        <ChevronDown className="size-3.5 shrink-0 text-zinc-500 md:hidden" />
+        {waiting && <span className="size-2 shrink-0 rounded-full bg-amber-400 md:hidden" aria-label="其他 Agent 有请求" />}
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 top-full z-30 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-lg border border-white/10 bg-zinc-900 p-1.5 shadow-2xl md:hidden">
+          {others.map((agent) => (
+            <button
+              key={agent.id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onSelect(agent.id);
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-white/5"
+            >
+              <AgentAvatar name={agent.name} avatar={agent.avatar} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm text-zinc-100">{agent.name}</span>
+                <span className="block truncate text-xs text-zinc-500">{agentActivity(agent)}</span>
+              </span>
+              {agent.requests.length > 0 && (
+                <span className="rounded-full bg-amber-400 px-1.5 text-[11px] font-semibold text-zinc-950">
+                  {agent.requests.length}
+                </span>
+              )}
+            </button>
+          ))}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onCreate();
+              setOpen(false);
+            }}
+            className="mt-1 flex w-full items-center gap-2 rounded-md border-t border-white/10 px-2 py-2 text-sm text-sky-300 hover:bg-white/5"
+          >
+            <Plus className="size-4" /> 新建 Agent
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

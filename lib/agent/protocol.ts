@@ -9,6 +9,7 @@ import type {
   ToolCall,
   Usage,
 } from "@earendil-works/pi-ai";
+import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-config";
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
@@ -84,7 +85,13 @@ export interface UIRequest {
   options?: string[];
   placeholder?: string;
   /** Present when this is a tool approval prompt from the anywhere extension. */
-  approval?: { toolCallId: string; toolName: string; args: Record<string, unknown> };
+  approval?: {
+    toolCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    /** Long arguments were shortened (agent summaries); approve from the agent's chat instead. */
+    truncated?: boolean;
+  };
 }
 
 export interface AgentMeta {
@@ -105,6 +112,49 @@ export interface AgentMeta {
   sessionId?: string;
   history?: { epoch: string; hasEarlier: boolean };
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
+  /** The agent's configuration. */
+  profile?: AgentProfile;
+  /** Profile changes that take effect when the current run ends (pi restarts then). */
+  pendingRestart?: boolean;
+}
+
+/** The step an agent is on (or just finished), small enough to send for every agent. */
+export interface AgentStep {
+  toolCallId: string;
+  toolName: string;
+  /** Tool arguments with long strings shortened. */
+  args: Record<string, unknown>;
+  status: ToolRun["status"];
+  startedAt: number;
+  durationMs?: number;
+}
+
+/** What the agent list shows for every agent, subscribed or not. */
+export interface AgentSummary {
+  id: string;
+  name: string;
+  description?: string;
+  avatar: { emoji?: string; color: string };
+  status: AgentStatus;
+  error?: string;
+  model: ModelRef | null;
+  approvalMode: ApprovalMode;
+  desktop: { mode: DesktopMode };
+  /** pi is running (or starting) and holding memory. */
+  running: boolean;
+  pendingRestart: boolean;
+  userControl: boolean;
+  /** Open questions from this agent (approvals and dialogs), answerable without subscribing. */
+  requests: UIRequest[];
+  step: AgentStep | null;
+}
+
+export interface ResourceInfo {
+  runningAgents: number;
+  maxRunningAgents: number;
+  /** Bytes available for new processes, when measurable. */
+  availableMemory: number | null;
+  totalMemory: number;
 }
 
 export interface TranscriptState {
@@ -126,7 +176,11 @@ export interface HistoryPage {
 
 // --- browser -> server -------------------------------------------------------
 
-export type ClientMessage =
+/**
+ * Commands for one agent. `agentId` picks the agent (default "main"); the
+ * agent does not need to be subscribed, e.g. to answer an approval.
+ */
+export type AgentCommand = (
   | { type: "prompt"; text: string; images?: ImageContent[]; behavior?: "steer" | "followUp" }
   | { type: "abort" }
   | { type: "restart" }
@@ -143,18 +197,41 @@ export type ClientMessage =
       confirmed?: boolean;
       cancelled?: boolean;
     }
+) & { agentId?: string };
+
+/** What one agent's bridge handles: its own commands plus the desktop take-over it takes part in. */
+export type BridgeCommand = AgentCommand | { type: "take_over" } | { type: "hand_back"; note?: string };
+
+export type ClientMessage =
+  | AgentCommand
+  /** Receive snapshots and live events for these agents (replaces the previous set). */
+  | { type: "subscribe"; agentIds: string[] }
+  | { type: "create_agent"; requestId: string; profile: AgentProfileInput }
+  | { type: "update_agent"; agentId: string; profile: AgentProfileInput }
+  | { type: "duplicate_agent"; requestId: string; agentId: string }
+  | { type: "delete_agent"; agentId: string }
+  /** Take over the shared desktop: pauses every agent working on it. */
   | { type: "take_over" }
   | { type: "hand_back"; note?: string };
 
 // --- server -> browser -------------------------------------------------------
 
-export type ServerMessage =
+/** Messages about one agent; `agentId` says which (added by the agent registry). */
+export type AgentServerMessage = (
   | { type: "snapshot"; snapshot: AgentSnapshot }
   | { type: "event"; event: AgentEvent }
   | { type: "meta"; meta: Partial<AgentMeta> }
   | { type: "history_page"; requestId: string; epoch: string; page: HistoryPage }
   | { type: "history_error"; requestId: string; epoch: string; message: string }
-  | { type: "error"; message: string };
+) & { agentId?: string };
+
+export type ServerMessage =
+  | AgentServerMessage
+  | { type: "error"; message: string; agentId?: string }
+  /** Every agent's summary, sent on connect and whenever one changes. */
+  | { type: "agents"; agents: AgentSummary[]; resources: ResourceInfo }
+  /** Reply to create_agent / duplicate_agent from this tab. */
+  | { type: "agent_created"; requestId: string; agentId: string };
 
 /**
  * The subset of pi's JSON session events the UI consumes. Kept structural so

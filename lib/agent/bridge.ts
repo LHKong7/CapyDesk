@@ -21,7 +21,9 @@ import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
+import { agentColor, desktopMode, needsRestart } from "./agent-config";
 import {
+  agentEnv,
   agentPaths,
   buildPiArgs,
   defaultAgentProfile,
@@ -34,12 +36,15 @@ import type {
   AgentEvent,
   AgentMeta,
   AgentSnapshot,
+  AgentStep,
+  AgentSummary,
+  BridgeCommand,
   ChatMessage,
-  ClientMessage,
   HistoryPage,
   ModelRef,
   ReviewRecord,
   ServerMessage,
+  ToolRun,
   UIRequest,
 } from "./protocol";
 import {
@@ -66,19 +71,32 @@ interface BridgeOptions {
   log?: (message: string) => void;
   /** The agent to run; defaults to the default agent ("main"). */
   profile?: AgentProfile;
+  /** Called before pi starts; throws when the machine can't run another agent now. */
+  admit?: () => Promise<void> | void;
+  /** Called whenever the agent's summary may have changed. */
+  onChange?: () => void;
+  /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
+  stateDir?: string;
 }
 
+/** Longest string kept in a step's arguments for the agent list and desktop marks. */
+const STEP_ARG_CHARS = 200;
+
 export class AgentBridge {
-  readonly profile: AgentProfile;
-  private readonly stateDir = resolveStateDir();
+  private _profile: AgentProfile;
+  private readonly stateDir: string;
   private readonly paths: AgentPaths;
+  private readonly admit?: () => Promise<void> | void;
+  private readonly onChange?: () => void;
+  /** Last prompt or agent event; the least recently active idle agent is stopped first. */
+  lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
   private starting: Promise<PiProcess> | null = null;
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
   private history: SessionHistory | null = null;
-  private readonly media = new HistoryMedia(this.stateDir);
+  private readonly media: HistoryMedia;
   private readonly historyRequests = new WeakSet<AgentClient>();
   private eventRevision = 0;
   private refreshRevision = 0;
@@ -88,9 +106,14 @@ export class AgentBridge {
 
   constructor(options: BridgeOptions = {}) {
     this.log = options.log ?? (() => {});
-    this.profile = options.profile ?? defaultAgentProfile();
-    this.paths = agentPaths(this.stateDir, this.profile.id);
+    this.stateDir = options.stateDir ?? resolveStateDir();
+    this.media = new HistoryMedia(this.stateDir);
+    this._profile = options.profile ?? defaultAgentProfile();
+    this.paths = agentPaths(this.stateDir, this._profile.id);
+    this.admit = options.admit;
+    this.onChange = options.onChange;
     this.meta = {
+      profile: this._profile,
       status: "stopped",
       model: null,
       models: [],
@@ -122,6 +145,97 @@ export class AgentBridge {
     return { ...this.meta, transcript: this.transcript };
   }
 
+  get id(): string {
+    return this._profile.id;
+  }
+
+  get profile(): AgentProfile {
+    return this._profile;
+  }
+
+  /** pi is running or starting (and holding memory). */
+  get processAlive(): boolean {
+    return Boolean(this.pi?.alive || this.starting);
+  }
+
+  get status() {
+    return this.meta.status;
+  }
+
+  get hasPendingRequests(): boolean {
+    return this.meta.pendingRequests.length > 0;
+  }
+
+  /** What the agent list shows for this agent. */
+  summary(): AgentSummary {
+    const { profile, meta } = this;
+    return {
+      id: profile.id,
+      name: profile.name,
+      description: profile.description,
+      avatar: { emoji: profile.avatar?.emoji, color: agentColor(profile) },
+      status: meta.status,
+      error: meta.error,
+      model: meta.model,
+      approvalMode: meta.approvalMode,
+      desktop: { mode: desktopMode(profile) },
+      running: this.processAlive,
+      pendingRestart: Boolean(meta.pendingRestart),
+      userControl: meta.userControl,
+      requests: meta.pendingRequests.map(shortenRequest),
+      step: this.currentStep(),
+    };
+  }
+
+  /** The latest tool call of the transcript, with long argument strings shortened. */
+  private currentStep(): AgentStep | null {
+    let latest: ToolRun | null = null;
+    for (const run of Object.values(this.transcript.tools)) {
+      if (!latest || run.startedAt >= latest.startedAt) latest = run;
+    }
+    if (!latest) return null;
+    const args = Object.fromEntries(Object.entries(latest.args ?? {}).map(([key, value]) => [
+      key,
+      typeof value === "string" && value.length > STEP_ARG_CHARS ? `${value.slice(0, STEP_ARG_CHARS)}…` : value,
+    ]));
+    return {
+      toolCallId: latest.toolCallId,
+      toolName: latest.toolName,
+      args,
+      status: latest.status,
+      startedAt: latest.startedAt,
+      durationMs: latest.durationMs,
+    };
+  }
+
+  /**
+   * Apply an edited profile. Changes to how pi starts restart it right away
+   * when idle (keeping the conversation), or once the current run ends.
+   */
+  async updateProfile(profile: AgentProfile) {
+    if (profile.id !== this._profile.id) throw new Error("Agent 标识不能修改。");
+    const restart = needsRestart(this._profile, profile) && this.processAlive;
+    this._profile = profile;
+    this.setMeta({ profile });
+    if (!restart) return;
+    if (this.meta.status === "running" || this.hasPendingRequests) {
+      this.setMeta({ pendingRestart: true });
+    } else {
+      await this.restartPi();
+    }
+  }
+
+  /** Stop pi to free memory if the agent is idle. The conversation resumes on the next message. */
+  async stopIfIdle(): Promise<boolean> {
+    if (!this.pi || this.starting || this.meta.status !== "idle" || this.hasPendingRequests) return false;
+    const pi = this.pi;
+    this.pi = null;
+    await pi.stop();
+    this.setMeta({ status: "stopped" });
+    this.log(`pi agent ${this.id} stopped to free memory`);
+    return true;
+  }
+
   private broadcast(message: ServerMessage) {
     for (const client of this.clients) {
       try {
@@ -135,6 +249,7 @@ export class AgentBridge {
   private setMeta(patch: Partial<AgentMeta>) {
     this.meta = { ...this.meta, ...patch };
     this.broadcast({ type: "meta", meta: patch });
+    this.onChange?.();
   }
 
   private notify(level: "info" | "warning" | "error", message: string) {
@@ -157,14 +272,18 @@ export class AgentBridge {
   }
 
   private async startPi(): Promise<PiProcess> {
-    this.setMeta({ status: "starting", error: undefined });
+    this.setMeta({ status: "starting", error: undefined, pendingRestart: undefined });
     try {
-      // The agent works on the virtual desktop, so make sure it is up.
-      const desktop = await startDesktop();
-      const display = desktop.state?.display;
-      if (display === undefined) throw new Error("桌面没有启动。");
-
+      await this.admit?.();
       const { stateDir, paths, profile } = this;
+      // An agent with a desktop works on the shared virtual desktop, so make sure it is up.
+      let display: number | undefined;
+      if (desktopMode(profile) !== "none") {
+        const desktop = await startDesktop();
+        display = desktop.state?.display;
+        if (display === undefined) throw new Error("桌面没有启动。");
+      }
+
       this.writeInstructions();
       // Reopen the conversation after a restart; otherwise continue the latest one.
       const args = buildPiArgs({
@@ -182,12 +301,11 @@ export class AgentBridge {
           // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
           ...withUtf8Locale({ ...process.env }),
           NODE_ENV: undefined,
-          DISPLAY: `:${display}`,
+          // No DISPLAY at all without a desktop, not even one inherited from the server.
+          DISPLAY: display === undefined ? undefined : `:${display}`,
           PI_CODING_AGENT_DIR: piAgentDir(stateDir),
-          ANYWHERE_AGENT_SETTINGS: paths.settingsFile,
           ANYWHERE_STATE_DIR: stateDir,
-          ANYWHERE_AGENT_ID: profile.id,
-          ANYWHERE_AGENT_NAME: profile.name,
+          ...agentEnv(profile, paths),
         },
       });
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
@@ -199,7 +317,7 @@ export class AgentBridge {
       await this.refreshFromPi(pi);
       await this.applySavedModel(pi);
       this.setMeta({ status: "idle" });
-      this.log(`pi agent started (display :${display})`);
+      this.log(`pi agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
       return pi;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -357,6 +475,7 @@ export class AgentBridge {
 
   private onPiEvent(event: Json) {
     this.eventRevision++;
+    this.lastActiveAt = Date.now();
     const type = event.type as string;
     let uiEvent = toUiEvent(event);
     if (uiEvent) {
@@ -405,7 +524,14 @@ export class AgentBridge {
 
     if (uiEvent) this.broadcast({ type: "event", event: uiEvent });
     this.pruneReviews();
-    if (type === "agent_settled") void this.refreshSettledHistory();
+    if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
+    if (type === "agent_settled") {
+      if (this.meta.pendingRestart) {
+        this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
+      } else {
+        void this.refreshSettledHistory();
+      }
+    }
   }
 
   private onUIRequest(request: Json) {
@@ -472,7 +598,8 @@ export class AgentBridge {
   // Commands from the browser
   // -------------------------------------------------------------------------
 
-  async handle(message: ClientMessage, client?: AgentClient): Promise<void> {
+  async handle(message: BridgeCommand, client?: AgentClient): Promise<void> {
+    if (message.type === "prompt") this.lastActiveAt = Date.now();
     switch (message.type) {
       case "load_history": {
         if (!client) throw new Error("历史分页需要聊天连接。");
@@ -619,6 +746,27 @@ export class AgentBridge {
     this.pi = null;
     await pi?.stop();
   }
+}
+
+/** Longest string argument of an approval request kept in agent summaries (sent to every tab, repeatedly). */
+const REQUEST_ARG_CHARS = 4000;
+
+/** An open request as the agent list sends it: long arguments shortened and marked. */
+function shortenRequest(request: UIRequest): UIRequest {
+  if (!request.approval) return request;
+  let truncated = false;
+  const args = Object.fromEntries(Object.entries(request.approval.args).map(([key, value]) => {
+    if (typeof value === "string" && value.length > REQUEST_ARG_CHARS) {
+      truncated = true;
+      return [key, `${value.slice(0, REQUEST_ARG_CHARS)}…`];
+    }
+    if (typeof value === "object" && value !== null && JSON.stringify(value).length > REQUEST_ARG_CHARS) {
+      truncated = true;
+      return [key, "…"];
+    }
+    return [key, value];
+  }));
+  return truncated ? { ...request, approval: { ...request.approval, args, truncated } } : request;
 }
 
 function toModelRef(model: Json): ModelRef {

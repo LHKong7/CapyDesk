@@ -1,67 +1,55 @@
 /**
- * Agent profiles and how they become a pi process: per-agent file locations
- * and the pi command-line arguments.
+ * How an agent profile becomes a pi process: per-agent file locations and
+ * the pi command-line arguments.
  *
  * Imported by both the server (lib/agent/bridge.ts) and the pi extension
  * (agent/extension.ts), so it must stay free of Next/React imports.
+ * The profile type and its validation live in the client-safe agent-config.ts.
  *
  * The default agent ("main") keeps every location anywhere used before
  * multiple agents existed, so existing state needs no migration.
  */
 import path from "node:path";
 
-export const DEFAULT_AGENT_ID = "main";
+import {
+  DEFAULT_AGENT_ID,
+  desktopMode,
+  isAgentId,
+  isSkillName,
+  THINKING_LEVELS,
+  validateToolNames,
+  type AgentProfile,
+  type ToolPreset,
+  type ToolSelection,
+} from "./agent-config";
+
+export {
+  DEFAULT_AGENT_ID,
+  defaultAgentProfile,
+  isAgentId,
+  isSkillName,
+  THINKING_LEVELS,
+  type AgentProfile,
+  type ThinkingLevel,
+  type ToolSelection,
+} from "./agent-config";
 
 /** The title the Agent Terminal window has always had for the default agent. */
 export const DEFAULT_TERMINAL_TITLE = "Agent Terminal";
-
-/** Lowercase letters, digits and inner hyphens; also used as a directory and tmux socket name. */
-const AGENT_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
-/** Agent Skills names: lowercase letters and digits, single inner hyphens, at most 64 characters. */
-const SKILL_NAME = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 /** Tools registered by anywhere's pi extension (agent/tools.ts). */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
 ] as const;
 
-/**
- * Which tools an agent gets. `full` passes no `--tools` flag: pi's default
- * tools plus every extension tool, which is what the default agent has always had.
- */
-export type ToolSelection =
-  | { preset: "full" | "terminal" | "readonly" }
-  | { custom: string[] };
-
-const TOOL_PRESETS: Record<"terminal" | "readonly", string[]> = {
+const PRESET_TOOLS: Record<Exclude<ToolPreset, "full">, string[]> = {
   terminal: ["read", "bash", "edit", "write"],
   readonly: ["read", "grep", "find", "ls", "screenshot"],
 };
 
-/** How an agent is configured. Omitted fields keep the default agent's current behavior. */
-export interface AgentProfile {
-  id: string;
-  name: string;
-  /** Text added to (`append`) or replacing pi's base instructions (`replace`). */
-  instructions?: { mode: "append" | "replace"; text: string };
-  thinking?: ThinkingLevel;
-  tools?: ToolSelection;
-  /** Skill names from the skill library (`<stateDir>/skills/<name>`). */
-  skills?: string[];
-  /** Also load skills pi discovers on its own (its agent directory, ~/.agents/skills, …). Default true. */
-  installedSkills?: boolean;
-  /** Load AGENTS.md / CLAUDE.md from the working directory. Default true. */
-  contextFiles?: boolean;
-  /** Working directory; defaults to ANYWHERE_AGENT_CWD or the home directory. */
-  cwd?: string;
-}
-
 export interface AgentPaths {
   id: string;
-  /** Approval mode and model, read by the extension on every tool call (ANYWHERE_AGENT_SETTINGS). */
+  /** Approval mode, model and profile; the extension reads the approval mode on every tool call (ANYWHERE_AGENT_SETTINGS). */
   settingsFile: string;
   /** pi's `--session-dir`; undefined keeps pi's default location in the shared agent directory. */
   sessionDir?: string;
@@ -73,22 +61,10 @@ export interface AgentPaths {
   tmuxSocket: string;
 }
 
-export function isAgentId(id: string): boolean {
-  return AGENT_ID.test(id);
-}
-
-export function isSkillName(name: string): boolean {
-  return SKILL_NAME.test(name);
-}
-
-export function defaultAgentProfile(): AgentProfile {
-  return { id: DEFAULT_AGENT_ID, name: "默认" };
-}
-
 export function agentPaths(stateDir: string, id: string = DEFAULT_AGENT_ID): AgentPaths {
   if (!isAgentId(id)) throw new Error(`Invalid agent id "${id}".`);
   // Files that only exist since multiple agents go under agents/<id>/, main included.
-  const root = path.join(stateDir, "agents", id);
+  const root = agentDir(stateDir, id);
   if (id === DEFAULT_AGENT_ID) {
     return {
       id,
@@ -107,6 +83,12 @@ export function agentPaths(stateDir: string, id: string = DEFAULT_AGENT_ID): Age
     terminalDir: path.join(root, "agent-terminal"),
     tmuxSocket: `anywhere-agent-${id}`,
   };
+}
+
+/** `<stateDir>/agents/<id>`: everything of one agent except the default agent's original files. */
+export function agentDir(stateDir: string, id: string): string {
+  if (!isAgentId(id)) throw new Error(`Invalid agent id "${id}".`);
+  return path.join(stateDir, "agents", id);
 }
 
 export function skillsDir(stateDir: string): string {
@@ -128,18 +110,8 @@ export function instructionsText(profile: AgentProfile): string | null {
 
 function toolList(tools: ToolSelection | undefined): string[] | null {
   if (!tools) return null;
-  if ("custom" in tools) {
-    const names = [...new Set(tools.custom.map((name) => name.trim()).filter(Boolean))];
-    // An empty allowlist would be read as "no flag"; never hand pi an empty --tools.
-    if (!names.length) throw new Error("Select at least one tool.");
-    for (const name of names) {
-      if (!/^[A-Za-z0-9_.:*-]+$/.test(name) || name.startsWith("+") || name.startsWith("-")) {
-        throw new Error(`Invalid tool name "${name}".`);
-      }
-    }
-    return names;
-  }
-  return tools.preset === "full" ? null : TOOL_PRESETS[tools.preset];
+  if ("custom" in tools) return validateToolNames(tools.custom);
+  return tools.preset === "full" ? null : PRESET_TOOLS[tools.preset];
 }
 
 export interface PiLaunch {
@@ -184,4 +156,14 @@ export function buildPiArgs({ extensionPath, profile, paths, skillsDir, sessionF
   if (sessionFile) args.push("--session", sessionFile);
   else args.push("--continue");
   return args;
+}
+
+/** Environment the pi extension reads to know which agent it serves. */
+export function agentEnv(profile: AgentProfile, paths: AgentPaths) {
+  return {
+    ANYWHERE_AGENT_ID: profile.id,
+    ANYWHERE_AGENT_NAME: profile.name,
+    ANYWHERE_AGENT_SETTINGS: paths.settingsFile,
+    ANYWHERE_AGENT_DESKTOP: desktopMode(profile),
+  };
 }

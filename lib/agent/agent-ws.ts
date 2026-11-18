@@ -1,6 +1,6 @@
 /**
  * `/agent` WebSocket endpoint: JSON messages between the chat UI and the
- * AgentBridge (see protocol.ts for the message shapes).
+ * agent registry (see protocol.ts for the message shapes).
  */
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -8,13 +8,28 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 
 import { isAllowedOrigin } from "../desktop/origin";
-import type { AgentBridge } from "./bridge";
-import { AGENT_WEBSOCKET_PATH, APPROVAL_MODES, type ClientMessage, type ServerMessage } from "./protocol";
+import { isAgentId } from "./agent-config";
+import type { AgentHub } from "./registry";
+import {
+  AGENT_WEBSOCKET_PATH,
+  APPROVAL_MODES,
+  type AgentCommand,
+  type ClientMessage,
+  type ServerMessage,
+} from "./protocol";
 
 const MAX_MESSAGE_BYTES = 25 * 1024 * 1024; // room for pasted screenshots
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
-/** Validate the shape of a browser message before it reaches the bridge. */
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isId = (value: unknown): value is string => typeof value === "string" && isAgentId(value);
+const isRequestId = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
+
+/**
+ * Validate the shape of a browser message before it reaches the registry.
+ * Profiles are only checked to be objects here; the registry validates them fully.
+ */
 export function parseClientMessage(raw: string): ClientMessage | null {
   let data: Record<string, unknown>;
   try {
@@ -22,8 +37,40 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   } catch {
     return null;
   }
+  if (!isObject(data)) return null;
+  switch (data.type) {
+    case "subscribe":
+      return Array.isArray(data.agentIds) && data.agentIds.length <= 8 && data.agentIds.every(isId)
+        ? { type: "subscribe", agentIds: data.agentIds as string[] }
+        : null;
+    case "create_agent":
+      return isRequestId(data.requestId) && isObject(data.profile)
+        ? { type: "create_agent", requestId: data.requestId as string, profile: data.profile as never }
+        : null;
+    case "update_agent":
+      return isId(data.agentId) && isObject(data.profile)
+        ? { type: "update_agent", agentId: data.agentId, profile: data.profile as never }
+        : null;
+    case "duplicate_agent":
+      return isRequestId(data.requestId) && isId(data.agentId)
+        ? { type: "duplicate_agent", requestId: data.requestId as string, agentId: data.agentId }
+        : null;
+    case "delete_agent":
+      return isId(data.agentId) ? { type: "delete_agent", agentId: data.agentId } : null;
+    case "take_over":
+      return { type: "take_over" };
+    case "hand_back":
+      return { type: "hand_back", note: typeof data.note === "string" ? data.note : undefined };
+  }
+  if (data.agentId !== undefined && !isId(data.agentId)) return null;
+  const command = parseAgentCommand(data);
+  return command && (data.agentId === undefined ? command : { ...command, agentId: data.agentId as string });
+}
+
+/** One agent's command, without its agentId. */
+function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
   const str = (value: unknown) => typeof value === "string";
-  switch (data?.type) {
+  switch (data.type) {
     case "prompt":
       if (!str(data.text)) return null;
       if (data.behavior !== undefined && data.behavior !== "steer" && data.behavior !== "followUp") return null;
@@ -35,42 +82,39 @@ export function parseClientMessage(raw: string): ClientMessage | null {
           }
         }
       }
-      return data as ClientMessage;
+      return data as AgentCommand;
     case "abort":
     case "restart":
     case "new_session":
-    case "take_over":
       return { type: data.type };
-    case "hand_back":
-      return { type: "hand_back", note: str(data.note) ? (data.note as string) : undefined };
     case "set_model":
-      return str(data.provider) && str(data.id) ? (data as ClientMessage) : null;
+      return str(data.provider) && str(data.id) ? (data as AgentCommand) : null;
     case "set_approval_mode":
-      return APPROVAL_MODES.includes(data.mode as never) ? (data as ClientMessage) : null;
+      return APPROVAL_MODES.includes(data.mode as never) ? (data as AgentCommand) : null;
     case "set_api_key":
-      return str(data.provider) && str(data.key) ? (data as ClientMessage) : null;
+      return str(data.provider) && str(data.key) ? (data as AgentCommand) : null;
     case "set_custom_provider": {
       if (!data.config || typeof data.config !== "object" || Array.isArray(data.config)) return null;
       const config = data.config as Record<string, unknown>;
       if (![config.provider, config.baseUrl, config.api, config.modelId, config.key].every(str)) return null;
       if (typeof config.supportsImages !== "boolean" || typeof config.noAuth !== "boolean") return null;
       if (typeof config.contextWindow !== "number" || typeof config.maxTokens !== "number") return null;
-      return data as ClientMessage;
+      return data as AgentCommand;
     }
     case "load_history":
       return typeof data.requestId === "string" && data.requestId.length > 0 && data.requestId.length <= 128
         && typeof data.epoch === "string" && data.epoch.length > 0 && data.epoch.length <= 128
         && (data.cursor === undefined || (typeof data.cursor === "string" && data.cursor.length <= 4096))
-        ? data as ClientMessage : null;
+        ? data as AgentCommand : null;
     case "ui_response":
-      return str(data.id) ? (data as ClientMessage) : null;
+      return str(data.id) ? (data as AgentCommand) : null;
     default:
       return null;
   }
 }
 
 export function createAgentSocket(
-  bridge: AgentBridge,
+  hub: AgentHub,
   { allowedOrigins = [], log = () => {} }: { allowedOrigins?: string[]; log?: (m: string) => void } = {},
 ) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
@@ -101,7 +145,7 @@ export function createAgentSocket(
         ws.send(payload);
       },
     };
-    const remove = bridge.addClient(client);
+    const remove = hub.addClient(client);
     ws.on("close", remove);
     ws.on("error", remove);
     ws.on("message", (data) => {
@@ -110,7 +154,7 @@ export function createAgentSocket(
         client.send({ type: "error", message: "无效的消息。" });
         return;
       }
-      bridge.handle(message, client).catch((err: Error) => {
+      hub.handle(message, client).catch((err: Error) => {
         log(`agent command "${message.type}" failed: ${err.message}`);
         client.send({ type: "error", message: err.message });
       });

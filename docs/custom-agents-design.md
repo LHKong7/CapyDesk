@@ -43,7 +43,7 @@ interface AgentProfile {
   avatar: { emoji?: string; color: string };
   instructions: {
     mode: "append" | "replace"; // 追加到系统提示词，或替换 pi 的基础系统提示词
-    text: string;               // 单独保存为 instructions.md
+    text: string;               // 启动 pi 前写成 instructions.md 交给 pi
   };
   model?: { provider: string; id: string };
   thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -57,7 +57,7 @@ interface AgentProfile {
 }
 ```
 
-保存在 `.anywhere/agents/<id>/agent.json`。`approvalMode` 和 `model` 放在顶层，和现有 `AgentSettings` 的格式一致，所以 `agent/approval.ts` 读审批模式的方式不用改。默认 agent 继续使用 `.anywhere/agent.json`，只是多了这些字段；缺少的字段按当前行为补默认值。
+保存在 `.anywhere/agents/<id>/agent.json` 的 `profile` 字段里（阶段 1a 已实现，见 `lib/agent/profile-store.ts`）。`approvalMode` 和 `model` 仍在顶层，和现有 `AgentSettings` 的格式一致，所以 `agent/approval.ts` 读审批模式的方式不用改。默认 agent 继续使用 `.anywhere/agent.json`，只是多了 `profile` 字段；没有时按当前行为补默认值。指令正文也存在 `profile` 里，`instructions.md` 只是启动 pi 前生成的文件。配置的类型、校验和模板在浏览器和服务器共用的 `lib/agent/agent-config.ts` 中。
 
 ### 配置怎样变成 pi 的启动参数
 
@@ -191,7 +191,7 @@ agent 使用桌面有三种方式：
 - 动作标记和状态条用 `agents` 摘要里的**当前步骤**（工具名、坐标、说明文字、状态、开始和结束时间）和**桌面状态**（操作中、等待桌面及排队位置、终端中、等待审批、空闲）。所以不需要订阅每个 agent 的完整消息。
 - 窗口归属由服务器的 `WindowTracker`（`lib/desktop/windows.ts`）提供：用 xdotool（已安装，不需要新增软件包）一次批量取回可见窗口的 id、位置、大小、标题和 pid，再结合上面的归属记录，以 `desktop_windows` 消息发给正在查看这个桌面的浏览器。只在有浏览器查看时每秒轮询一次，另外在每次图形操作和 `open_app` 之后立即刷新；内容没变就不发送。
 
-**接管**改为针对桌面：接管某个桌面时，停止所有正在使用或等待这个桌面的 agent；交还时，每个被打断的 agent 都会收到现有的交还提示（先截图，再继续）。`userControl` 从 agent 的状态移到桌面的状态。
+**接管**改为针对桌面：接管某个桌面时，停止所有使用这个桌面的 agent（阶段 1a 已实现：暂停全部共享桌面的 agent，无桌面的不受影响。只停“正在用或在排队”的会让其他 agent 在接管期间打开窗口、抢走焦点）；交还时，每个被打断的 agent 都会收到现有的交还提示（先截图，再继续）。`userControl` 从 agent 的状态移到桌面的状态。
 
 ### Agent 终端
 
@@ -310,7 +310,8 @@ agent 使用桌面有三种方式：
 |---|---|
 | `lib/agent/bridge.ts` | 接收配置（阶段 0 已完成）；`userControl` 移到桌面；拦截租约请求 |
 | `lib/agent/profile.ts`（新） | `AgentProfile` 类型、读写、默认值、模板、`buildPiArgs` |
-| `lib/agent/registry.ts`（新） | agent 的增删、按需启动、空闲回收、并发上限 |
+| `lib/agent/registry.ts`（新，阶段 1a） | agent 的增删和复制、订阅、`agents` 摘要、启动前的内存检查（必要时停掉最久未活动的空闲 agent） |
+| `lib/agent/agent-config.ts`、`lib/agent/profile-store.ts`（新，阶段 1a） | 配置类型、校验、模板；配置的读写和删除（移到 `trash/`） |
 | `lib/agent/skills.ts`（新） | 技能库的读写、校验、zip 解压 |
 | `lib/system/memory.ts`（新） | 计算机器内存和 cgroup 限制、上限、启动前检查 |
 | `lib/desktop/windows.ts`（新） | `WindowTracker`：窗口位置和归属 |
@@ -322,10 +323,10 @@ agent 使用桌面有三种方式：
 | `agent/extension.ts` | 无桌面时不注册图形工具、不注入桌面说明 |
 | `agent/terminal.ts` | 按 `ANYWHERE_AGENT_ID` 区分 socket、目录、窗口标题和位置 |
 | `agent/tools.ts`、`agent/desktop.ts` | 图形工具执行前获取租约、检查租约代数；记录 `open_app` 启动的进程组和操作时的活动窗口 |
-| `components/use-agents.ts`（替代 `use-agent.ts`） | 一条连接、多个 agent 的状态，每个 agent 一个批处理器 |
+| `components/use-agents.ts`（替代 `use-agent.ts`，阶段 1a） | 一条连接：所有 agent 的摘要，加上当前选中 agent 的快照和实时事件 |
 | `components/agent-overlay.tsx` | 按 agent 着色的动作标记和名牌、窗口名牌和边框 |
 | `components/desktop-status.tsx`（新） | 桌面底部的 agent 状态条 |
-| `components/agents/*`（新） | Agent 列表、设置面板、技能库、审批收件箱 |
+| `components/agents/*`（新） | Agent 列表、切换菜单、设置面板和新建（阶段 1a）；技能库（阶段 2） |
 | `scripts/mock-llm.mjs` | 支持多个 agent 同时使用同一个模拟模型 |
 
 ## 实施阶段
@@ -333,7 +334,8 @@ agent 使用桌面有三种方式：
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | 0. 参数化重构（代码已完成，Ubuntu 上的 mock 演示待验证） | `AgentBridge` 接收配置；`lib/agent/profile.ts`（`agentPaths`、`buildPiArgs`）；Agent 终端按 agent 区分；VNC 代理和桌面接口加上 `desktop` 参数（目前只认 `main`）；默认 agent 走原路径 | 行为不变；现有测试和 mock 演示全部通过 |
-| 1. 多个 agent | 注册表、多路复用协议、Agent 列表、新建和编辑（名称、指令的追加和替换、模型、审批、工具预设、共享桌面或无桌面）、审批收件箱、共享桌面租约、按桌面接管、桌面标注（动作标记、窗口归属、状态条）、内存上限和启动前检查 | 两个 agent 在共享桌面上同时运行 mock `PLAN`：点击不会交错，画面上能分清各自的动作和窗口；修改指令后重启，对话保留；在 2 GiB 的机器上内存不足时拒绝启动并给出提示 |
+| 1a. 多个 agent（已完成；本机用 mock 模型验证过无桌面 agent） | 注册表、多路复用协议、Agent 列表和切换菜单、新建（模板）、编辑（名称、头像、指令的追加和替换、工具预设、共享桌面或无桌面）、复制、删除、审批收件箱、共享桌面 agent 一起接管、内存上限和启动前检查 | 新建的 agent 能独立对话；从别的 agent 的收件箱批准请求；修改指令后重启，对话保留；删除后文件移到 `trash/` |
+| 1b. 共享桌面 | 操作租约和租约代数检查、桌面标注（动作标记、窗口归属、状态条） | 两个 agent 在共享桌面上同时运行 mock `PLAN`：点击不会交错，画面上能分清各自的动作和窗口 |
 | 2. 技能 | 技能库（新建、编辑、上传、删除）、按 agent 勾选技能、自定义工具列表、思考级别、上下文文件开关、模板 | 给 agent 勾选一个技能后，它能按描述自动使用；没勾选的 agent 看不到这个技能 |
 | 3. 独占桌面与资源 | 桌面池、独占桌面、按机器内存的空闲回收、按 agent 统计用量 | 4 GiB 以上的机器上，两个独占桌面的 agent 可以同时操作图形界面 |
 
