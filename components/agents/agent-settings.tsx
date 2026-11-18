@@ -18,7 +18,7 @@ import {
   type ThinkingLevel,
   type ToolPreset,
 } from "@/lib/agent/agent-config";
-import type { SkillSummary } from "@/lib/agent/protocol";
+import type { AgentUsage, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
 
 import { AgentAvatar } from "./agent-avatar";
@@ -34,10 +34,28 @@ const THINKING_LABELS: Record<ThinkingLevel, string> = {
   off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高",
 };
 
-const DESKTOP_CHOICES: { value: DesktopMode; label: string; description: string }[] = [
-  { value: "shared", label: "共享桌面", description: "和其他 agent 共用右边的桌面，图形操作轮流进行" },
-  { value: "none", label: "无桌面", description: "只用终端和文件，命令输出显示在聊天里" },
-];
+function desktopChoices(maxDesktops: number): { value: DesktopMode; label: string; description: string; disabled?: boolean }[] {
+  return [
+    { value: "shared", label: "共享桌面", description: "和其他 agent 共用右边的桌面，图形操作轮流进行" },
+    {
+      value: "dedicated",
+      label: "独占桌面",
+      description: maxDesktops > 0
+        ? `有自己的桌面（较小的 1280×800），可以和其他 agent 同时操作图形界面。这台机器最多同时开 ${maxDesktops} 个。`
+        : "这台机器的内存不够开独占桌面（每个约需 512 MiB）。",
+      disabled: maxDesktops === 0,
+    },
+    { value: "none", label: "无桌面", description: "只用终端和文件，命令输出显示在聊天里" },
+  ];
+}
+
+function formatUsage(usage: AgentUsage): string {
+  const tokens = usage.tokens >= 1000 ? `${(usage.tokens / 1000).toFixed(1)}k` : String(usage.tokens);
+  const parts = [`${tokens} tokens`];
+  if (usage.cost > 0) parts.push(`$${usage.cost.toFixed(usage.cost < 1 ? 3 : 2)}`);
+  if (usage.contextPercent !== null) parts.push(`上下文 ${Math.round(usage.contextPercent)}%`);
+  return parts.join(" · ");
+}
 
 export function Modal({ title, onClose, children, footer, wide }: {
   title: string;
@@ -80,7 +98,7 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 
 function Choice<T extends string>({ value, choices, onChange }: {
   value: T;
-  choices: { value: T; label: string; description: string }[];
+  choices: { value: T; label: string; description: string; disabled?: boolean }[];
   onChange: (value: T) => void;
 }) {
   return (
@@ -88,11 +106,17 @@ function Choice<T extends string>({ value, choices, onChange }: {
       {choices.map((choice) => (
         <label
           key={choice.value}
-          className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 ${
+          className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 ${
             value === choice.value ? "border-sky-500/50 bg-sky-500/10" : "border-white/10 hover:bg-white/5"
-          }`}
+          } ${choice.disabled && value !== choice.value ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
         >
-          <input type="radio" className="mt-1 accent-sky-500" checked={value === choice.value} onChange={() => onChange(choice.value)} />
+          <input
+            type="radio"
+            className="mt-1 accent-sky-500"
+            checked={value === choice.value}
+            disabled={choice.disabled && value !== choice.value}
+            onChange={() => onChange(choice.value)}
+          />
           <span>
             <span className="block text-zinc-100">{choice.label}</span>
             <span className="block text-xs text-zinc-500">{choice.description}</span>
@@ -198,11 +222,13 @@ function Check({ checked, onChange, label, hint, disabled }: {
   );
 }
 
-function ProfileForm({ draft, onChange, skills, onOpenSkills }: {
+function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills }: {
   draft: Draft;
   onChange: (draft: Draft) => void;
   /** The skill library to choose from. */
   skills: SkillSummary[];
+  /** How many dedicated desktops this machine allows (0: none). */
+  maxDesktops: number;
   onOpenSkills?: () => void;
 }) {
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...draft, [key]: value });
@@ -313,7 +339,7 @@ function ProfileForm({ draft, onChange, skills, onOpenSkills }: {
       </Field>
 
       <Field label="桌面">
-        <Choice value={draft.desktop} choices={DESKTOP_CHOICES} onChange={(value) => set("desktop", value)} />
+        <Choice value={draft.desktop} choices={desktopChoices(maxDesktops)} onChange={(value) => set("desktop", value)} />
       </Field>
 
       <Field
@@ -397,6 +423,8 @@ export function AgentSettingsDialog({
   profile,
   pendingRestart,
   skills,
+  maxDesktops,
+  usage,
   onOpenSkills,
   onSave,
   onDuplicate,
@@ -406,6 +434,9 @@ export function AgentSettingsDialog({
   profile: AgentProfile;
   pendingRestart: boolean;
   skills: SkillSummary[];
+  maxDesktops: number;
+  /** Tokens and cost of its current conversation. */
+  usage?: AgentUsage;
   onOpenSkills: () => void;
   onSave: (profile: AgentProfileInput) => void;
   onDuplicate: () => void;
@@ -440,7 +471,8 @@ export function AgentSettingsDialog({
         </>
       }
     >
-      <ProfileForm draft={draft} onChange={setDraft} skills={skills} onOpenSkills={onOpenSkills} />
+      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} onOpenSkills={onOpenSkills} />
+      {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}
       <p className="text-xs leading-relaxed text-zinc-500">
         修改指令、工具、桌面、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
@@ -453,10 +485,12 @@ export function AgentSettingsDialog({
 /** Pick a template, adjust it, create the agent. */
 export function CreateAgentDialog({
   skills,
+  maxDesktops,
   onCreate,
   onClose,
 }: {
   skills: SkillSummary[];
+  maxDesktops: number;
   onCreate: (profile: AgentProfileInput) => void;
   onClose: () => void;
 }) {
@@ -506,7 +540,7 @@ export function CreateAgentDialog({
           ))}
         </div>
       </Field>
-      <ProfileForm draft={draft} onChange={setDraft} skills={skills} />
+      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} />
     </Modal>
   );
 }

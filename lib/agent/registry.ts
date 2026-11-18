@@ -17,9 +17,15 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 
-import { DEFAULT_DESKTOP_ID, resolveStateDir } from "../desktop/config";
+import { DEFAULT_DESKTOP_ID, desktopStateDir, resolveStateDir } from "../desktop/config";
 import { DesktopLease, USER_ACTOR } from "../desktop/lease";
-import { getDesktopStatus } from "../desktop/manager";
+import { getDesktopStatus, startDesktop } from "../desktop/manager";
+import {
+  removeDedicatedDesktop,
+  runningDedicatedDesktops,
+  startDedicatedDesktop,
+  stopDedicatedDesktop,
+} from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
 import { availableMemory, hasRoomFor, memoryLimits, MEMORY_BUDGET, type MemoryLimits } from "../system/memory";
 import {
@@ -61,7 +67,11 @@ interface RegistryOptions {
   log?: (message: string) => void;
   stateDir?: string;
   limits?: MemoryLimits;
+  /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
+  idleStopMs?: number;
 }
+
+const GiB = 1024 ** 3;
 
 export class AgentRegistry implements AgentHub {
   private readonly bridges = new Map<string, AgentBridge>();
@@ -73,11 +83,18 @@ export class AgentRegistry implements AgentHub {
   /** Turn-taking on the shared desktop. */
   readonly lease: DesktopLease;
   private readonly windows: WindowTracker;
+  private readonly idleStopMs: number;
+  private idleTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
     this.stateDir = options.stateDir ?? resolveStateDir();
     this.limits = options.limits ?? memoryLimits();
+    this.idleStopMs = options.idleStopMs ?? (this.limits.total < 4 * GiB ? 10 : 30) * 60_000;
+    if (this.idleStopMs > 0) {
+      this.idleTimer = setInterval(() => void this.stopIdleAgents(), Math.min(60_000, this.idleStopMs));
+      this.idleTimer.unref?.();
+    }
     this.lease = new DesktopLease({ onChange: () => this.scheduleRoster() });
     this.windows = new WindowTracker({
       desktop: async () => {
@@ -101,6 +118,7 @@ export class AgentRegistry implements AgentHub {
       onChange: () => this.scheduleRoster(),
       onDesktopRequest: (request) => this.desktopRequest(profile.id, request),
       onRunEnded: () => this.lease.release(profile.id),
+      prepareDesktop: (current) => this.prepareDesktop(current),
     });
     this.bridges.set(profile.id, bridge);
     return bridge;
@@ -170,6 +188,8 @@ export class AgentRegistry implements AgentHub {
       resources: {
         runningAgents: agents.filter((agent) => agent.running).length,
         maxRunningAgents: this.limits.maxRunningAgents,
+        runningDesktops: agents.filter((agent) => agent.desktop.mode === "dedicated" && agent.running).length,
+        maxDesktops: this.limits.maxDesktops,
         availableMemory: availableMemory(),
         totalMemory: this.limits.total,
       },
@@ -253,16 +273,25 @@ export class AgentRegistry implements AgentHub {
       case "delete_agent":
         return this.delete(message.agentId);
       case "take_over":
-      case "hand_back":
-        // One shared desktop: every agent that uses it pauses and resumes together.
-        if (message.type === "take_over") this.lease.pauseForUser();
-        else this.lease.resumeFromUser();
-        await Promise.all(
-          [...this.bridges.values()]
-            .filter((bridge) => desktopMode(bridge.profile) === "shared")
-            .map((bridge) => bridge.handle(message)),
-        );
+      case "hand_back": {
+        const desktopId = message.desktopId ?? DEFAULT_DESKTOP_ID;
+        const command = message.type === "take_over" ? { type: "take_over" as const } : { type: "hand_back" as const, note: message.note };
+        if (desktopId === DEFAULT_DESKTOP_ID) {
+          // The shared desktop: every agent that uses it pauses and resumes together.
+          if (message.type === "take_over") this.lease.pauseForUser();
+          else this.lease.resumeFromUser();
+          await Promise.all(
+            [...this.bridges.values()]
+              .filter((bridge) => desktopMode(bridge.profile) === "shared")
+              .map((bridge) => bridge.handle(command)),
+          );
+        } else {
+          const bridge = this.bridges.get(desktopId);
+          if (!bridge || desktopMode(bridge.profile) !== "dedicated") throw new Error("这个桌面已不存在。");
+          await bridge.handle(command);
+        }
         return;
+      }
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -328,8 +357,12 @@ export class AgentRegistry implements AgentHub {
     if (!bridge) throw new Error("这个 agent 已不存在。");
     const profile = normalizeProfile({ ...(input as object), createdAt: bridge.profile.createdAt }, id);
     this.checkProfile(profile);
+    const wasDedicated = desktopMode(bridge.profile) === "dedicated";
     saveProfile(this.stateDir, profile);
     await bridge.updateProfile(profile);
+    if (wasDedicated && desktopMode(profile) !== "dedicated") {
+      await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
+    }
     this.broadcastSkills();
   }
 
@@ -345,6 +378,7 @@ export class AgentRegistry implements AgentHub {
     this.bridges.delete(id);
     this.lease.release(id);
     await bridge.shutdown();
+    if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
     // The agent's Agent Terminal (its own tmux server) outlives pi; close it too.
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
     const trashed = trashAgentFiles(this.stateDir, id);
@@ -429,6 +463,9 @@ export class AgentRegistry implements AgentHub {
 
   /** An agent's extension asks about the shared desktop. */
   private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
+    const bridge = this.bridges.get(agentId);
+    // An agent alone on its own desktop never waits for anyone.
+    if (bridge && desktopMode(bridge.profile) === "dedicated") return { ok: true };
     switch (request.op) {
       case "acquire": {
         const grant = await this.lease.acquire(agentId, { force: request.force === true });
@@ -459,13 +496,30 @@ export class AgentRegistry implements AgentHub {
    * agent when the machine is at its limit; throws if that is not enough.
    */
   private async admit(id: string) {
+    const self = this.bridges.get(id);
+    const dedicated = self !== undefined && desktopMode(self.profile) === "dedicated";
     const others = () => [...this.bridges.values()].filter((bridge) => bridge.id !== id && bridge.processAlive);
-    const full = () => others().length >= this.limits.maxRunningAgents || !hasRoomFor(MEMORY_BUDGET.agent);
+    const idleOthers = (filter: (bridge: AgentBridge) => boolean = () => true) => others()
+      .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests && filter(bridge))
+      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    // A dedicated agent whose desktop isn't up yet also needs a desktop's worth of memory.
+    const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(id, this.stateDir))).running;
+    const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
+    const full = () => others().length >= this.limits.maxRunningAgents || !hasRoomFor(budget);
     while (full()) {
-      const idle = others()
-        .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests)
-        .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
-      if (!idle.length || !(await idle[0].stopIfIdle())) break;
+      const idle = idleOthers();
+      if (!idle.length || !(await this.stopAgent(idle[0]))) break;
+    }
+    if (dedicated && !desktopUp) {
+      if (this.limits.maxDesktops === 0) {
+        throw new Error("这台机器的内存不够开独占桌面。请把这个 agent 改成共享桌面，或换一台内存更大的机器。");
+      }
+      while ((await runningDedicatedDesktops(this.stateDir, id)) >= this.limits.maxDesktops) {
+        const idle = idleOthers((bridge) => desktopMode(bridge.profile) === "dedicated");
+        if (!idle.length || !(await this.stopAgent(idle[0]))) {
+          throw new Error(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
+        }
+      }
     }
     if (others().length >= this.limits.maxRunningAgents) {
       throw new Error(
@@ -480,8 +534,37 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  /** Stop an idle agent's pi (and its dedicated desktop) to free memory. */
+  private async stopAgent(bridge: AgentBridge): Promise<boolean> {
+    if (!(await bridge.stopIfIdle())) return false;
+    if (desktopMode(bridge.profile) === "dedicated") await stopDedicatedDesktop(bridge.id, this.stateDir).catch(() => {});
+    return true;
+  }
+
+  /** Stop agents that have been idle for a while; their conversations resume on the next message. */
+  async stopIdleAgents(now = Date.now()) {
+    for (const bridge of this.bridges.values()) {
+      if (!bridge.processAlive || bridge.status !== "idle" || bridge.hasPendingRequests) continue;
+      if (now - bridge.lastActiveAt < this.idleStopMs) continue;
+      if (await this.stopAgent(bridge)) this.log(`agent ${bridge.id} was idle for ${Math.round(this.idleStopMs / 60_000)} min and was stopped`);
+    }
+  }
+
+  /** The desktop an agent works on: the shared one, its own, or none. */
+  private prepareDesktop(profile: AgentProfile) {
+    switch (desktopMode(profile)) {
+      case "none":
+        return Promise.resolve(null);
+      case "dedicated":
+        return startDedicatedDesktop(profile.id, { stateDir: this.stateDir });
+      default:
+        return startDesktop({ stateDir: this.stateDir });
+    }
+  }
+
   async shutdown() {
     if (this.rosterTimer) clearTimeout(this.rosterTimer);
+    if (this.idleTimer) clearInterval(this.idleTimer);
     this.lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));

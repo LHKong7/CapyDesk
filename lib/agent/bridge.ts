@@ -16,7 +16,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
-import { startDesktop, withUtf8Locale } from "../desktop/manager";
+import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
 import {
   APPROVAL_TITLE_PREFIX,
   DESKTOP_TITLE_PREFIX,
@@ -87,6 +87,8 @@ interface BridgeOptions {
   onDesktopRequest?: (request: DesktopRequest) => Promise<DesktopReply>;
   /** The agent stopped working (its run ended, or pi stopped): it gives up its desktop turn. */
   onRunEnded?: () => void;
+  /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
+  prepareDesktop?: (profile: AgentProfile) => Promise<DesktopStatus | null>;
 }
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
@@ -100,6 +102,7 @@ export class AgentBridge {
   private readonly onChange?: () => void;
   private readonly onDesktopRequest?: BridgeOptions["onDesktopRequest"];
   private readonly onRunEnded?: () => void;
+  private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
@@ -126,6 +129,8 @@ export class AgentBridge {
     this.onChange = options.onChange;
     this.onDesktopRequest = options.onDesktopRequest;
     this.onRunEnded = options.onRunEnded;
+    this.prepareDesktop = options.prepareDesktop
+      ?? ((profile) => (desktopMode(profile) === "none" ? Promise.resolve(null) : startDesktop({ stateDir: this.stateDir })));
     this.meta = {
       profile: this._profile,
       status: "stopped",
@@ -192,7 +197,11 @@ export class AgentBridge {
       error: meta.error,
       model: meta.model,
       approvalMode: meta.approvalMode,
-      desktop: { mode: desktopMode(profile) },
+      desktop: {
+        mode: desktopMode(profile),
+        id: desktopMode(profile) === "shared" ? "main" : desktopMode(profile) === "dedicated" ? profile.id : undefined,
+      },
+      usage: meta.usage,
       running: this.processAlive,
       pendingRestart: Boolean(meta.pendingRestart),
       userControl: meta.userControl,
@@ -299,13 +308,10 @@ export class AgentBridge {
     try {
       await this.admit?.();
       const { stateDir, paths, profile } = this;
-      // An agent with a desktop works on the shared virtual desktop, so make sure it is up.
-      let display: number | undefined;
-      if (desktopMode(profile) !== "none") {
-        const desktop = await startDesktop();
-        display = desktop.state?.display;
-        if (display === undefined) throw new Error("桌面没有启动。");
-      }
+      // The desktop the agent works on (shared or its own) must be up first.
+      const desktop = await this.prepareDesktop(profile);
+      const display = desktop?.state?.display;
+      if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
       this.writeInstructions();
       // Reopen the conversation after a restart; otherwise continue the latest one.
@@ -339,6 +345,7 @@ export class AgentBridge {
 
       await this.refreshFromPi(pi);
       await this.applySavedModel(pi);
+      void this.refreshUsage();
       this.setMeta({ status: "idle" });
       this.log(`pi agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
       return pi;
@@ -351,6 +358,27 @@ export class AgentBridge {
       this.setMeta({ status: "error", error: stderr ? `${message}\n${stderr}` : message });
       await failed?.stop();
       throw err;
+    }
+  }
+
+  /** Tokens and cost of the current conversation, for the agent list. */
+  private async refreshUsage() {
+    const pi = this.pi;
+    if (!pi) return;
+    try {
+      const stats = await pi.send<Json>({ type: "get_session_stats" });
+      if (this.pi !== pi) return;
+      const tokens = (stats.tokens as Json | undefined)?.total;
+      const percent = (stats.contextUsage as Json | undefined)?.percent;
+      this.setMeta({
+        usage: {
+          tokens: typeof tokens === "number" ? tokens : 0,
+          cost: typeof stats.cost === "number" ? stats.cost : 0,
+          contextPercent: typeof percent === "number" ? percent : null,
+        },
+      });
+    } catch {
+      /* stats are informational */
     }
   }
 
@@ -551,6 +579,7 @@ export class AgentBridge {
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
       this.onRunEnded?.();
+      void this.refreshUsage();
       if (this.meta.pendingRestart) {
         this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
       } else {

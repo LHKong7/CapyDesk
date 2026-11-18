@@ -79,6 +79,10 @@ Skills live in `<stateDir>/skills/<name>/` (`lib/agent/skills.ts`); a profile li
 
 Agents with `desktop.mode: "shared"` take turns on the one desktop. Before each GUI action the tool calls `takeDesktopTurn` (`agent/desktop-channel.ts`), which asks the server through an extension dialog titled `DESKTOP_TITLE_PREFIX` + JSON (`lib/agent/approval-shared.ts`). `bridge.onUIRequest` intercepts those, never shows them, and the registry answers from `DesktopLease` (`lib/desktop/lease.ts`): wait in line, and refuse (`stale`) when someone else acted since this agent's last reported screenshot. A run ending (`onRunEnded`) releases the turn; take-over pauses the lease. `WindowTracker` (`lib/desktop/windows.ts`) polls xdotool only while a tab sends `watch_desktop`, and attributes windows to agents; the browser draws marks, window tags and the status strip from `agents` summaries and `desktop_windows`, never into the X desktop itself (agents' screenshots stay clean).
 
+### Dedicated desktops and resources
+
+`desktop.mode: "dedicated"` gives an agent its own Xvfb/session/x11vnc in `<stateDir>/desktops/<agentId>/` on a display from :100 (`lib/desktop/pool.ts`); the bridge asks the registry's `prepareDesktop` which desktop to start. Dedicated agents skip the shared lease, and `take_over`/`hand_back` carry a `desktopId` to address one desktop. `/api/desktop?desktop=<id>` and `/websockify?desktop=<id>` accept "main" or an agent whose profile is dedicated (`isKnownDesktopId`). Limits come from `memoryLimits()` (`lib/system/memory.ts`): `admit` refuses or stops the least recently active idle agent, and a timer stops agents idle for 10/30 minutes (machines under/over 4 GiB).
+
 ### Desktop tools
 
 - `agent/terminal.ts`: pi's bash tool with a different backend. Commands run in a tmux session (socket `anywhere-agent`) shown as the "Agent Terminal" window, with jobs handed to `agent/terminal-runner.sh` through files and a FIFO.

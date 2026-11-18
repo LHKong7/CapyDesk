@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, MonitorOff, Plus } from "lucide-react";
+import { AppWindow, BookOpen, MonitorOff, Plus } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -76,6 +76,9 @@ export function AgentRail({
                     {agent.desktop.mode === "none" && (
                       <MonitorOff className="size-3 shrink-0 text-zinc-500" aria-label="无桌面" />
                     )}
+                    {agent.desktop.mode === "dedicated" && (
+                      <AppWindow className="size-3 shrink-0 text-zinc-500" aria-label="独占桌面" />
+                    )}
                   </span>
                   <span className="block truncate text-xs text-zinc-500">{agentActivity(agent)}</span>
                 </span>
@@ -99,6 +102,7 @@ export function AgentRail({
       {resources && (
         <div className="border-t border-white/10 px-3 py-2 text-[11px] text-zinc-500">
           运行中 {resources.runningAgents} / {resources.maxRunningAgents}
+          {resources.maxDesktops > 0 && ` · 独占桌面 ${resources.runningDesktops} / ${resources.maxDesktops}`}
           {resources.availableMemory !== null && ` · 可用内存 ${Math.round(resources.availableMemory / MiB)} MiB`}
         </div>
       )}

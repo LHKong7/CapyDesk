@@ -16,7 +16,7 @@ const COLOR = /^#[0-9a-f]{6}$/;
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-export const DESKTOP_MODES = ["shared", "none"] as const;
+export const DESKTOP_MODES = ["shared", "dedicated", "none"] as const;
 export type DesktopMode = (typeof DESKTOP_MODES)[number];
 
 export const TOOL_PRESETS = ["full", "terminal", "readonly"] as const;
@@ -60,7 +60,7 @@ export interface AgentProfile {
   contextFiles?: boolean;
   /** Working directory; defaults to ANYWHERE_AGENT_CWD or the home directory. */
   cwd?: string;
-  /** `shared`: the shared desktop (default). `none`: shell and files only. */
+  /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
   createdAt?: number;
 }

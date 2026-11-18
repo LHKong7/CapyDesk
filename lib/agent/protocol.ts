@@ -116,6 +116,15 @@ export interface AgentMeta {
   profile?: AgentProfile;
   /** Profile changes that take effect when the current run ends (pi restarts then). */
   pendingRestart?: boolean;
+  /** Tokens and cost of the current conversation (pi's session stats), updated after each run. */
+  usage?: AgentUsage;
+}
+
+export interface AgentUsage {
+  tokens: number;
+  cost: number;
+  /** How full the model's context window is, in percent, when known. */
+  contextPercent: number | null;
 }
 
 /** The step an agent is on (or just finished), small enough to send for every agent. */
@@ -139,7 +148,9 @@ export interface AgentSummary {
   error?: string;
   model: ModelRef | null;
   approvalMode: ApprovalMode;
-  desktop: { mode: DesktopMode };
+  /** How it uses a desktop; `id` is the desktop it works on ("main" when shared, its own id when dedicated). */
+  desktop: { mode: DesktopMode; id?: string };
+  usage?: AgentUsage;
   /** pi is running (or starting) and holding memory. */
   running: boolean;
   pendingRestart: boolean;
@@ -192,6 +203,9 @@ export interface SkillDetail extends SkillInput {
 export interface ResourceInfo {
   runningAgents: number;
   maxRunningAgents: number;
+  /** Dedicated desktops in use, and how many this machine allows (0: none). */
+  runningDesktops: number;
+  maxDesktops: number;
   /** Bytes available for new processes, when measurable. */
   availableMemory: number | null;
   totalMemory: number;
@@ -250,9 +264,9 @@ export type ClientMessage =
   | { type: "update_agent"; agentId: string; profile: AgentProfileInput }
   | { type: "duplicate_agent"; requestId: string; agentId: string }
   | { type: "delete_agent"; agentId: string }
-  /** Take over the shared desktop: pauses every agent working on it. */
-  | { type: "take_over" }
-  | { type: "hand_back"; note?: string }
+  /** Take over a desktop (default: the shared one): pauses every agent working on it. */
+  | { type: "take_over"; desktopId?: string }
+  | { type: "hand_back"; note?: string; desktopId?: string }
   /** Receive the windows of this desktop (null: stop). */
   | { type: "watch_desktop"; desktopId: string | null }
   /** Skill library requests; each gets a `reply` with the same requestId. */

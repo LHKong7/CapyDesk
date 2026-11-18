@@ -119,8 +119,8 @@ Create as many agents as you like from the **+** in the agent list, starting
 from a template (desktop assistant, web researcher, developer, read-only
 advisor, blank). Each agent has its own conversations, model, approval mode
 and settings: instructions appended to (or replacing) the system prompt,
-tools, whether it uses the shared desktop or none, skills, thinking level and
-working directory. Agents run side by side; those on the shared desktop take
+tools, whether it uses the shared desktop, a dedicated desktop of its own or
+none, skills, thinking level and working directory. Agents run side by side; those on the shared desktop take
 turns with the mouse and keyboard, and the desktop view marks which agent is
 doing what. Approvals from agents you aren't looking at collect in the inbox
 in the chat header.
@@ -221,6 +221,8 @@ same variables, for example when you click Start in the UI.
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
 | `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (3 on 2 GiB, more on larger machines); idle ones are stopped to make room |
+| `ANYWHERE_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (none on 2 GiB, 4 on 4 GiB) |
+| `ANYWHERE_DEDICATED_SESSION` / `ANYWHERE_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `ANYWHERE_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
 | `HOST` / `PORT`            | `127.0.0.1` / `3000` | Where the web server listens                                  |

@@ -162,7 +162,9 @@ agent 使用桌面有三种方式：
 | `dedicated`（独占） | agent 有自己的桌面。只在内存足够时可选 | 每个桌面一套 Xvfb、桌面会话和其中运行的应用。额外的桌面默认用 Openbox、1280×800 |
 | `none`（无桌面） | 只用终端和文件 | 没有截图和点击工具；命令输出只在聊天的工具卡片里显示 |
 
-**桌面池**（`lib/desktop/pool.ts`）：`manager.ts` 的函数已经接受 `stateDir` 和 `display` 参数，桌面池只需为每个桌面分配一个目录（`.anywhere/desktops/<id>/`）和一个空闲的 display（`:100` 起，跳过已被占用的）。默认桌面继续使用 `.anywhere/desktop.json` 和 `:99`。独占桌面的数量上限按机器内存决定，见“内存与并发”。
+**桌面池**（`lib/desktop/pool.ts`，阶段 3 已实现）：独占桌面的目录是 `.anywhere/desktops/<agent id>/`，display 从 `:100` 起找空闲的（跳过有 X 锁或 socket 的，以及其他独占桌面记下的），重启时优先用上次的；一次只启动一个，避免两个 agent 抢同一个 display。默认会话是 Openbox（装了的话）、1280×800，可用 `ANYWHERE_DEDICATED_SESSION`、`ANYWHERE_DEDICATED_RESOLUTION` 修改。默认桌面继续使用 `.anywhere/desktop.json` 和 `:99`。独占桌面的数量上限按机器内存决定，见“内存与并发”。
+
+独占桌面的 agent 不参加共享桌面的租约（只有它自己在操作），接管和交还只影响它自己；窗口归属的标注目前只覆盖共享桌面。界面上，有独占桌面时桌面区域上方出现标签页（共享桌面 + 每个独占桌面），并跟随当前选中的 agent 切换。把 agent 改回共享或无桌面、或删除它时，它的独占桌面会停止并删除目录。
 
 **共享桌面上的操作租约**：一个桌面只有一套鼠标、键盘和焦点，两个 agent 同时点击会互相干扰。
 
@@ -287,7 +289,8 @@ agent 使用桌面有三种方式：
 
 其他规则：
 
-- 内存小于 4 GiB 时，空闲 agent 10 分钟后回收；更大的机器 30 分钟后回收。
+- 内存小于 4 GiB 时，空闲 agent 10 分钟后回收；更大的机器 30 分钟后回收（阶段 3 已实现，连同它的独占桌面一起停止）。
+- 每个 agent 的用量（tokens、费用、上下文占用）来自 pi 的 `get_session_stats`，每轮结束后更新，显示在 agent 设置里。
 - 独占桌面的上限为 0 时，设置面板里的“独占桌面”选项显示为不可用，并说明原因。
 - 2 GiB 的机器上，默认桌面建议用 Openbox（README 中已有这条建议）。
 - 环境变量 `ANYWHERE_MAX_RUNNING_AGENTS`、`ANYWHERE_MAX_DESKTOPS` 可以覆盖计算出的上限，但启动前的内存检查始终有效。
@@ -318,7 +321,7 @@ agent 使用桌面有三种方式：
 | `lib/desktop/windows.ts`（新） | `WindowTracker`：窗口位置和归属 |
 | `lib/agent/settings.ts` | 读写路径按 agent 区分 |
 | `lib/desktop/lease.ts`（新，阶段 1b） | 共享桌面的租约：排队、空闲释放、长时间持有让出、过期截图检查、用户接管 |
-| `lib/desktop/pool.ts`（新，阶段 3） | 桌面分配和独占桌面 |
+| `lib/desktop/pool.ts`（新，阶段 3） | 独占桌面的 display 分配、启动、停止和删除；`isKnownDesktopId` 供 VNC 代理和 `/api/desktop` 判断桌面是否存在 |
 | `lib/desktop/vnc-proxy.ts`、`app/api/desktop/route.ts` | 增加 `desktop` 参数 |
 | `lib/agent/protocol.ts`、`agent-ws.ts` | `agentId` 信封、订阅、agent 和技能的消息及其校验 |
 | `agent/extension.ts` | 无桌面时不注册图形工具、不注入桌面说明 |
@@ -338,7 +341,7 @@ agent 使用桌面有三种方式：
 | 1a. 多个 agent（已完成；本机用 mock 模型验证过无桌面 agent） | 注册表、多路复用协议、Agent 列表和切换菜单、新建（模板）、编辑（名称、头像、指令的追加和替换、工具预设、共享桌面或无桌面）、复制、删除、审批收件箱、共享桌面 agent 一起接管、内存上限和启动前检查 | 新建的 agent 能独立对话；从别的 agent 的收件箱批准请求；修改指令后重启，对话保留；删除后文件移到 `trash/` |
 | 1b. 共享桌面（代码和单元测试已完成；需要 Ubuntu 上实测） | 操作租约和过期截图检查、桌面标注（动作标记、窗口归属、状态条） | 两个 agent 在共享桌面上同时运行 mock `PLAN`：点击不会交错，画面上能分清各自的动作和窗口 |
 | 2. 技能（已完成；本机用 mock 模型验证过） | 技能库（新建、编辑、上传、删除、改名）、按 agent 勾选技能、“也加载本机已安装的技能”开关、自定义工具列表、思考级别、上下文文件开关、工作目录 | 给 agent 勾选一个技能后，`/skill:名称` 会展开成技能库里的 SKILL.md；没勾选时不会 |
-| 3. 独占桌面与资源 | 桌面池、独占桌面、按机器内存的空闲回收、按 agent 统计用量 | 4 GiB 以上的机器上，两个独占桌面的 agent 可以同时操作图形界面 |
+| 3. 独占桌面与资源（代码和单元测试已完成；需要 Ubuntu 上实测） | 桌面池、独占桌面、桌面标签页、独占桌面数量和内存检查、按机器内存的空闲回收、按 agent 统计用量 | 4 GiB 以上的机器上，两个独占桌面的 agent 可以同时操作图形界面 |
 
 测试沿用现有的 `node:test` 方式：`buildPiArgs`、技能校验和 zip 解压、租约（公平性、代数检查）、内存上限的计算（用假的内存数据）写单元测试；新消息的校验加进 `parseClientMessage` 的测试；多实例运行时参照 `scripts/test-history-bridge.ts` 用假的 pi 进程测试。
 

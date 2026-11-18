@@ -1,10 +1,11 @@
 "use client";
 
-import { Settings2 } from "lucide-react";
+import { Monitor, Settings2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
+import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { agentActivity, AgentRail } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
@@ -20,12 +21,26 @@ import type { AgentSummary, DesktopWindowInfo } from "@/lib/agent/protocol";
 export function Workspace() {
   const hub = useAgents();
   const { agent, agents, selectedId, select } = hub;
-  const { state, send } = agent;
+  const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
   const [dialog, setDialog] = useState<"settings" | "create" | "skills" | null>(null);
+  const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
+  const dedicated = (agents ?? []).filter((item) => item.desktop.mode === "dedicated");
+  // The desktop view follows the selected agent to the desktop it works on: when
+  // another agent is selected, or its desktop setting becomes known or changes.
+  const selectedMode = agents?.find((item) => item.id === selectedId)?.desktop.mode;
+  const followKey = `${selectedId}:${selectedMode ?? ""}`;
+  const [followed, setFollowed] = useState(followKey);
+  if (followed !== followKey) {
+    setFollowed(followKey);
+    if (selectedMode === "dedicated") setDesktopTab(selectedId);
+    else if (selectedMode === "shared") setDesktopTab(SHARED_DESKTOP);
+  }
+  const shownDesktop = desktopTab === SHARED_DESKTOP || dedicated.some((item) => item.id === desktopTab) ? desktopTab : SHARED_DESKTOP;
 
-  const desktopView = useMemo(() => sharedDesktopView(agents ?? [], hub.windows), [agents, hub.windows]);
+  const desktopView = useMemo(() => desktopViewOf(shownDesktop, agents ?? [], hub.windows), [shownDesktop, agents, hub.windows]);
+  const desktopTarget = shownDesktop === SHARED_DESKTOP ? {} : { desktopId: shownDesktop };
   const desktopAgent: DesktopAgentProps | undefined = agents
     ? {
         ...desktopView,
@@ -34,8 +49,8 @@ export function Workspace() {
           select(id);
           setMobileView("chat");
         },
-        onTakeOver: () => send({ type: "take_over" }),
-        onHandBack: () => send({ type: "hand_back" }),
+        onTakeOver: () => hub.sendRaw({ type: "take_over", ...desktopTarget }),
+        onHandBack: () => hub.sendRaw({ type: "hand_back", ...desktopTarget }),
       }
     : undefined;
 
@@ -88,6 +103,13 @@ export function Workspace() {
       </aside>
       <section className={`h-full min-w-0 flex-1 ${mobileView === "desktop" ? "block" : "hidden"} md:block`}>
         <DesktopApp
+          key={shownDesktop}
+          desktopId={shownDesktop}
+          tabs={
+            dedicated.length > 0 ? (
+              <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
+            ) : undefined
+          }
           agent={desktopAgent}
           chatOpen={chatOpen}
           onToggleChat={() => setChatOpen(!chatOpen)}
@@ -101,6 +123,8 @@ export function Workspace() {
           profile={profile}
           pendingRestart={Boolean(summary?.pendingRestart)}
           skills={hub.skills}
+          maxDesktops={hub.resources?.maxDesktops ?? 0}
+          usage={summary?.usage}
           onOpenSkills={() => setDialog("skills")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
@@ -117,6 +141,7 @@ export function Workspace() {
       {dialog === "create" && (
         <CreateAgentDialog
           skills={hub.skills}
+          maxDesktops={hub.resources?.maxDesktops ?? 0}
           onCreate={(input) => {
             if (hub.createAgent(input)) setDialog(null);
           }}
@@ -130,9 +155,36 @@ export function Workspace() {
   );
 }
 
-/** What the shared desktop shows about the agents working on it. */
-function sharedDesktopView(agents: AgentSummary[], windows: DesktopWindowInfo[]) {
-  const shared = agents.filter((agent) => agent.desktop.mode === "shared");
+const SHARED_DESKTOP = "main";
+
+/** One tab per desktop: the shared one and each dedicated desktop. */
+function DesktopTabs({ current, dedicated, onPick }: {
+  current: string;
+  dedicated: AgentSummary[];
+  onPick: (id: string) => void;
+}) {
+  const tab = (active: boolean) =>
+    `flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs ${active ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`;
+  return (
+    <div role="tablist" aria-label="桌面" className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-white/10 bg-zinc-900 px-2">
+      <button type="button" role="tab" aria-selected={current === SHARED_DESKTOP} onClick={() => onPick(SHARED_DESKTOP)} className={tab(current === SHARED_DESKTOP)}>
+        <Monitor className="size-3.5" /> 共享桌面
+      </button>
+      {dedicated.map((agent) => (
+        <button key={agent.id} type="button" role="tab" aria-selected={current === agent.id} onClick={() => onPick(agent.id)} className={tab(current === agent.id)}>
+          <AgentAvatar name={agent.name} avatar={agent.avatar} size="sm" className="!size-4 text-[9px]" />
+          {agent.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** What a desktop shows about the agents working on it: the shared one, or one agent's own. */
+function desktopViewOf(desktopId: string, agents: AgentSummary[], windows: DesktopWindowInfo[]) {
+  const shared = agents.filter((agent) => agent.desktop.id === desktopId);
+  // Window tracking covers the shared desktop.
+  if (desktopId !== SHARED_DESKTOP) windows = [];
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const tag = (id: string | undefined) => {
     const agent = id ? byId.get(id) : undefined;

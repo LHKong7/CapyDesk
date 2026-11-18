@@ -13,7 +13,8 @@ import {
   type AgentProfile,
 } from "../lib/agent/profile";
 import { agentSettingsPath, readAgentSettings, writeAgentSettings } from "../lib/agent/settings";
-import { desktopStateDir, isKnownDesktop } from "../lib/desktop/config";
+import { desktopStateDir } from "../lib/desktop/config";
+import { isKnownDesktopId } from "../lib/desktop/pool";
 import { requestedDesktop } from "../lib/desktop/vnc-proxy";
 
 const STATE = "/srv/anywhere/.anywhere";
@@ -134,15 +135,27 @@ test("settings are per file and keep fields they don't manage", () => {
   }
 });
 
-test("desktop ids: main keeps the state directory; only known desktops are reachable", () => {
+test("desktop ids: main keeps the state directory; dedicated desktops belong to agents", () => {
   assert.equal(desktopStateDir("main", STATE), STATE);
   assert.equal(desktopStateDir("d2", STATE), `${STATE}/desktops/d2`);
   assert.throws(() => desktopStateDir("../x", STATE));
-  assert.ok(isKnownDesktop("main"));
-  assert.ok(!isKnownDesktop("d2"));
+  assert.ok(isKnownDesktopId("main", STATE));
+  assert.ok(!isKnownDesktopId("d2", STATE)); // no such agent
+  assert.ok(!isKnownDesktopId("../x", STATE));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-desktop-ids-"));
+  try {
+    fs.mkdirSync(path.join(dir, "agents", "solo"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "agents", "solo", "agent.json"), JSON.stringify({ profile: { name: "Solo", desktop: { mode: "dedicated" } } }));
+    fs.mkdirSync(path.join(dir, "agents", "shared"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "agents", "shared", "agent.json"), JSON.stringify({ profile: { name: "Shared" } }));
+    assert.ok(isKnownDesktopId("solo", dir));
+    assert.ok(!isKnownDesktopId("shared", dir));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   assert.equal(requestedDesktop("/websockify"), "main");
   assert.equal(requestedDesktop(undefined), "main");
   assert.equal(requestedDesktop("/websockify?desktop=main"), "main");
-  assert.equal(requestedDesktop("/websockify?desktop=d2"), null);
+  assert.equal(requestedDesktop("/websockify?desktop=d2"), "d2");
   assert.equal(requestedDesktop("/websockify?desktop=..%2Fx"), null);
 });

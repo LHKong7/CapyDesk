@@ -120,14 +120,6 @@ export function isDesktopId(id: string): boolean {
   return DESKTOP_ID.test(id);
 }
 
-/**
- * Whether a desktop with this id can exist. Only the default desktop until
- * the desktop pool allocates displays for others.
- */
-export function isKnownDesktop(id: string): boolean {
-  return id === DEFAULT_DESKTOP_ID;
-}
-
 /** State directory of one desktop: the default keeps `<stateDir>`, others get `<stateDir>/desktops/<id>`. */
 export function desktopStateDir(id: string = DEFAULT_DESKTOP_ID, stateDir = resolveStateDir()): string {
   if (!isDesktopId(id)) throw new Error(`Invalid desktop id "${id}".`);

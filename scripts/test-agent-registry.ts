@@ -86,7 +86,7 @@ test("profiles: validation keeps known fields and rejects bad input", () => {
     { name: "a", tools: { preset: "full", custom: ["read"] } },
     { name: "a", skills: ["Bad Name"] },
     { name: "a", cwd: "relative/path" },
-    { name: "a", desktop: { mode: "dedicated" } },
+    { name: "a", desktop: { mode: "remote" } },
     { name: "a", thinking: "extreme" },
   ];
   for (const input of bad) assert.throws(() => normalizeProfile(input, "a"), JSON.stringify(input));

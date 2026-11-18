@@ -59,9 +59,13 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "delete_agent":
       return isId(data.agentId) ? { type: "delete_agent", agentId: data.agentId } : null;
     case "take_over":
-      return { type: "take_over" };
-    case "hand_back":
-      return { type: "hand_back", note: typeof data.note === "string" ? data.note : undefined };
+    case "hand_back": {
+      if (data.desktopId !== undefined && !isId(data.desktopId)) return null;
+      const desktop = data.desktopId === undefined ? {} : { desktopId: data.desktopId as string };
+      return data.type === "take_over"
+        ? { type: "take_over", ...desktop }
+        : { type: "hand_back", note: typeof data.note === "string" ? data.note : undefined, ...desktop };
+    }
     case "get_skill":
     case "delete_skill":
       return isRequestId(data.requestId) && typeof data.name === "string" && data.name.length <= 64
