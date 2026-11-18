@@ -1,6 +1,12 @@
 import { connection } from "next/server";
 
-import { KNOWN_SESSIONS } from "@/lib/desktop/config";
+import {
+  DEFAULT_DESKTOP_ID,
+  desktopStateDir,
+  isDesktopId,
+  isKnownDesktop,
+  KNOWN_SESSIONS,
+} from "@/lib/desktop/config";
 import {
   DesktopError,
   getDesktopStatus,
@@ -29,10 +35,17 @@ function errorResponse(status: number, error: string, hint?: string) {
   return Response.json({ error, hint } satisfies DesktopErrorBody, { status });
 }
 
-/** GET /api/desktop — current desktop status. */
-export async function GET() {
+/** The state directory of a known desktop id (default "main"), or null. */
+function knownDesktopDir(id: unknown = DEFAULT_DESKTOP_ID): string | null {
+  return typeof id === "string" && isDesktopId(id) && isKnownDesktop(id) ? desktopStateDir(id) : null;
+}
+
+/** GET /api/desktop[?desktop=<id>] — current desktop status. */
+export async function GET(request: Request) {
   await connection(); // Always evaluate at request time, never prerender.
-  return Response.json(toInfo(await getDesktopStatus()), {
+  const stateDir = knownDesktopDir(new URL(request.url).searchParams.get("desktop") ?? undefined);
+  if (!stateDir) return errorResponse(404, "Unknown desktop.");
+  return Response.json(toInfo(await getDesktopStatus(stateDir)), {
     headers: { "Cache-Control": "no-store" },
   });
 }
@@ -65,16 +78,18 @@ export async function POST(request: Request) {
   if (body.session && body.session !== "auto" && !Object.hasOwn(KNOWN_SESSIONS, body.session)) {
     return errorResponse(400, `Unknown session "${body.session}".`);
   }
-  const overrides = { resolution: body.resolution, session: body.session };
+  const stateDir = knownDesktopDir(body.desktop);
+  if (!stateDir) return errorResponse(404, "Unknown desktop.");
+  const overrides = { resolution: body.resolution, session: body.session, stateDir };
 
   try {
     switch (body.action) {
       case "start":
         return Response.json(toInfo(await startDesktop(overrides)));
       case "stop":
-        return Response.json(toInfo(await stopDesktop()));
+        return Response.json(toInfo(await stopDesktop(stateDir)));
       case "restart":
-        await stopDesktop();
+        await stopDesktop(stateDir);
         return Response.json(toInfo(await startDesktop(overrides)));
       default:
         return errorResponse(400, `Unknown action "${String(body.action)}".`);

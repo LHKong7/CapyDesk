@@ -1,12 +1,16 @@
 /**
- * AgentBridge — owns the pi agent process and fans its state out to every
+ * AgentBridge — owns one agent's pi process and fans its state out to every
  * connected browser tab.
  *
  *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ pi --mode rpc (+ agent/extension.ts)
  *
  * The bridge keeps a transcript built from pi's events (the same reducer the
  * browser uses), so a tab that connects mid-run gets a consistent snapshot.
+ *
+ * Each bridge runs the agent described by its profile (lib/agent/profile.ts);
+ * without one it runs the default agent with anywhere's original file layout.
  */
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -17,6 +21,15 @@ import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
+import {
+  agentPaths,
+  buildPiArgs,
+  defaultAgentProfile,
+  instructionsText,
+  skillsDir,
+  type AgentPaths,
+  type AgentProfile,
+} from "./profile";
 import type {
   AgentEvent,
   AgentMeta,
@@ -30,7 +43,6 @@ import type {
   UIRequest,
 } from "./protocol";
 import {
-  agentSettingsPath,
   piAgentDir,
   readAgentSettings,
   readCustomProviders,
@@ -52,16 +64,21 @@ const HAND_BACK_PROMPT =
 
 interface BridgeOptions {
   log?: (message: string) => void;
+  /** The agent to run; defaults to the default agent ("main"). */
+  profile?: AgentProfile;
 }
 
 export class AgentBridge {
+  readonly profile: AgentProfile;
+  private readonly stateDir = resolveStateDir();
+  private readonly paths: AgentPaths;
   private pi: PiProcess | null = null;
   private starting: Promise<PiProcess> | null = null;
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
   private history: SessionHistory | null = null;
-  private readonly media = new HistoryMedia(resolveStateDir());
+  private readonly media = new HistoryMedia(this.stateDir);
   private readonly historyRequests = new WeakSet<AgentClient>();
   private eventRevision = 0;
   private refreshRevision = 0;
@@ -71,11 +88,13 @@ export class AgentBridge {
 
   constructor(options: BridgeOptions = {}) {
     this.log = options.log ?? (() => {});
+    this.profile = options.profile ?? defaultAgentProfile();
+    this.paths = agentPaths(this.stateDir, this.profile.id);
     this.meta = {
       status: "stopped",
       model: null,
       models: [],
-      approvalMode: readAgentSettings().approvalMode,
+      approvalMode: readAgentSettings(this.paths.settingsFile).approvalMode,
       queue: { steering: [], followUp: [] },
       pendingRequests: [],
       reviews: {},
@@ -145,14 +164,19 @@ export class AgentBridge {
       const display = desktop.state?.display;
       if (display === undefined) throw new Error("桌面没有启动。");
 
-      const stateDir = resolveStateDir();
-      const args = ["-e", path.join(process.cwd(), "agent", "extension.ts"), "--no-approve"];
+      const { stateDir, paths, profile } = this;
+      this.writeInstructions();
       // Reopen the conversation after a restart; otherwise continue the latest one.
-      if (this.sessionFile) args.push("--session", this.sessionFile);
-      else args.push("--continue");
+      const args = buildPiArgs({
+        extensionPath: path.join(process.cwd(), "agent", "extension.ts"),
+        profile,
+        paths,
+        skillsDir: skillsDir(stateDir),
+        sessionFile: this.sessionFile,
+      });
 
       const pi = new PiProcess({
-        cwd: process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
+        cwd: profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
         args,
         env: {
           // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
@@ -160,8 +184,10 @@ export class AgentBridge {
           NODE_ENV: undefined,
           DISPLAY: `:${display}`,
           PI_CODING_AGENT_DIR: piAgentDir(stateDir),
-          ANYWHERE_AGENT_SETTINGS: agentSettingsPath(stateDir),
+          ANYWHERE_AGENT_SETTINGS: paths.settingsFile,
           ANYWHERE_STATE_DIR: stateDir,
+          ANYWHERE_AGENT_ID: profile.id,
+          ANYWHERE_AGENT_NAME: profile.name,
         },
       });
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
@@ -185,6 +211,19 @@ export class AgentBridge {
       await failed?.stop();
       throw err;
     }
+  }
+
+  /**
+   * pi reads `--system-prompt`/`--append-system-prompt` paths that don't exist
+   * as literal text, so the file must be in place before pi starts.
+   */
+  private writeInstructions() {
+    const text = instructionsText(this.profile);
+    if (!text) return;
+    const file = this.paths.instructionsFile;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(`${file}.tmp`, `${text}\n`, { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
   }
 
   private onPiExit(pi: PiProcess, stderr: string, code: number | null) {
@@ -295,7 +334,7 @@ export class AgentBridge {
   }
 
   private async applySavedModel(pi: PiProcess) {
-    const saved = readAgentSettings().model;
+    const saved = readAgentSettings(this.paths.settingsFile).model;
     if (!saved) return;
     if (this.meta.model?.provider === saved.provider && this.meta.model.id === saved.id) return;
     if (!this.meta.models.some((m) => m.provider === saved.provider && m.id === saved.id)) return;
@@ -512,12 +551,12 @@ export class AgentBridge {
           provider: message.provider,
           modelId: message.id,
         });
-        writeAgentSettings({ model: { provider: message.provider, id: message.id } });
+        writeAgentSettings({ model: { provider: message.provider, id: message.id } }, this.paths.settingsFile);
         this.setMeta({ model: toModelRef(model) });
         return;
       }
       case "set_approval_mode": {
-        const settings = writeAgentSettings({ approvalMode: message.mode });
+        const settings = writeAgentSettings({ approvalMode: message.mode }, this.paths.settingsFile);
         this.setMeta({ approvalMode: settings.approvalMode });
         return;
       }
@@ -535,7 +574,7 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改服务商。");
         }
         const config = saveCustomProvider(message.config);
-        writeAgentSettings({ model: { provider: config.provider, id: config.modelId } });
+        writeAgentSettings({ model: { provider: config.provider, id: config.modelId } }, this.paths.settingsFile);
         this.setMeta({ customProviders: readCustomProviders() });
         this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
         await this.restartPi();

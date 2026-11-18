@@ -229,8 +229,9 @@ This reduces the build peak, but is not a limit on total process memory.
 On a 2 GiB server also running the desktop, build on a separate Linux machine
 with the same architecture, or enforce resource limits on the entire build
 process group. A Node heap limit alone does not cover Turbopack's native
-allocations or child processes. Run `npm run lint`, `npm run test:providers`
-and `npm run test:memory` plus `npm run test:history` before deployment.
+allocations or child processes. Run `npm run lint`, `npm run test:providers`,
+`npm run test:memory`, `npm run test:history` and `npm run test:agents` before
+deployment.
 
 Production starts the custom server directly with `node --import tsx`, without
 the extra tsx CLI process. For a lightweight desktop, install with `--minimal`
@@ -337,6 +338,7 @@ lib/agent/
   transcript.ts          event reducer shared by server and browser
   coords.ts, tool-meta.ts  screenshot scaling, tool labels for the UI
   settings.ts            approval mode, model and API key storage
+  profile.ts             per-agent file locations and pi arguments
 lib/desktop/
   config.ts              Defaults + ANYWHERE_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files

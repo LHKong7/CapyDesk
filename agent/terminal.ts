@@ -13,9 +13,7 @@ import path from "node:path";
 
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
-const TMUX_SOCKET = "anywhere-agent";
 const SESSION = "agent";
-const WINDOW_TITLE = "Agent Terminal";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -37,20 +35,32 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 type ExecOptions = Parameters<BashOperations["exec"]>[2];
 
+export interface AgentTerminalOptions {
+  /** tmux `-L` socket name; one per agent so agents never share a pane. */
+  socket?: string;
+  /** Window title shown on the desktop. */
+  title?: string;
+}
+
 export class AgentTerminal {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly fifo: string;
+  private readonly socket: string;
+  private readonly title: string;
 
   constructor(
     private readonly jobDir: string,
     private readonly runnerPath: string,
+    { socket = "anywhere-agent", title = "Agent Terminal" }: AgentTerminalOptions = {},
   ) {
     this.fifo = path.join(jobDir, "queue");
+    this.socket = socket;
+    this.title = title;
   }
 
   private tmux(...args: string[]) {
     // -u: always treat the terminal as UTF-8 (otherwise wide characters become "_").
-    return exec("tmux", ["-u", "-L", TMUX_SOCKET, ...args]);
+    return exec("tmux", ["-u", "-L", this.socket, ...args]);
   }
 
   /** Run jobs one at a time, in submission order. */
@@ -83,7 +93,7 @@ export class AgentTerminal {
     if (!exists) {
       await this.tmux(
         "new-session", "-d", "-s", SESSION, "-x", "120", "-y", "34",
-        `bash ${shellQuote(this.runnerPath)} ${shellQuote(this.jobDir)}`,
+        `bash ${shellQuote(this.runnerPath)} ${shellQuote(this.jobDir)} ${shellQuote(this.title)}`,
       );
       await this.tmux("set-option", "-t", SESSION, "@anywhere_runner", version);
       await this.tmux("set-option", "-t", SESSION, "status", "off");
@@ -103,11 +113,11 @@ export class AgentTerminal {
 
   /** Open a terminal window attached to the session. False if no emulator is installed. */
   private openWindow(): boolean {
-    const attach = ["tmux", "-u", "-L", TMUX_SOCKET, "attach", "-t", SESSION];
+    const attach = ["tmux", "-u", "-L", this.socket, "attach", "-t", SESSION];
     const [command, args] = which("xfce4-terminal")
-      ? ["xfce4-terminal", [`--title=${WINDOW_TITLE}`, "--geometry=120x34+40+60", "--hide-menubar", "-x", ...attach]]
+      ? ["xfce4-terminal", [`--title=${this.title}`, "--geometry=120x34+40+60", "--hide-menubar", "-x", ...attach]]
       : which("xterm")
-        ? ["xterm", ["-T", WINDOW_TITLE, "-geometry", "120x34+40+60", "-fa", "Monospace", "-fs", "10", "-e", ...attach]]
+        ? ["xterm", ["-T", this.title, "-geometry", "120x34+40+60", "-fa", "Monospace", "-fs", "10", "-e", ...attach]]
         : [null, []];
     if (!command) return false;
     const child = spawn(command, args as string[], {

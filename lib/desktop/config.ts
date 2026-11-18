@@ -111,6 +111,29 @@ export function resolveConfig(overrides: ConfigOverrides = {}): DesktopConfig {
   };
 }
 
+/** The desktop anywhere has always started (`<stateDir>/desktop.json`, ANYWHERE_DISPLAY). */
+export const DEFAULT_DESKTOP_ID = "main";
+
+const DESKTOP_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
+export function isDesktopId(id: string): boolean {
+  return DESKTOP_ID.test(id);
+}
+
+/**
+ * Whether a desktop with this id can exist. Only the default desktop until
+ * the desktop pool allocates displays for others.
+ */
+export function isKnownDesktop(id: string): boolean {
+  return id === DEFAULT_DESKTOP_ID;
+}
+
+/** State directory of one desktop: the default keeps `<stateDir>`, others get `<stateDir>/desktops/<id>`. */
+export function desktopStateDir(id: string = DEFAULT_DESKTOP_ID, stateDir = resolveStateDir()): string {
+  if (!isDesktopId(id)) throw new Error(`Invalid desktop id "${id}".`);
+  return id === DEFAULT_DESKTOP_ID ? stateDir : path.join(stateDir, "desktops", id);
+}
+
 /**
  * Directory for pid/state files and logs. Resolved separately from the rest of
  * the config because status/stop only need this and must not fail on bad env.

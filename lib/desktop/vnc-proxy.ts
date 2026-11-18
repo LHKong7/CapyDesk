@@ -9,10 +9,17 @@ import type { Duplex } from "node:stream";
 
 import { WebSocketServer, type WebSocket } from "ws";
 
+import { DEFAULT_DESKTOP_ID, desktopStateDir, isDesktopId, isKnownDesktop } from "./config";
 import { getVncTarget } from "./manager";
 import { isAllowedOrigin } from "./origin";
 
 export const VNC_WEBSOCKET_PATH = "/websockify";
+
+/** The desktop a `/websockify?desktop=<id>` request asks for (default: main), or null if there is none. */
+export function requestedDesktop(url: string | undefined): string | null {
+  const id = new URL(url ?? "/", "http://localhost").searchParams.get("desktop") ?? DEFAULT_DESKTOP_ID;
+  return isDesktopId(id) && isKnownDesktop(id) ? id : null;
+}
 
 // Pause reading from VNC when this much data is waiting to go to the browser.
 const HIGH_WATER_MARK = 4 * 1024 * 1024;
@@ -41,7 +48,9 @@ export function createVncProxy({ allowedOrigins = [], log = () => {} }: VncProxy
       log(`rejected VNC connection from origin ${req.headers.origin}`);
       return reject(socket, 403, "Forbidden");
     }
-    const target = await getVncTarget();
+    const desktop = requestedDesktop(req.url);
+    if (!desktop) return reject(socket, 404, "Not Found");
+    const target = await getVncTarget(desktopStateDir(desktop));
     if (!target) return reject(socket, 503, "Service Unavailable");
 
     wss.handleUpgrade(req, socket, head, (ws) => bridge(ws, target, req));

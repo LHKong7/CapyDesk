@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { screenshotGeometry } from "../lib/agent/coords";
+import { agentPaths, DEFAULT_AGENT_ID, terminalTitle } from "../lib/agent/profile";
 import { describeTool } from "../lib/agent/tool-meta";
 import { registerApprovals } from "./approval";
 import { displaySize } from "./desktop";
@@ -30,6 +31,7 @@ import { registerDesktopTools } from "./tools";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.ANYWHERE_STATE_DIR ?? path.join(process.cwd(), ".anywhere");
+const agentId = process.env.ANYWHERE_AGENT_ID || DEFAULT_AGENT_ID;
 
 function desktopGuide(size: { width: number; height: number } | null) {
   const shot = size ? screenshotGeometry(size.width, size.height) : null;
@@ -57,10 +59,12 @@ function colorDiff(diff: string) {
 }
 
 export default function anywhere(pi: ExtensionAPI) {
-  const terminal = new AgentTerminal(
-    path.join(stateDir, "agent-terminal"),
-    path.join(here, "terminal-runner.sh"),
-  );
+  // Each agent has its own Agent Terminal (tmux socket, job directory, window title).
+  const paths = agentPaths(stateDir, agentId);
+  const terminal = new AgentTerminal(paths.terminalDir, path.join(here, "terminal-runner.sh"), {
+    socket: paths.tmuxSocket,
+    title: terminalTitle(agentId, process.env.ANYWHERE_AGENT_NAME),
+  });
 
   // bash -> the visible Agent Terminal. Same tool, prompt and output handling
   // as pi's built-in bash; only the execution backend differs.

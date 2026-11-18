@@ -7,6 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
+import { agentPaths, DEFAULT_AGENT_ID } from "./profile";
 import { APPROVAL_MODES, type ApprovalMode } from "./protocol";
 import {
   BUILTIN_PROVIDER_IDS,
@@ -23,8 +24,9 @@ export interface AgentSettings {
 
 const DEFAULTS: AgentSettings = { approvalMode: "user" };
 
+/** The default agent's settings file. Other agents' files come from `agentPaths()`. */
 export function agentSettingsPath(stateDir = resolveStateDir()): string {
-  return path.join(stateDir, "agent.json");
+  return agentPaths(stateDir, DEFAULT_AGENT_ID).settingsFile;
 }
 
 /** pi's config directory (auth.json, models.json, sessions). Project-local by default. */
@@ -34,9 +36,18 @@ export function piAgentDir(stateDir = resolveStateDir()): string {
   );
 }
 
-export function readAgentSettings(stateDir = resolveStateDir()): AgentSettings {
+function readSettingsObject(file: string): Record<string, unknown> {
   try {
-    const raw = JSON.parse(fs.readFileSync(agentSettingsPath(stateDir), "utf8"));
+    const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function readAgentSettings(file = agentSettingsPath()): AgentSettings {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     return {
       approvalMode: APPROVAL_MODES.includes(raw.approvalMode) ? raw.approvalMode : DEFAULTS.approvalMode,
       model:
@@ -49,14 +60,17 @@ export function readAgentSettings(stateDir = resolveStateDir()): AgentSettings {
   }
 }
 
+/**
+ * Update an agent's settings file. Other fields in the file (such as profile
+ * fields kept next to the settings) are preserved.
+ */
 export function writeAgentSettings(
   patch: Partial<AgentSettings>,
-  stateDir = resolveStateDir(),
+  file = agentSettingsPath(),
 ): AgentSettings {
-  const next = { ...readAgentSettings(stateDir), ...patch };
-  fs.mkdirSync(stateDir, { recursive: true });
-  const file = agentSettingsPath(stateDir);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(next, null, 2));
+  const next = { ...readAgentSettings(file), ...patch };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ ...readSettingsObject(file), ...next }, null, 2));
   fs.renameSync(`${file}.tmp`, file);
   return next;
 }

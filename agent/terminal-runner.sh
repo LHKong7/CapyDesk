@@ -12,14 +12,15 @@
 #   <id>.note  text to print instead of running anything
 
 jobdir="$1"
+title="${2:-Agent Terminal}"   # one Agent Terminal per agent, e.g. "Agent Terminal · 研究员"
 fifo="$jobdir/queue"
 
 # Survive Ctrl+C (used to interrupt jobs); a handler, not "ignore", so the
 # job itself still receives SIGINT.
 trap 'true' INT
 
-printf '\033]0;Agent Terminal\007'
-printf '\033[2m%s\033[0m\n' "anywhere - Agent Terminal: commands run by the agent appear here."
+printf '\033]0;%s\007' "$title"
+printf '\033[2m%s\033[0m\n' "anywhere - $title: commands run by the agent appear here."
 
 # Keep the queue open (read-write, so it never hits EOF) for the runner's whole
 # life. Reopening it for every read would drop an id written while the previous
