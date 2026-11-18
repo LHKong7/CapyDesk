@@ -147,6 +147,23 @@ export interface AgentSummary {
   /** Open questions from this agent (approvals and dialogs), answerable without subscribing. */
   requests: UIRequest[];
   step: AgentStep | null;
+  /** Its turn on the shared desktop: acting now, or its place in line (1 = next). */
+  lease?: { holding: boolean; waiting?: number };
+}
+
+/** An application window on a shared desktop, in desktop pixels, with the agents it belongs to. */
+export interface DesktopWindowInfo {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  /** The agent whose terminal it is or who opened it. */
+  owner?: string;
+  /** The agent that acted on it in the last few seconds. */
+  actor?: string;
+  actedAt?: number;
 }
 
 export interface ResourceInfo {
@@ -212,7 +229,9 @@ export type ClientMessage =
   | { type: "delete_agent"; agentId: string }
   /** Take over the shared desktop: pauses every agent working on it. */
   | { type: "take_over" }
-  | { type: "hand_back"; note?: string };
+  | { type: "hand_back"; note?: string }
+  /** Receive the windows of this desktop (null: stop). */
+  | { type: "watch_desktop"; desktopId: string | null };
 
 // --- server -> browser -------------------------------------------------------
 
@@ -231,7 +250,9 @@ export type ServerMessage =
   /** Every agent's summary, sent on connect and whenever one changes. */
   | { type: "agents"; agents: AgentSummary[]; resources: ResourceInfo }
   /** Reply to create_agent / duplicate_agent from this tab. */
-  | { type: "agent_created"; requestId: string; agentId: string };
+  | { type: "agent_created"; requestId: string; agentId: string }
+  /** The windows of a watched desktop, whenever they change. */
+  | { type: "desktop_windows"; desktopId: string; windows: DesktopWindowInfo[] };
 
 /**
  * The subset of pi's JSON session events the UI consumes. Kept structural so

@@ -170,7 +170,8 @@ agent 使用桌面有三种方式：
 - 先审批，后取租约，等待用户审批时不占用桌面。
 - 持有者最后一次图形操作后空闲约 5 秒自动释放；有人排队时最长持有约 60 秒（先来先得）。
 - 桌面每次换手，租约代数加一。如果某个 agent 上次截图后桌面被别人用过，它的下一个坐标类操作会被拒绝，并提示“桌面已被<名称>操作过，请先截图”，避免拿旧截图点错位置。
-- 租约由服务器管理，扩展通过现有的扩展对话框通道请求（标题带 `anywhere-lease:` 前缀，与审批的 `APPROVAL_TITLE_PREFIX` 做法相同）。这类请求不显示给用户；请求来自哪个 pi 进程就是哪个 agent，不需要额外的身份验证。
+- 租约由服务器管理（`lib/desktop/lease.ts`，阶段 1b 已实现），扩展通过现有的扩展对话框通道请求（`agent/desktop-channel.ts`，标题带 `anywhere-desktop:` 前缀，与审批的 `APPROVAL_TITLE_PREFIX` 做法相同）。这类请求不显示给用户；请求来自哪个 pi 进程就是哪个 agent，不需要额外的身份验证。
+- 实现上，“租约代数”是一个动作序号：每次图形操作和每次交还桌面都加一；agent 每次截图记下当时的序号。别人在它截图之后动过桌面，它的下一个坐标或键盘操作就会被拒绝。`open_app` 和打开 Agent 终端窗口不依赖截图，不做这项检查，但仍要等轮到自己。
 
 ### 在桌面上标出谁在做什么
 
@@ -316,13 +317,14 @@ agent 使用桌面有三种方式：
 | `lib/system/memory.ts`（新） | 计算机器内存和 cgroup 限制、上限、启动前检查 |
 | `lib/desktop/windows.ts`（新） | `WindowTracker`：窗口位置和归属 |
 | `lib/agent/settings.ts` | 读写路径按 agent 区分 |
-| `lib/desktop/pool.ts`（新） | 桌面分配、租约、按桌面接管 |
+| `lib/desktop/lease.ts`（新，阶段 1b） | 共享桌面的租约：排队、空闲释放、长时间持有让出、过期截图检查、用户接管 |
+| `lib/desktop/pool.ts`（新，阶段 3） | 桌面分配和独占桌面 |
 | `lib/desktop/vnc-proxy.ts`、`app/api/desktop/route.ts` | 增加 `desktop` 参数 |
 | `app/api/skills/upload/route.ts`（新） | 技能上传（zip 或单个 `SKILL.md`） |
 | `lib/agent/protocol.ts`、`agent-ws.ts` | `agentId` 信封、订阅、agent 和技能的消息及其校验 |
 | `agent/extension.ts` | 无桌面时不注册图形工具、不注入桌面说明 |
 | `agent/terminal.ts` | 按 `ANYWHERE_AGENT_ID` 区分 socket、目录、窗口标题和位置 |
-| `agent/tools.ts`、`agent/desktop.ts` | 图形工具执行前获取租约、检查租约代数；记录 `open_app` 启动的进程组和操作时的活动窗口 |
+| `agent/tools.ts`、`agent/desktop-channel.ts`（阶段 1b） | 图形工具执行前等轮到自己、检查截图是否过期；截图后报告；报告 `open_app` 启动的进程 |
 | `components/use-agents.ts`（替代 `use-agent.ts`，阶段 1a） | 一条连接：所有 agent 的摘要，加上当前选中 agent 的快照和实时事件 |
 | `components/agent-overlay.tsx` | 按 agent 着色的动作标记和名牌、窗口名牌和边框 |
 | `components/desktop-status.tsx`（新） | 桌面底部的 agent 状态条 |
@@ -335,7 +337,7 @@ agent 使用桌面有三种方式：
 |---|---|---|
 | 0. 参数化重构（代码已完成，Ubuntu 上的 mock 演示待验证） | `AgentBridge` 接收配置；`lib/agent/profile.ts`（`agentPaths`、`buildPiArgs`）；Agent 终端按 agent 区分；VNC 代理和桌面接口加上 `desktop` 参数（目前只认 `main`）；默认 agent 走原路径 | 行为不变；现有测试和 mock 演示全部通过 |
 | 1a. 多个 agent（已完成；本机用 mock 模型验证过无桌面 agent） | 注册表、多路复用协议、Agent 列表和切换菜单、新建（模板）、编辑（名称、头像、指令的追加和替换、工具预设、共享桌面或无桌面）、复制、删除、审批收件箱、共享桌面 agent 一起接管、内存上限和启动前检查 | 新建的 agent 能独立对话；从别的 agent 的收件箱批准请求；修改指令后重启，对话保留；删除后文件移到 `trash/` |
-| 1b. 共享桌面 | 操作租约和租约代数检查、桌面标注（动作标记、窗口归属、状态条） | 两个 agent 在共享桌面上同时运行 mock `PLAN`：点击不会交错，画面上能分清各自的动作和窗口 |
+| 1b. 共享桌面（代码和单元测试已完成；需要 Ubuntu 上实测） | 操作租约和过期截图检查、桌面标注（动作标记、窗口归属、状态条） | 两个 agent 在共享桌面上同时运行 mock `PLAN`：点击不会交错，画面上能分清各自的动作和窗口 |
 | 2. 技能 | 技能库（新建、编辑、上传、删除）、按 agent 勾选技能、自定义工具列表、思考级别、上下文文件开关、模板 | 给 agent 勾选一个技能后，它能按描述自动使用；没勾选的 agent 看不到这个技能 |
 | 3. 独占桌面与资源 | 桌面池、独占桌面、按机器内存的空闲回收、按 agent 统计用量 | 4 GiB 以上的机器上，两个独占桌面的 agent 可以同时操作图形界面 |
 
@@ -346,12 +348,12 @@ agent 使用桌面有三种方式：
 1. `--no-skills` 加上若干个 `--skill <目录>` 时，只加载列出的技能，并且共享 agent 目录里的 `skills/` 和 `~/.agents/skills/` 都不会加载。**阶段 0 已部分验证**（pi 1.5.2，用 `get_commands` 查看）：加 `--no-skills` 时只有技能库里勾选的技能，共享 agent 目录里的技能不出现；不加时两者都有。`~/.agents/skills/` 尚未测试。
 2. `--tools` 的白名单对 anywhere 扩展注册的工具（包括替换后的 `bash`）同样有效。
 3. `--append-system-prompt <文件>` 和扩展在 `before_agent_start` 中注入的桌面说明可以同时生效。
-4. `--session-dir` 和 `--continue` 组合使用时只看指定目录；`history-store.ts` 对会话目录没有其它假设。**阶段 0 已部分验证**：新会话文件直接建在 `agents/<id>/sessions/` 下（不像默认位置那样按工作目录分子目录）。`--continue` 能否接回该目录里已有的会话，需要发过消息后再测（要有模型）。
+4. `--session-dir` 和 `--continue` 组合使用时只看指定目录；`history-store.ts` 对会话目录没有其它假设。**阶段 0 已部分验证**：新会话文件直接建在 `agents/<id>/sessions/` 下（不像默认位置那样按工作目录分子目录）。**阶段 1b 已验证**：用 mock 模型对话后重启服务器，无桌面 agent 用 `--continue` 接回了该目录里的会话。
 5. 技能 frontmatter 里的 `allowed-tools` 不会让工具调用跳过扩展的审批钩子。
 6. 多个扩展对话框可以同时挂起（租约请求和审批请求同时存在时互不影响）。
 7. 用 `--system-prompt` 替换后，pi 是否仍然拼上工具说明、技能列表、上下文文件和扩展注入的段落（尤其是 anywhere 的桌面说明）。
 8. 实测基础占用、单个 pi 进程（短会话和长会话）和一个 Openbox 桌面加浏览器的内存，校准“内存与并发”中的三个估计值。
-9. `xdotool` 能取到常见应用（Firefox、文件管理器、xfce4-terminal）窗口的 pid；取不到的应用按“启动后几秒内出现的新窗口”归属是否可靠。
+9. `xdotool` 能取到常见应用（Firefox、文件管理器、xfce4-terminal）窗口的 pid；取不到的应用按“启动后几秒内出现的新窗口”归属是否可靠。另外确认 `xdotool search --onlyvisible --name '.*'` 能列出所有应用窗口，以及 `getwindowgeometry` 给出的是窗口在屏幕上的位置（`lib/desktop/windows.ts` 依赖这两点）。
 
 ## 已确定的决定
 

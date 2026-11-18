@@ -11,6 +11,7 @@ import {
   type AgentSnapshot,
   type AgentSummary,
   type ClientMessage,
+  type DesktopWindowInfo,
   type ResourceInfo,
   type ServerMessage,
 } from "@/lib/agent/protocol";
@@ -42,6 +43,8 @@ export interface AgentsConnection {
   /** Every agent's summary; null until the server sent it. */
   agents: AgentSummary[] | null;
   resources: ResourceInfo | null;
+  /** Windows on the shared desktop and the agents they belong to. */
+  windows: DesktopWindowInfo[];
   /** Send any message, e.g. an approval for another agent or an agent change. */
   sendRaw(message: ClientMessage): boolean;
   /** Create an agent and select it once the server confirms. */
@@ -50,6 +53,8 @@ export interface AgentsConnection {
 }
 
 const SELECTED_KEY = "anywhere:selected-agent";
+/** The desktop agents share (lib/desktop/config.ts DEFAULT_DESKTOP_ID). */
+const SHARED_DESKTOP_ID = "main";
 
 function savedSelection(): string {
   try {
@@ -70,6 +75,7 @@ export function useAgents(): AgentsConnection {
   const [state, setState] = useState<AgentSnapshot | null>(null);
   const [agents, setAgents] = useState<AgentSummary[] | null>(null);
   const [resources, setResources] = useState<ResourceInfo | null>(null);
+  const [windows, setWindows] = useState<DesktopWindowInfo[]>([]);
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryView>(EMPTY_HISTORY_VIEW);
@@ -150,6 +156,7 @@ export function useAgents(): AgentsConnection {
         retry = 0;
         setConnection("open");
         socket.send(JSON.stringify({ type: "subscribe", agentIds: [selectedRef.current] } satisfies ClientMessage));
+        socket.send(JSON.stringify({ type: "watch_desktop", desktopId: SHARED_DESKTOP_ID } satisfies ClientMessage));
       };
       socket.onmessage = (event) => {
         if (disposed || socketRef.current !== socket) return;
@@ -168,6 +175,9 @@ export function useAgents(): AgentsConnection {
             return;
           case "agent_created":
             if (pendingCreates.current.delete(message.requestId)) select(message.agentId);
+            return;
+          case "desktop_windows":
+            setWindows(message.windows);
             return;
           case "error":
             if (!message.agentId || message.agentId === selectedRef.current) setError(message.message);
@@ -244,6 +254,7 @@ export function useAgents(): AgentsConnection {
     select,
     agents,
     resources,
+    windows,
     sendRaw,
     createAgent,
     duplicateAgent,

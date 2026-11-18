@@ -3,14 +3,17 @@
 import { Settings2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { AgentRail } from "@/components/agents/agent-rail";
+import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
+
+import { agentActivity, AgentRail } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
+import type { DesktopAgentChip } from "@/components/desktop-status";
 import { useAgents } from "@/components/use-agents";
-import type { ToolRun } from "@/lib/agent/protocol";
+import type { AgentSummary, DesktopWindowInfo } from "@/lib/agent/protocol";
 
 /** Agents on the left (wide screens), the selected agent's chat, and the live desktop on the right. */
 export function Workspace() {
@@ -21,20 +24,15 @@ export function Workspace() {
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
   const [dialog, setDialog] = useState<"settings" | "create" | null>(null);
 
-  const latestTool = useMemo<ToolRun | null>(() => {
-    const runs = Object.values(state?.transcript.tools ?? {});
-    return runs.reduce<ToolRun | null>((latest, run) => (!latest || run.startedAt >= latest.startedAt ? run : latest), null);
-  }, [state?.transcript.tools]);
-
-  const sharesDesktop = state?.profile?.desktop?.mode !== "none";
-  const desktopAgent: DesktopAgentProps | undefined = state
+  const desktopView = useMemo(() => sharedDesktopView(agents ?? [], hub.windows), [agents, hub.windows]);
+  const desktopAgent: DesktopAgentProps | undefined = agents
     ? {
-        active: state.status === "running" && sharesDesktop,
-        userControl: state.userControl,
-        tool: state.status === "running" && sharesDesktop ? latestTool : null,
-        awaitingApproval: Boolean(
-          latestTool && state.pendingRequests.some((r) => r.approval?.toolCallId === latestTool.toolCallId),
-        ),
+        ...desktopView,
+        userControl: Boolean(state?.userControl) || desktopView.userControl,
+        onSelectAgent: (id) => {
+          select(id);
+          setMobileView("chat");
+        },
         onTakeOver: () => send({ type: "take_over" }),
         onHandBack: () => send({ type: "hand_back" }),
       }
@@ -116,4 +114,60 @@ export function Workspace() {
       )}
     </div>
   );
+}
+
+/** What the shared desktop shows about the agents working on it. */
+function sharedDesktopView(agents: AgentSummary[], windows: DesktopWindowInfo[]) {
+  const shared = agents.filter((agent) => agent.desktop.mode === "shared");
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const tag = (id: string | undefined) => {
+    const agent = id ? byId.get(id) : undefined;
+    return agent && { name: agent.name, emoji: agent.avatar.emoji, color: agent.avatar.color };
+  };
+
+  const marks: OverlayMark[] = shared.flatMap((agent) => {
+    const step = agent.step;
+    if (!step) return [];
+    const running = agent.status === "running" && step.status === "running";
+    return [{
+      id: step.toolCallId,
+      agentName: agent.name,
+      emoji: agent.avatar.emoji,
+      color: agent.avatar.color,
+      toolName: step.toolName,
+      args: step.args,
+      running,
+      endedAt: running ? undefined : step.startedAt + (step.durationMs ?? 0),
+    }];
+  });
+
+  const tagged: OverlayWindow[] = windows.map((window) => ({
+    id: window.id,
+    x: window.x,
+    y: window.y,
+    width: window.width,
+    height: window.height,
+    owner: tag(window.owner),
+    actor: tag(window.actor),
+  }));
+
+  const chips: DesktopAgentChip[] = shared
+    .filter((agent) => agent.status === "running" || agent.requests.length > 0 || agent.lease?.holding || agent.lease?.waiting)
+    .map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      avatar: agent.avatar,
+      activity: agentActivity(agent),
+      state: agent.requests.length ? "request" : agent.lease?.holding ? "acting" : agent.lease?.waiting ? "waiting" : "busy",
+      waiting: agent.lease?.waiting,
+    }));
+
+  return {
+    active: shared.some((agent) => agent.status === "running"),
+    userControl: shared.some((agent) => agent.userControl),
+    actingName: shared.find((agent) => agent.lease?.holding)?.name,
+    marks,
+    windows: tagged,
+    chips,
+  };
 }

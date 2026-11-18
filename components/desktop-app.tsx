@@ -28,9 +28,9 @@ import {
   type ReactNode,
 } from "react";
 
-import { AgentOverlay } from "@/components/agent-overlay";
+import { AgentOverlay, type OverlayMark, type OverlayWindow } from "@/components/agent-overlay";
+import { DesktopStatusStrip, type DesktopAgentChip } from "@/components/desktop-status";
 import { VncViewer, type VncViewerHandle, type ViewerState } from "@/components/vnc-viewer";
-import type { ToolRun } from "@/lib/agent/protocol";
 import {
   RESOLUTION_PRESETS,
   type DesktopAction,
@@ -44,16 +44,21 @@ const VNC_PATH = "/websockify";
 
 type Pending = Extract<DesktopAction, "start" | "stop"> | null;
 
-/** What the desktop pane needs to know about the agent. */
+/** What the desktop pane needs to know about the agents working on it. */
 export interface DesktopAgentProps {
-  /** The agent is working on the desktop right now. */
+  /** Some agent is working on the desktop right now. */
   active: boolean;
-  /** The user took over the desktop; the agent is paused. */
+  /** The user took over the desktop; its agents are paused. */
   userControl: boolean;
-  /** Most recent tool call, for the on-screen overlay. */
-  tool: ToolRun | null;
-  /** That tool call is waiting for the user's approval in the chat. */
-  awaitingApproval: boolean;
+  /** The agent acting on the desktop right now, if any. */
+  actingName?: string;
+  /** Each agent's current step, drawn where it acts. */
+  marks: OverlayMark[];
+  /** Windows with the agents they belong to. */
+  windows: OverlayWindow[];
+  /** The agents working on the desktop, for the status strip. */
+  chips: DesktopAgentChip[];
+  onSelectAgent: (id: string) => void;
   onTakeOver: () => void;
   onHandBack: () => void;
 }
@@ -329,12 +334,16 @@ export function DesktopApp({
 
         {connected && agent && desktop?.width && desktop.height && (
           <AgentOverlay
-            tool={agent.tool}
-            note={agent.awaitingApproval ? "等待你在聊天中批准" : undefined}
+            marks={agent.marks}
+            windows={agent.windows}
             desktopWidth={desktop.width}
             desktopHeight={desktop.height}
             containerRef={mainRef}
           />
+        )}
+
+        {connected && agent && !agent.userControl && (
+          <DesktopStatusStrip agents={agent.chips} onSelect={agent.onSelectAgent} />
         )}
 
         {connected && agent && (agentDriving || agent.userControl) && (
@@ -357,7 +366,7 @@ export function DesktopApp({
                 </Badge>
               ) : (
                 <Badge tone="sky">
-                  <Bot className="size-3.5 animate-pulse" /> Agent 正在操作桌面
+                  <Bot className="size-3.5 animate-pulse" /> {agent.actingName ?? "Agent"} 正在操作桌面
                   <button
                     type="button"
                     onClick={agent.onTakeOver}

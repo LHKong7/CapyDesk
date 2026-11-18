@@ -42,6 +42,8 @@ export interface AgentTerminalOptions {
   title?: string;
   /** Open a terminal window on the desktop; false for agents without a desktop. */
   window?: boolean;
+  /** Called before the window opens (it takes the keyboard focus), e.g. to wait for a turn on a shared desktop. */
+  beforeOpenWindow?: () => Promise<void>;
 }
 
 export class AgentTerminal {
@@ -50,16 +52,18 @@ export class AgentTerminal {
   private readonly socket: string;
   private readonly title: string;
   private readonly window: boolean;
+  private readonly beforeOpenWindow?: () => Promise<void>;
 
   constructor(
     private readonly jobDir: string,
     private readonly runnerPath: string,
-    { socket = "anywhere-agent", title = "Agent Terminal", window = true }: AgentTerminalOptions = {},
+    { socket = "anywhere-agent", title = "Agent Terminal", window = true, beforeOpenWindow }: AgentTerminalOptions = {},
   ) {
     this.fifo = path.join(jobDir, "queue");
     this.socket = socket;
     this.title = title;
     this.window = window;
+    this.beforeOpenWindow = beforeOpenWindow;
   }
 
   private tmux(...args: string[]) {
@@ -107,6 +111,7 @@ export class AgentTerminal {
 
     if (!this.window) return;
     const clients = await this.tmux("list-clients", "-t", SESSION).catch(() => "");
+    if (!clients.trim()) await this.beforeOpenWindow?.().catch(() => {});
     // Without a terminal emulator there is no window to wait for; don't stall every command.
     if (!clients.trim() && this.openWindow()) {
       for (let i = 0; i < 40; i++) {

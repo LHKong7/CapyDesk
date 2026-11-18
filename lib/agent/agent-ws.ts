@@ -7,6 +7,7 @@ import type { Duplex } from "node:stream";
 
 import { WebSocketServer } from "ws";
 
+import { isDesktopId } from "../desktop/config";
 import { isAllowedOrigin } from "../desktop/origin";
 import { isAgentId } from "./agent-config";
 import type { AgentHub } from "./registry";
@@ -61,6 +62,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return { type: "take_over" };
     case "hand_back":
       return { type: "hand_back", note: typeof data.note === "string" ? data.note : undefined };
+    case "watch_desktop":
+      return data.desktopId === null || (typeof data.desktopId === "string" && isDesktopId(data.desktopId))
+        ? { type: "watch_desktop", desktopId: data.desktopId }
+        : null;
   }
   if (data.agentId !== undefined && !isId(data.agentId)) return null;
   const command = parseAgentCommand(data);

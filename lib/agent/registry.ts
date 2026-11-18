@@ -16,7 +16,10 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
-import { resolveStateDir } from "../desktop/config";
+import { DEFAULT_DESKTOP_ID, resolveStateDir } from "../desktop/config";
+import { DesktopLease, USER_ACTOR } from "../desktop/lease";
+import { getDesktopStatus } from "../desktop/manager";
+import { WindowTracker } from "../desktop/windows";
 import { availableMemory, hasRoomFor, memoryLimits, MEMORY_BUDGET, type MemoryLimits } from "../system/memory";
 import {
   DEFAULT_AGENT_ID,
@@ -26,10 +29,11 @@ import {
   PROFILE_LIMITS,
   type AgentProfile,
 } from "./agent-config";
+import type { DesktopReply, DesktopRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient } from "./bridge";
-import { agentPaths } from "./profile";
+import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
-import type { AgentCommand, ClientMessage, ServerMessage } from "./protocol";
+import type { AgentCommand, AgentSummary, ClientMessage, ServerMessage } from "./protocol";
 import { readAgentSettings } from "./settings";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
@@ -45,6 +49,8 @@ const ROSTER_DELAY_MS = 120;
 interface ClientState {
   /** agentId → the tagged client registered with that bridge, and how to remove it. */
   subscriptions: Map<string, () => void>;
+  /** This tab shows the shared desktop and wants its windows. */
+  watchingDesktop: boolean;
   /** One stable tagged client per agent, so bridges can key per-client state on it. */
   tagged: Map<string, AgentClient>;
 }
@@ -62,11 +68,24 @@ export class AgentRegistry implements AgentHub {
   private readonly limits: MemoryLimits;
   private readonly log: (message: string) => void;
   private rosterTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Turn-taking on the shared desktop. */
+  readonly lease: DesktopLease;
+  private readonly windows: WindowTracker;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
     this.stateDir = options.stateDir ?? resolveStateDir();
     this.limits = options.limits ?? memoryLimits();
+    this.lease = new DesktopLease({ onChange: () => this.scheduleRoster() });
+    this.windows = new WindowTracker({
+      desktop: async () => {
+        const state = (await getDesktopStatus(this.stateDir)).state;
+        return state ? { display: state.display, width: state.width, height: state.height } : null;
+      },
+      terminalTitles: () => new Map([...this.bridges.values()].map((bridge) => [terminalTitle(bridge.id, bridge.profile.name), bridge.id])),
+      onUpdate: (windows) => this.sendToWatchers({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows }),
+      log: this.log,
+    });
     for (const profile of listProfiles(this.stateDir, this.log)) this.add(profile);
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
@@ -78,6 +97,8 @@ export class AgentRegistry implements AgentHub {
       profile,
       admit: () => this.admit(profile.id),
       onChange: () => this.scheduleRoster(),
+      onDesktopRequest: (request) => this.desktopRequest(profile.id, request),
+      onRunEnded: () => this.lease.release(profile.id),
     });
     this.bridges.set(profile.id, bridge);
     return bridge;
@@ -92,11 +113,12 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
 
   addClient(client: AgentClient): () => void {
-    const state: ClientState = { subscriptions: new Map(), tagged: new Map() };
+    const state: ClientState = { subscriptions: new Map(), watchingDesktop: false, tagged: new Map() };
     this.clients.set(client, state);
     client.send(this.roster());
     return () => {
       for (const remove of state.subscriptions.values()) remove();
+      if (state.watchingDesktop) this.windows.setWatching(false);
       this.clients.delete(client);
     };
   }
@@ -129,7 +151,16 @@ export class AgentRegistry implements AgentHub {
   }
 
   private roster(): ServerMessage {
-    const agents = [...this.bridges.values()].map((bridge) => bridge.summary());
+    const lease = this.lease.info();
+    const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
+      const summary = bridge.summary();
+      if (summary.desktop.mode !== "shared") return summary;
+      const waiting = lease.queue.indexOf(bridge.id);
+      return {
+        ...summary,
+        lease: { holding: lease.holder === bridge.id, ...(waiting >= 0 ? { waiting: waiting + 1 } : {}) },
+      };
+    });
     return {
       type: "agents",
       agents,
@@ -140,6 +171,26 @@ export class AgentRegistry implements AgentHub {
         totalMemory: this.limits.total,
       },
     };
+  }
+
+  private watchDesktop(client: AgentClient, desktopId: string | null) {
+    const state = this.clients.get(client);
+    const watching = desktopId === DEFAULT_DESKTOP_ID;
+    if (!state || state.watchingDesktop === watching) return;
+    state.watchingDesktop = watching;
+    this.windows.setWatching(watching);
+    if (watching) client.send({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows: this.windows.current() });
+  }
+
+  private sendToWatchers(message: ServerMessage) {
+    for (const [client, state] of this.clients) {
+      if (!state.watchingDesktop) continue;
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
   }
 
   /** Coalesce bursts of changes (streaming tool updates) into one summary message. */
@@ -167,6 +218,9 @@ export class AgentRegistry implements AgentHub {
       case "subscribe":
         if (client) this.subscribe(client, message.agentIds);
         return;
+      case "watch_desktop":
+        if (client) this.watchDesktop(client, message.desktopId);
+        return;
       case "create_agent": {
         const profile = this.create(message.profile);
         client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
@@ -184,6 +238,8 @@ export class AgentRegistry implements AgentHub {
       case "take_over":
       case "hand_back":
         // One shared desktop: every agent that uses it pauses and resumes together.
+        if (message.type === "take_over") this.lease.pauseForUser();
+        else this.lease.resumeFromUser();
         await Promise.all(
           [...this.bridges.values()]
             .filter((bridge) => desktopMode(bridge.profile) === "shared")
@@ -250,12 +306,40 @@ export class AgentRegistry implements AgentHub {
       state.tagged.delete(id);
     }
     this.bridges.delete(id);
+    this.lease.release(id);
     await bridge.shutdown();
     // The agent's Agent Terminal (its own tmux server) outlives pi; close it too.
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
     const trashed = trashAgentFiles(this.stateDir, id);
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
     this.scheduleRoster();
+  }
+
+  // -------------------------------------------------------------------------
+  // Shared desktop
+  // -------------------------------------------------------------------------
+
+  /** An agent's extension asks about the shared desktop. */
+  private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
+    switch (request.op) {
+      case "acquire": {
+        const grant = await this.lease.acquire(agentId, { force: request.force === true });
+        if (grant.stale) {
+          const by = grant.lastActor === USER_ACTOR ? "用户" : this.bridges.get(grant.lastActor ?? "")?.profile.name ?? "另一个 agent";
+          return { ok: true, stale: true, by };
+        }
+        void this.windows.acted(agentId);
+        return { ok: true };
+      }
+      case "saw":
+        this.lease.saw(agentId);
+        return { ok: true };
+      case "opened":
+        if (Number.isInteger(request.pid) && request.pid > 0) this.windows.opened(agentId, request.pid);
+        return { ok: true };
+      default:
+        return { ok: false, error: "unknown desktop request" };
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -290,6 +374,8 @@ export class AgentRegistry implements AgentHub {
 
   async shutdown() {
     if (this.rosterTimer) clearTimeout(this.rosterTimer);
+    this.lease.dispose();
+    this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
   }
 }

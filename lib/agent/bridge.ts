@@ -17,7 +17,13 @@ import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale } from "../desktop/manager";
-import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
+import {
+  APPROVAL_TITLE_PREFIX,
+  DESKTOP_TITLE_PREFIX,
+  REVIEW_ENTRY_TYPE,
+  type DesktopReply,
+  type DesktopRequest,
+} from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
@@ -77,6 +83,10 @@ interface BridgeOptions {
   onChange?: () => void;
   /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
   stateDir?: string;
+  /** Answers the extension's questions about the shared desktop (its turn, screenshots, launches). */
+  onDesktopRequest?: (request: DesktopRequest) => Promise<DesktopReply>;
+  /** The agent stopped working (its run ended, or pi stopped): it gives up its desktop turn. */
+  onRunEnded?: () => void;
 }
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
@@ -88,6 +98,8 @@ export class AgentBridge {
   private readonly paths: AgentPaths;
   private readonly admit?: () => Promise<void> | void;
   private readonly onChange?: () => void;
+  private readonly onDesktopRequest?: BridgeOptions["onDesktopRequest"];
+  private readonly onRunEnded?: () => void;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
@@ -112,6 +124,8 @@ export class AgentBridge {
     this.paths = agentPaths(this.stateDir, this._profile.id);
     this.admit = options.admit;
     this.onChange = options.onChange;
+    this.onDesktopRequest = options.onDesktopRequest;
+    this.onRunEnded = options.onRunEnded;
     this.meta = {
       profile: this._profile,
       status: "stopped",
@@ -231,6 +245,7 @@ export class AgentBridge {
     const pi = this.pi;
     this.pi = null;
     await pi.stop();
+    this.onRunEnded?.();
     this.setMeta({ status: "stopped" });
     this.log(`pi agent ${this.id} stopped to free memory`);
     return true;
@@ -347,6 +362,7 @@ export class AgentBridge {
   private onPiExit(pi: PiProcess, stderr: string, code: number | null) {
     if (this.pi !== pi) return; // An intentional restart.
     this.pi = null;
+    this.onRunEnded?.();
     this.log(`pi agent exited (code ${code})`);
     this.setMeta({
       status: "error",
@@ -526,6 +542,7 @@ export class AgentBridge {
     this.pruneReviews();
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
+      this.onRunEnded?.();
       if (this.meta.pendingRestart) {
         this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
       } else {
@@ -537,6 +554,11 @@ export class AgentBridge {
   private onUIRequest(request: Json) {
     const id = String(request.id);
     const method = request.method as string;
+    const rawTitle = String(request.title ?? "");
+    if (method === "input" && rawTitle.startsWith(DESKTOP_TITLE_PREFIX)) {
+      void this.answerDesktopRequest(id, rawTitle.slice(DESKTOP_TITLE_PREFIX.length));
+      return;
+    }
 
     if (method === "notify") {
       const level = request.notifyType === "error" || request.notifyType === "warning"
@@ -574,6 +596,24 @@ export class AgentBridge {
     if (typeof request.timeout === "number") {
       // pi resolves timed-out dialogs itself; just drop ours.
       setTimeout(() => this.dropRequest(id), request.timeout);
+    }
+  }
+
+  /** The extension's question about the shared desktop: answered by the registry, never shown to the user. */
+  private async answerDesktopRequest(id: string, json: string) {
+    const pi = this.pi;
+    let reply: DesktopReply;
+    try {
+      const request = JSON.parse(json) as DesktopRequest;
+      reply = this.onDesktopRequest ? await this.onDesktopRequest(request) : { ok: true };
+    } catch (error) {
+      reply = { ok: false, error: (error as Error).message };
+    }
+    if (this.pi !== pi) return; // pi restarted meanwhile; nobody is waiting for this answer
+    try {
+      pi?.respondUI({ id, value: JSON.stringify(reply) });
+    } catch {
+      /* pi already gone */
     }
   }
 
