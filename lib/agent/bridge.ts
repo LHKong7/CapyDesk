@@ -1,36 +1,59 @@
 /**
- * AgentBridge — owns the pi agent process and fans its state out to every
+ * AgentBridge — owns one agent's pi process and fans its state out to every
  * connected browser tab.
  *
  *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ pi --mode rpc (+ agent/extension.ts)
  *
  * The bridge keeps a transcript built from pi's events (the same reducer the
  * browser uses), so a tab that connects mid-run gets a consistent snapshot.
+ *
+ * Each bridge runs the agent described by its profile (lib/agent/profile.ts);
+ * without one it runs the default agent with anywhere's original file layout.
  */
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
-import { startDesktop, withUtf8Locale } from "../desktop/manager";
-import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "./approval-shared";
+import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
+import {
+  APPROVAL_TITLE_PREFIX,
+  DESKTOP_TITLE_PREFIX,
+  REVIEW_ENTRY_TYPE,
+  type DesktopReply,
+  type DesktopRequest,
+} from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
+import { agentColor, desktopMode, needsRestart } from "./agent-config";
+import {
+  agentEnv,
+  agentPaths,
+  buildPiArgs,
+  defaultAgentProfile,
+  instructionsText,
+  skillsDir,
+  type AgentPaths,
+  type AgentProfile,
+} from "./profile";
 import type {
   AgentEvent,
   AgentMeta,
   AgentSnapshot,
+  AgentStep,
+  AgentSummary,
+  BridgeCommand,
   ChatMessage,
-  ClientMessage,
   HistoryPage,
   ModelRef,
   ReviewRecord,
   ServerMessage,
+  ToolRun,
   UIRequest,
 } from "./protocol";
 import {
-  agentSettingsPath,
   piAgentDir,
   readAgentSettings,
   readCustomProviders,
@@ -52,16 +75,43 @@ const HAND_BACK_PROMPT =
 
 interface BridgeOptions {
   log?: (message: string) => void;
+  /** The agent to run; defaults to the default agent ("main"). */
+  profile?: AgentProfile;
+  /** Called before pi starts; throws when the machine can't run another agent now. */
+  admit?: () => Promise<void> | void;
+  /** Called whenever the agent's summary may have changed. */
+  onChange?: () => void;
+  /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
+  stateDir?: string;
+  /** Answers the extension's questions about the shared desktop (its turn, screenshots, launches). */
+  onDesktopRequest?: (request: DesktopRequest) => Promise<DesktopReply>;
+  /** The agent stopped working (its run ended, or pi stopped): it gives up its desktop turn. */
+  onRunEnded?: () => void;
+  /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
+  prepareDesktop?: (profile: AgentProfile) => Promise<DesktopStatus | null>;
 }
 
+/** Longest string kept in a step's arguments for the agent list and desktop marks. */
+const STEP_ARG_CHARS = 200;
+
 export class AgentBridge {
+  private _profile: AgentProfile;
+  private readonly stateDir: string;
+  private readonly paths: AgentPaths;
+  private readonly admit?: () => Promise<void> | void;
+  private readonly onChange?: () => void;
+  private readonly onDesktopRequest?: BridgeOptions["onDesktopRequest"];
+  private readonly onRunEnded?: () => void;
+  private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
+  /** Last prompt or agent event; the least recently active idle agent is stopped first. */
+  lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
   private starting: Promise<PiProcess> | null = null;
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
   private history: SessionHistory | null = null;
-  private readonly media = new HistoryMedia(resolveStateDir());
+  private readonly media: HistoryMedia;
   private readonly historyRequests = new WeakSet<AgentClient>();
   private eventRevision = 0;
   private refreshRevision = 0;
@@ -71,11 +121,22 @@ export class AgentBridge {
 
   constructor(options: BridgeOptions = {}) {
     this.log = options.log ?? (() => {});
+    this.stateDir = options.stateDir ?? resolveStateDir();
+    this.media = new HistoryMedia(this.stateDir);
+    this._profile = options.profile ?? defaultAgentProfile();
+    this.paths = agentPaths(this.stateDir, this._profile.id);
+    this.admit = options.admit;
+    this.onChange = options.onChange;
+    this.onDesktopRequest = options.onDesktopRequest;
+    this.onRunEnded = options.onRunEnded;
+    this.prepareDesktop = options.prepareDesktop
+      ?? ((profile) => (desktopMode(profile) === "none" ? Promise.resolve(null) : startDesktop({ stateDir: this.stateDir })));
     this.meta = {
+      profile: this._profile,
       status: "stopped",
       model: null,
       models: [],
-      approvalMode: readAgentSettings().approvalMode,
+      approvalMode: readAgentSettings(this.paths.settingsFile).approvalMode,
       queue: { steering: [], followUp: [] },
       pendingRequests: [],
       reviews: {},
@@ -103,6 +164,110 @@ export class AgentBridge {
     return { ...this.meta, transcript: this.transcript };
   }
 
+  get id(): string {
+    return this._profile.id;
+  }
+
+  get profile(): AgentProfile {
+    return this._profile;
+  }
+
+  /** pi is running or starting (and holding memory). */
+  get processAlive(): boolean {
+    return Boolean(this.pi?.alive || this.starting);
+  }
+
+  get status() {
+    return this.meta.status;
+  }
+
+  get hasPendingRequests(): boolean {
+    return this.meta.pendingRequests.length > 0;
+  }
+
+  /** What the agent list shows for this agent. */
+  summary(): AgentSummary {
+    const { profile, meta } = this;
+    return {
+      id: profile.id,
+      name: profile.name,
+      description: profile.description,
+      avatar: { emoji: profile.avatar?.emoji, color: agentColor(profile) },
+      status: meta.status,
+      error: meta.error,
+      model: meta.model,
+      approvalMode: meta.approvalMode,
+      desktop: {
+        mode: desktopMode(profile),
+        id: desktopMode(profile) === "shared" ? "main" : desktopMode(profile) === "dedicated" ? profile.id : undefined,
+      },
+      usage: meta.usage,
+      running: this.processAlive,
+      pendingRestart: Boolean(meta.pendingRestart),
+      userControl: meta.userControl,
+      requests: meta.pendingRequests.map(shortenRequest),
+      step: this.currentStep(),
+    };
+  }
+
+  /** The latest tool call of the transcript, with long argument strings shortened. */
+  private currentStep(): AgentStep | null {
+    let latest: ToolRun | null = null;
+    for (const run of Object.values(this.transcript.tools)) {
+      if (!latest || run.startedAt >= latest.startedAt) latest = run;
+    }
+    if (!latest) return null;
+    const args = Object.fromEntries(Object.entries(latest.args ?? {}).map(([key, value]) => [
+      key,
+      typeof value === "string" && value.length > STEP_ARG_CHARS ? `${value.slice(0, STEP_ARG_CHARS)}…` : value,
+    ]));
+    return {
+      toolCallId: latest.toolCallId,
+      toolName: latest.toolName,
+      args,
+      status: latest.status,
+      startedAt: latest.startedAt,
+      durationMs: latest.durationMs,
+    };
+  }
+
+  /**
+   * Apply an edited profile. Changes to how pi starts restart it right away
+   * when idle (keeping the conversation), or once the current run ends.
+   */
+  async updateProfile(profile: AgentProfile) {
+    if (profile.id !== this._profile.id) throw new Error("Agent 标识不能修改。");
+    const restart = needsRestart(this._profile, profile);
+    this._profile = profile;
+    this.setMeta({ profile });
+    if (restart) await this.requestRestart();
+  }
+
+  /**
+   * Restart pi so it picks up changed settings or skills, keeping the
+   * conversation: right away when idle, otherwise once the current run ends.
+   */
+  async requestRestart() {
+    if (!this.processAlive) return; // the next start uses the new settings anyway
+    if (this.meta.status === "running" || this.hasPendingRequests) {
+      this.setMeta({ pendingRestart: true });
+    } else {
+      await this.restartPi();
+    }
+  }
+
+  /** Stop pi to free memory if the agent is idle. The conversation resumes on the next message. */
+  async stopIfIdle(): Promise<boolean> {
+    if (!this.pi || this.starting || this.meta.status !== "idle" || this.hasPendingRequests) return false;
+    const pi = this.pi;
+    this.pi = null;
+    await pi.stop();
+    this.onRunEnded?.();
+    this.setMeta({ status: "stopped" });
+    this.log(`pi agent ${this.id} stopped to free memory`);
+    return true;
+  }
+
   private broadcast(message: ServerMessage) {
     for (const client of this.clients) {
       try {
@@ -116,6 +281,7 @@ export class AgentBridge {
   private setMeta(patch: Partial<AgentMeta>) {
     this.meta = { ...this.meta, ...patch };
     this.broadcast({ type: "meta", meta: patch });
+    this.onChange?.();
   }
 
   private notify(level: "info" | "warning" | "error", message: string) {
@@ -138,30 +304,37 @@ export class AgentBridge {
   }
 
   private async startPi(): Promise<PiProcess> {
-    this.setMeta({ status: "starting", error: undefined });
+    this.setMeta({ status: "starting", error: undefined, pendingRestart: undefined });
     try {
-      // The agent works on the virtual desktop, so make sure it is up.
-      const desktop = await startDesktop();
-      const display = desktop.state?.display;
-      if (display === undefined) throw new Error("桌面没有启动。");
+      await this.admit?.();
+      const { stateDir, paths, profile } = this;
+      // The desktop the agent works on (shared or its own) must be up first.
+      const desktop = await this.prepareDesktop(profile);
+      const display = desktop?.state?.display;
+      if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
-      const stateDir = resolveStateDir();
-      const args = ["-e", path.join(process.cwd(), "agent", "extension.ts"), "--no-approve"];
+      this.writeInstructions();
       // Reopen the conversation after a restart; otherwise continue the latest one.
-      if (this.sessionFile) args.push("--session", this.sessionFile);
-      else args.push("--continue");
+      const args = buildPiArgs({
+        extensionPath: path.join(process.cwd(), "agent", "extension.ts"),
+        profile,
+        paths,
+        skillsDir: skillsDir(stateDir),
+        sessionFile: this.sessionFile,
+      });
 
       const pi = new PiProcess({
-        cwd: process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
+        cwd: profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
         args,
         env: {
           // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
           ...withUtf8Locale({ ...process.env }),
           NODE_ENV: undefined,
-          DISPLAY: `:${display}`,
+          // No DISPLAY at all without a desktop, not even one inherited from the server.
+          DISPLAY: display === undefined ? undefined : `:${display}`,
           PI_CODING_AGENT_DIR: piAgentDir(stateDir),
-          ANYWHERE_AGENT_SETTINGS: agentSettingsPath(stateDir),
           ANYWHERE_STATE_DIR: stateDir,
+          ...agentEnv(profile, paths),
         },
       });
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
@@ -172,8 +345,9 @@ export class AgentBridge {
 
       await this.refreshFromPi(pi);
       await this.applySavedModel(pi);
+      void this.refreshUsage();
       this.setMeta({ status: "idle" });
-      this.log(`pi agent started (display :${display})`);
+      this.log(`pi agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
       return pi;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -187,9 +361,44 @@ export class AgentBridge {
     }
   }
 
+  /** Tokens and cost of the current conversation, for the agent list. */
+  private async refreshUsage() {
+    const pi = this.pi;
+    if (!pi) return;
+    try {
+      const stats = await pi.send<Json>({ type: "get_session_stats" });
+      if (this.pi !== pi) return;
+      const tokens = (stats.tokens as Json | undefined)?.total;
+      const percent = (stats.contextUsage as Json | undefined)?.percent;
+      this.setMeta({
+        usage: {
+          tokens: typeof tokens === "number" ? tokens : 0,
+          cost: typeof stats.cost === "number" ? stats.cost : 0,
+          contextPercent: typeof percent === "number" ? percent : null,
+        },
+      });
+    } catch {
+      /* stats are informational */
+    }
+  }
+
+  /**
+   * pi reads `--system-prompt`/`--append-system-prompt` paths that don't exist
+   * as literal text, so the file must be in place before pi starts.
+   */
+  private writeInstructions() {
+    const text = instructionsText(this.profile);
+    if (!text) return;
+    const file = this.paths.instructionsFile;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(`${file}.tmp`, `${text}\n`, { mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
+  }
+
   private onPiExit(pi: PiProcess, stderr: string, code: number | null) {
     if (this.pi !== pi) return; // An intentional restart.
     this.pi = null;
+    this.onRunEnded?.();
     this.log(`pi agent exited (code ${code})`);
     this.setMeta({
       status: "error",
@@ -295,7 +504,7 @@ export class AgentBridge {
   }
 
   private async applySavedModel(pi: PiProcess) {
-    const saved = readAgentSettings().model;
+    const saved = readAgentSettings(this.paths.settingsFile).model;
     if (!saved) return;
     if (this.meta.model?.provider === saved.provider && this.meta.model.id === saved.id) return;
     if (!this.meta.models.some((m) => m.provider === saved.provider && m.id === saved.id)) return;
@@ -318,6 +527,7 @@ export class AgentBridge {
 
   private onPiEvent(event: Json) {
     this.eventRevision++;
+    this.lastActiveAt = Date.now();
     const type = event.type as string;
     let uiEvent = toUiEvent(event);
     if (uiEvent) {
@@ -366,12 +576,26 @@ export class AgentBridge {
 
     if (uiEvent) this.broadcast({ type: "event", event: uiEvent });
     this.pruneReviews();
-    if (type === "agent_settled") void this.refreshSettledHistory();
+    if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
+    if (type === "agent_settled") {
+      this.onRunEnded?.();
+      void this.refreshUsage();
+      if (this.meta.pendingRestart) {
+        this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
+      } else {
+        void this.refreshSettledHistory();
+      }
+    }
   }
 
   private onUIRequest(request: Json) {
     const id = String(request.id);
     const method = request.method as string;
+    const rawTitle = String(request.title ?? "");
+    if (method === "input" && rawTitle.startsWith(DESKTOP_TITLE_PREFIX)) {
+      void this.answerDesktopRequest(id, rawTitle.slice(DESKTOP_TITLE_PREFIX.length));
+      return;
+    }
 
     if (method === "notify") {
       const level = request.notifyType === "error" || request.notifyType === "warning"
@@ -412,6 +636,24 @@ export class AgentBridge {
     }
   }
 
+  /** The extension's question about the shared desktop: answered by the registry, never shown to the user. */
+  private async answerDesktopRequest(id: string, json: string) {
+    const pi = this.pi;
+    let reply: DesktopReply;
+    try {
+      const request = JSON.parse(json) as DesktopRequest;
+      reply = this.onDesktopRequest ? await this.onDesktopRequest(request) : { ok: true };
+    } catch (error) {
+      reply = { ok: false, error: (error as Error).message };
+    }
+    if (this.pi !== pi) return; // pi restarted meanwhile; nobody is waiting for this answer
+    try {
+      pi?.respondUI({ id, value: JSON.stringify(reply) });
+    } catch {
+      /* pi already gone */
+    }
+  }
+
   private dropRequest(id: string) {
     if (!this.meta.pendingRequests.some((r) => r.id === id)) return;
     this.setMeta({ pendingRequests: this.meta.pendingRequests.filter((r) => r.id !== id) });
@@ -433,7 +675,8 @@ export class AgentBridge {
   // Commands from the browser
   // -------------------------------------------------------------------------
 
-  async handle(message: ClientMessage, client?: AgentClient): Promise<void> {
+  async handle(message: BridgeCommand, client?: AgentClient): Promise<void> {
+    if (message.type === "prompt") this.lastActiveAt = Date.now();
     switch (message.type) {
       case "load_history": {
         if (!client) throw new Error("历史分页需要聊天连接。");
@@ -512,12 +755,12 @@ export class AgentBridge {
           provider: message.provider,
           modelId: message.id,
         });
-        writeAgentSettings({ model: { provider: message.provider, id: message.id } });
+        writeAgentSettings({ model: { provider: message.provider, id: message.id } }, this.paths.settingsFile);
         this.setMeta({ model: toModelRef(model) });
         return;
       }
       case "set_approval_mode": {
-        const settings = writeAgentSettings({ approvalMode: message.mode });
+        const settings = writeAgentSettings({ approvalMode: message.mode }, this.paths.settingsFile);
         this.setMeta({ approvalMode: settings.approvalMode });
         return;
       }
@@ -535,7 +778,7 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改服务商。");
         }
         const config = saveCustomProvider(message.config);
-        writeAgentSettings({ model: { provider: config.provider, id: config.modelId } });
+        writeAgentSettings({ model: { provider: config.provider, id: config.modelId } }, this.paths.settingsFile);
         this.setMeta({ customProviders: readCustomProviders() });
         this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
         await this.restartPi();
@@ -580,6 +823,27 @@ export class AgentBridge {
     this.pi = null;
     await pi?.stop();
   }
+}
+
+/** Longest string argument of an approval request kept in agent summaries (sent to every tab, repeatedly). */
+const REQUEST_ARG_CHARS = 4000;
+
+/** An open request as the agent list sends it: long arguments shortened and marked. */
+function shortenRequest(request: UIRequest): UIRequest {
+  if (!request.approval) return request;
+  let truncated = false;
+  const args = Object.fromEntries(Object.entries(request.approval.args).map(([key, value]) => {
+    if (typeof value === "string" && value.length > REQUEST_ARG_CHARS) {
+      truncated = true;
+      return [key, `${value.slice(0, REQUEST_ARG_CHARS)}…`];
+    }
+    if (typeof value === "object" && value !== null && JSON.stringify(value).length > REQUEST_ARG_CHARS) {
+      truncated = true;
+      return [key, "…"];
+    }
+    return [key, value];
+  }));
+  return truncated ? { ...request, approval: { ...request.approval, args, truncated } } : request;
 }
 
 function toModelRef(model: Json): ModelRef {

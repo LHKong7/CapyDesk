@@ -1,9 +1,7 @@
 "use client";
 
-import { Bot } from "lucide-react";
 import { useEffect, useState, type RefObject } from "react";
 
-import type { ToolRun } from "@/lib/agent/protocol";
 import { describeTool, overlayPoint } from "@/lib/agent/tool-meta";
 
 const LINGER_MS = 1800;
@@ -15,26 +13,53 @@ interface Layout {
   height: number;
 }
 
+/** One agent's current (or just finished) step, drawn where it acts. */
+export interface OverlayMark {
+  /** The tool call id. */
+  id: string;
+  agentName: string;
+  emoji?: string;
+  color: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  running: boolean;
+  /** When a finished step ended; it fades out shortly after. */
+  endedAt?: number;
+}
+
+/** A window on the desktop with the agent it belongs to and the one acting on it. */
+export interface OverlayWindow {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  owner?: { name: string; emoji?: string; color: string };
+  /** Acted on in the last few seconds. */
+  actor?: { name: string; emoji?: string; color: string };
+}
+
 /**
- * Draws what the agent is doing on top of the live desktop: a ripple where it
- * clicks/scrolls, a line for drags, and a caption describing the current step.
+ * Draws who does what on top of the live desktop: each agent's clicks,
+ * scrolls and drags in its own color with its name, and name tags on the
+ * windows agents opened or are working in. Drawn in the browser only, so
+ * the agents' own screenshots never contain these marks.
  */
 export function AgentOverlay({
-  tool,
-  note,
+  marks,
+  windows,
   desktopWidth,
   desktopHeight,
   containerRef,
 }: {
-  tool: ToolRun | null;
-  /** Extra status shown in the caption, e.g. waiting for approval. */
-  note?: string;
+  marks: OverlayMark[];
+  windows: OverlayWindow[];
   desktopWidth: number;
   desktopHeight: number;
   containerRef: RefObject<HTMLElement | null>;
 }) {
   const [layout, setLayout] = useState<Layout | null>(null);
-  const [hiddenId, setHiddenId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   // Track where the noVNC canvas sits inside the viewer (it moves on resize,
   // scale changes and scrolling in 1:1 mode).
@@ -67,64 +92,101 @@ export function AgentOverlay({
     };
   }, [containerRef]);
 
-  // Keep a finished step on screen briefly, then fade it out.
-  const toolId = tool?.toolCallId;
-  const finished = tool ? tool.status !== "running" : false;
+  // Keep finished steps on screen briefly, then fade them out.
+  const lingering = marks.some((mark) => !mark.running && mark.endedAt !== undefined && now - mark.endedAt < LINGER_MS);
   useEffect(() => {
-    if (!toolId || !finished) return;
-    const timer = setTimeout(() => setHiddenId(toolId), LINGER_MS);
+    if (!lingering) return;
+    const timer = setTimeout(() => setNow(Date.now()), 300);
     return () => clearTimeout(timer);
-  }, [toolId, finished]);
+  }, [lingering, now]);
+  useEffect(() => {
+    const timer = setTimeout(() => setNow(Date.now()), 0);
+    return () => clearTimeout(timer);
+  }, [marks]);
 
-  if (!tool || hiddenId === tool.toolCallId) return null;
-
-  const { label, summary } = describeTool(tool.toolName, tool.args);
-  const point = overlayPoint(tool.toolName, tool.args, desktopWidth, desktopHeight);
+  if (!layout || !desktopWidth || !desktopHeight) return null;
 
   // Desktop pixels -> position over the canvas as currently laid out.
-  const toScreen = (x: number, y: number) =>
-    layout && desktopWidth && desktopHeight
-      ? {
-          left: layout.left + (x * layout.width) / desktopWidth,
-          top: layout.top + (y * layout.height) / desktopHeight,
-        }
-      : null;
-  const from = point ? toScreen(point.x, point.y) : null;
-  const to = point?.to ? toScreen(point.to.x, point.to.y) : null;
+  const sx = layout.width / desktopWidth;
+  const sy = layout.height / desktopHeight;
+  const toScreen = (x: number, y: number) => ({ left: layout.left + x * sx, top: layout.top + y * sy });
+
+  const visible = marks.filter((mark) => mark.running || (mark.endedAt !== undefined && now - mark.endedAt < LINGER_MS));
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden">
-      {from && to && (
-        <svg className="absolute inset-0 size-full">
-          <line
-            x1={from.left}
-            y1={from.top}
-            x2={to.left}
-            y2={to.top}
-            stroke="rgb(56 189 248)"
-            strokeWidth="3"
-            strokeDasharray="6 6"
-          />
-        </svg>
-      )}
-      {from && (
-        <div className="absolute" style={{ left: from.left, top: from.top }}>
-          {tool.status === "running" && <span key={tool.toolCallId} className="agent-ripple" />}
-          <span className="agent-dot" />
-        </div>
-      )}
-      {to && (
-        <div className="absolute" style={{ left: to.left, top: to.top }}>
-          <span className="agent-dot" />
-        </div>
-      )}
-      <div className="absolute bottom-5 left-1/2 flex max-w-[min(36rem,calc(100%-2rem))] -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 bg-zinc-950/85 px-3.5 py-1.5 text-sm shadow-xl backdrop-blur">
-        <Bot className={`size-4 shrink-0 text-sky-400 ${tool.status === "running" ? "animate-pulse" : ""}`} />
-        <span className="shrink-0 font-medium text-zinc-100">{label}</span>
-        <span className="truncate text-zinc-400">{summary}</span>
-        {tool.toolName === "bash" && !note && <span className="shrink-0 text-xs text-zinc-500">· Agent 终端</span>}
-        {note && <span className="shrink-0 text-xs text-amber-300">· {note}</span>}
-      </div>
+      {windows.map((window) => {
+        const tag = window.actor ?? window.owner;
+        if (!tag) return null;
+        const { left, top } = toScreen(window.x, window.y);
+        const acting = Boolean(window.actor);
+        return (
+          <div
+            key={window.id}
+            className="absolute rounded-sm"
+            style={{
+              left,
+              top,
+              width: window.width * sx,
+              height: window.height * sy,
+              boxShadow: `inset 0 0 0 ${acting ? 2 : 1}px ${tag.color}${acting ? "" : "99"}`,
+            }}
+          >
+            <span
+              className="absolute left-1 top-1 flex max-w-[calc(100%-0.5rem)] items-center gap-1 truncate rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-950 shadow"
+              style={{ backgroundColor: tag.color }}
+            >
+              {tag.emoji && <span aria-hidden>{tag.emoji}</span>}
+              <span className="truncate">{tag.name}</span>
+              {acting && <span className="shrink-0 opacity-80">· 正在操作</span>}
+              {acting && window.owner && window.owner.name !== window.actor!.name && (
+                <span className="shrink-0 opacity-70">（{window.owner.name} 的窗口）</span>
+              )}
+            </span>
+          </div>
+        );
+      })}
+
+      {visible.map((mark) => {
+        const point = overlayPoint(mark.toolName, mark.args, desktopWidth, desktopHeight);
+        if (!point) return null;
+        const from = toScreen(point.x, point.y);
+        const to = point.to ? toScreen(point.to.x, point.to.y) : null;
+        const { label } = describeTool(mark.toolName, mark.args);
+        return (
+          <div key={mark.id} style={{ ["--mark-color" as string]: mark.color }}>
+            {to && (
+              <svg className="absolute inset-0 size-full">
+                <line
+                  x1={from.left}
+                  y1={from.top}
+                  x2={to.left}
+                  y2={to.top}
+                  stroke={mark.color}
+                  strokeWidth="3"
+                  strokeDasharray="6 6"
+                />
+              </svg>
+            )}
+            <div className="absolute" style={{ left: from.left, top: from.top }}>
+              {mark.running && <span key={mark.id} className="agent-ripple" />}
+              <span className="agent-dot" />
+              <span
+                className="absolute left-3 top-3 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-950 shadow"
+                style={{ backgroundColor: mark.color }}
+              >
+                {mark.emoji ? `${mark.emoji} ` : ""}
+                {mark.agentName} · {label}
+              </span>
+            </div>
+            {to && (
+              <div className="absolute" style={{ left: to.left, top: to.top }}>
+                <span className="agent-dot" />
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

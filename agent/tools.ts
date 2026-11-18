@@ -4,10 +4,11 @@
  * screen the user is watching.
  */
 import { StringEnum } from "@earendil-works/pi-ai";
-import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 import * as desktop from "./desktop";
+import { askDesktop, reportScreenshot, takeDesktopTurn } from "./desktop-channel";
 
 export interface DesktopToolDetails {
   /** Where the action happened, in desktop pixels (for the browser overlay). */
@@ -31,11 +32,13 @@ async function result(
   text: string,
   details: DesktopToolDetails,
   { screenshot = true, settleMs = SETTLE_MS }: { screenshot?: boolean; settleMs?: number } = {},
+  ctx?: ExtensionContext,
 ) {
   const content: Content[] = [{ type: "text", text }];
   if (screenshot) {
     await desktop.sleep(settleMs);
     const shot = await desktop.takeScreenshot();
+    await reportScreenshot(ctx);
     content[0] = { type: "text", text: `${text}\nScreenshot after the action (${shot.width}x${shot.height}):` };
     content.push({ type: "image", data: shot.data, mimeType: shot.mimeType });
     details = {
@@ -61,8 +64,9 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
       promptSnippet: "See the current state of the desktop",
       parameters: Type.Object({}),
       executionMode: "sequential",
-      async execute() {
+      async execute(_id, _params, _signal, _onUpdate, ctx) {
         const shot = await desktop.takeScreenshot();
+        await reportScreenshot(ctx);
         return {
           content: [
             { type: "text", text: `Desktop screenshot (${shot.width}x${shot.height}).` },
@@ -93,13 +97,14 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
         screenshot: screenshotParam,
       }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        await takeDesktopTurn(ctx, "click", signal);
         // StringEnum keeps the schema provider-friendly but types loosely; narrow here.
         const button = (params.button ?? "left") as desktop.MouseButton;
         const count = params.count ?? 1;
         const point = await desktop.click(params.x, params.y, button, count);
         const what = count === 2 ? "Double-clicked" : count === 3 ? "Triple-clicked" : "Clicked";
-        return result(`${what} ${button} at (${params.x}, ${params.y}).`, { point }, params);
+        return result(`${what} ${button} at (${params.x}, ${params.y}).`, { point }, params, ctx);
       },
     }),
 
@@ -111,9 +116,10 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
       promptSnippet: "Type text into the focused window",
       parameters: Type.Object({ text: Type.String(), screenshot: screenshotParam }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        await takeDesktopTurn(ctx, "type_text", signal);
         await desktop.typeText(params.text);
-        return result(`Typed ${params.text.length} characters.`, {}, params);
+        return result(`Typed ${params.text.length} characters.`, {}, params, ctx);
       },
     }),
 
@@ -125,9 +131,10 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
       promptSnippet: "Press keyboard keys or shortcuts",
       parameters: Type.Object({ keys: Type.String(), screenshot: screenshotParam }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        await takeDesktopTurn(ctx, "press_keys", signal);
         await desktop.pressKeys(params.keys);
-        return result(`Pressed ${params.keys}.`, {}, params);
+        return result(`Pressed ${params.keys}.`, {}, params, ctx);
       },
     }),
 
@@ -144,11 +151,12 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
         screenshot: screenshotParam,
       }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        await takeDesktopTurn(ctx, "scroll", signal);
         const amount = params.amount ?? 5;
         const direction = params.direction as desktop.ScrollDirection;
         const point = await desktop.scroll(params.x, params.y, direction, amount);
-        return result(`Scrolled ${direction} ${amount} steps at (${params.x}, ${params.y}).`, { point }, params);
+        return result(`Scrolled ${direction} ${amount} steps at (${params.x}, ${params.y}).`, { point }, params, ctx);
       },
     }),
 
@@ -165,12 +173,14 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
         screenshot: screenshotParam,
       }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        await takeDesktopTurn(ctx, "drag", signal);
         const { from, to } = await desktop.drag(params.from_x, params.from_y, params.to_x, params.to_y);
         return result(
           `Dragged from (${params.from_x}, ${params.from_y}) to (${params.to_x}, ${params.to_y}).`,
           { point: from, to },
           params,
+          ctx,
         );
       },
     }),
@@ -182,9 +192,10 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
       promptSnippet: "Hover the mouse over a point",
       parameters: Type.Object({ x: coord("x"), y: coord("y"), screenshot: screenshotParam }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        await takeDesktopTurn(ctx, "move_mouse", signal);
         const point = await desktop.moveMouse(params.x, params.y);
-        return result(`Moved the mouse to (${params.x}, ${params.y}).`, { point }, params);
+        return result(`Moved the mouse to (${params.x}, ${params.y}).`, { point }, params, ctx);
       },
     }),
 
@@ -201,11 +212,14 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
         ),
       }),
       executionMode: "sequential",
-      async execute(_id, params) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        // A new window takes the keyboard focus: open it on this agent's turn, whatever it saw last.
+        await askDesktop(ctx, { op: "acquire", tool: "open_app", force: true }, signal);
         const pid = desktop.launchApp(params.command, stateDir);
+        if (pid) await askDesktop(ctx, { op: "opened", pid }).catch(() => ({ ok: true }));
         return result(`Started \`${params.command}\` (pid ${pid}).`, {}, {
           settleMs: (params.wait_seconds ?? 2) * 1000,
-        });
+        }, ctx);
       },
     }),
 
@@ -218,11 +232,11 @@ export function registerDesktopTools(pi: ExtensionAPI, stateDir: string) {
         seconds: Type.Number({ minimum: 0, maximum: 60 }),
       }),
       executionMode: "sequential",
-      async execute(_id, params, signal) {
+      async execute(_id, params, signal, _onUpdate, ctx) {
         const until = Date.now() + params.seconds * 1000;
         while (Date.now() < until && !signal?.aborted) await desktop.sleep(100);
         if (signal?.aborted) throw new Error("Cancelled.");
-        return result(`Waited ${params.seconds} seconds.`, {}, { settleMs: 0 });
+        return result(`Waited ${params.seconds} seconds.`, {}, { settleMs: 0 }, ctx);
       },
     }),
   ];

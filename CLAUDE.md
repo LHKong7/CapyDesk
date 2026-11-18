@@ -1,0 +1,101 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+@AGENTS.md
+
+AGENTS.md (imported above) holds the Next.js 16 warning and the rules about which changes need a manual server restart. Everything below adds to it.
+
+## What this is
+
+A Next.js app plus a custom Node server that runs the pi coding agent (`@earendil-works/pi-coding-agent`, pinned 1.5.x) against a headless Ubuntu desktop (Xvfb + Xfce + x11vnc). The browser shows a chat next to a live noVNC view of that desktop. Design notes, in Chinese: `docs/agent-design.md`.
+
+## Commands
+
+```bash
+npm run dev            # custom server via tsx (NOT `next dev`); UI on http://127.0.0.1:3000
+npm run lint
+npm run typecheck
+npm run build          # or build:low-memory (separate tsc pass, then a 1-worker Next build)
+```
+
+Tests use `node:test` run through tsx (no Jest/Vitest). They live in `scripts/test-*.ts` and `lib/agent/*.test.ts`:
+
+```bash
+npm run test:providers   # provider catalog, custom endpoints, client message validation
+npm run test:memory      # transcript bounds, UI event projection, message batcher
+npm run test:history     # session-file paging, media store, bridge refresh races
+npm run test:agents      # agent profiles: per-agent paths, pi arguments, settings files, desktop ids
+node --import tsx --test scripts/test-history-store.ts                          # one file
+node --import tsx --test --test-name-pattern "cursor" scripts/test-history-store.ts  # one test
+```
+
+A new test file only runs in CI-style checks if it matches a script: `test:history` globs `scripts/test-history-*.ts` and `test:agents` globs `scripts/test-agent-*.ts`, while `test:memory` and `test:providers` list their files explicitly in `package.json`.
+
+The README asks for `lint`, `test:providers`, `test:memory`, `test:history` and `test:agents` before a deployment.
+
+Desktop and agent, end to end (Ubuntu only: needs `xvfb`, `x11vnc`, `tmux`, `xdotool`, `imagemagick` from `scripts/install-ubuntu-deps.sh`; on macOS only lint, typecheck, unit tests and build work):
+
+```bash
+npm run desktop -- start|stop|restart|status|logs [xvfb|session|vnc]|doctor
+npm run mock:llm -- --install   # scripted OpenAI-compatible model on :4010, no API key needed
+```
+
+With the mock selected in the chat, the prompt `演示` runs a tour of every tool, and `PLAN: [{"tool":"bash","args":{"command":"ls"}}, {"say":"done"}]` replays exact steps.
+
+## Architecture
+
+### Three process tiers
+
+1. **`server.ts`**: one Node process. Next.js serves the UI and `app/api/desktop/route.ts`. The server itself handles WebSocket upgrades for `/agent` (`lib/agent/agent-ws.ts`) and `/websockify` (`lib/desktop/vnc-proxy.ts`), and serves screenshots from `/agent-images/` (`lib/agent/history-media.ts`) before Next sees the request.
+2. **One pi child process per agent.** `AgentRegistry` (`lib/agent/registry.ts`) holds one `AgentBridge` (`lib/agent/bridge.ts`) per agent the user has; every browser tab shares them. A bridge starts pi on demand as `pi --mode rpc -e agent/extension.ts --no-approve …` (arguments from `buildPiArgs`) and speaks JSONL to it (`lib/agent/pi-process.ts`). It passes `DISPLAY` (none for agents without a desktop), `PI_CODING_AGENT_DIR`, `ANYWHERE_STATE_DIR` and the `ANYWHERE_AGENT_*` variables, and starts the shared desktop first if the agent uses it. Before a pi starts, the registry checks the memory limits (`lib/system/memory.ts`) and stops the least recently active idle agent if needed.
+3. **Desktop processes** (Xvfb, session, x11vnc), started detached by `lib/desktop/manager.ts` with pids in `.anywhere/desktop.json`. They outlive server restarts; the CLI and the web API control the same desktop through that file.
+
+### Chat event pipeline
+
+pi event → `bridge.onPiEvent` → `toUiEvent` (`ui-event.ts`, shrinks pi's events and drops the repeated payloads in `turn_end`/`agent_end`) → `HistoryMedia.projectEvent` (swaps base64 images for `/agent-images/<sha256>.<ext>` URLs) → `applyEvent` on the server's transcript, then broadcast; the registry tags each message with `agentId` → browser `components/use-agents.ts` (drops messages for agents other than the selected one) → `message-batcher.ts` (reduces each message at once, publishes only the latest state per frame) → the same `applyEvent`.
+
+- `lib/agent/transcript.ts` is a pure reducer that the server and browser both run. Changes to it affect both sides. It enforces a soft bound (`LIVE_MESSAGE_LIMIT` 40 messages / 1 MiB) and never splits a tool-call group or active message.
+- `lib/agent/protocol.ts` defines `ClientMessage`/`ServerMessage`. Each client message is shape-checked in `parseClientMessage` (`agent-ws.ts`) before it reaches the registry, so a new message type needs both. Agent profiles are only checked to be objects there; `normalizeProfile` (`lib/agent/agent-config.ts`) validates them fully.
+- One `/agent` socket serves all agents. Agent commands (`AgentCommand`) carry an optional `agentId` (default `main`) and work without subscribing, e.g. answering another agent's approval. A tab sends `subscribe { agentIds }` for the agents it shows; only those stream `snapshot` (full state), `meta` (partial `AgentMeta` patch), `event` and `history_page`/`history_error`. Every tab also gets `agents`: every agent's `AgentSummary` (status, current step, open requests), coalesced by the registry. Agent management messages (`create_agent`, `update_agent`, `duplicate_agent`, `delete_agent`) and the desktop-wide `take_over`/`hand_back` are handled by the registry itself.
+
+### Approvals across the process boundary
+
+`agent/approval.ts` runs inside pi. It rereads the mode from `ANYWHERE_AGENT_SETTINGS` (`.anywhere/agent.json`) on every tool call, so a UI change applies to the very next call. `READ_ONLY` tools skip review; in `agent` mode only `SELF_REVIEWED` tools get a reviewer-model call. To ask the user, it calls `ctx.ui.select` with a title of `APPROVAL_TITLE_PREFIX` + JSON. pi forwards that as an `extension_ui_request`, and `bridge.onUIRequest` recognizes the prefix and turns it into an approval card. Each decision is appended to the session as a custom entry of type `REVIEW_ENTRY_TYPE`, which the bridge and `history-store.ts` read back to draw badges. The shared constants live in the dependency-free `lib/agent/approval-shared.ts`.
+
+### History
+
+Conversations are pi session files: append-only JSONL trees under `.anywhere/pi/sessions`. `lib/agent/history-store.ts` reads them backwards in bounded pages, following the active branch, with HMAC-signed cursors tied to the file's identity (the `epoch`). It parses pi 1.5.2's on-disk format directly, as does `ui-event.ts` for RPC events, so a pi upgrade needs both re-checked. `history-controller.ts` is the browser's navigation state for older pages, kept apart from the live transcript. After a run settles, the bridge reloads the latest page from disk (`refreshSettledHistory`) and uses `eventRevision` to avoid overwriting live deltas that arrived in the meantime.
+
+### Agent profiles
+
+Users create their own agents (design and phases: `docs/custom-agents-design.md`). A profile (`AgentProfile` in the client-safe `lib/agent/agent-config.ts`, with its validation and templates) is stored under the `profile` key of the agent's settings file by `lib/agent/profile-store.ts`. `lib/agent/profile.ts` is the single source for one agent's file locations (`agentPaths`) and its pi command line (`buildPiArgs`); both the bridge and the extension import it. Changing a profile field that affects how pi starts (`needsRestart`) restarts pi with the same session, right away when idle or after the current run. `AgentBridge` takes an optional `profile` and defaults to the agent `main`. `main` must keep the original locations (`agent.json`, `pi/sessions`, `agent-terminal/`, tmux socket `anywhere-agent`, `desktop.json`) and the exact original pi arguments; `scripts/test-agent-profile.ts` pins this. Other agents live under `agents/<id>/`. The extension learns which agent it is from `ANYWHERE_AGENT_ID`; `ANYWHERE_AGENT_DESKTOP=none` makes it skip the GUI tools, the terminal window and the desktop instructions. Agent Team (groups of agents sharing messages, a workspace and notes) and workspace management (workspaces replacing `cwd`, file-tool path checks, a bubblewrap sandbox for shell commands) are designed in `docs/agent-team-design.md` but not implemented.
+
+### Skill library
+
+Skills live in `<stateDir>/skills/<name>/` (`lib/agent/skills.ts`); a profile lists the ones its agent loads, passed to pi as `--skill <dir>` (plus `--no-skills` when `installedSkills` is false). The web UI edits them through request/reply messages (`get_skill`, `save_skill`, `delete_skill`, `upload_skill` → `reply` with the same `requestId`); uploads are base64 over the `/agent` socket, unpacked by the strict reader in `lib/agent/zip.ts`. Saving strips the `allowed-tools` frontmatter field so skills can't pre-approve tools. Editing, renaming or deleting a skill updates the profiles that use it and restarts those agents (`AgentBridge.requestRestart`).
+
+### Shared desktop
+
+Agents with `desktop.mode: "shared"` take turns on the one desktop. Before each GUI action the tool calls `takeDesktopTurn` (`agent/desktop-channel.ts`), which asks the server through an extension dialog titled `DESKTOP_TITLE_PREFIX` + JSON (`lib/agent/approval-shared.ts`). `bridge.onUIRequest` intercepts those, never shows them, and the registry answers from `DesktopLease` (`lib/desktop/lease.ts`): wait in line, and refuse (`stale`) when someone else acted since this agent's last reported screenshot. A run ending (`onRunEnded`) releases the turn; take-over pauses the lease. `WindowTracker` (`lib/desktop/windows.ts`) polls xdotool only while a tab sends `watch_desktop`, and attributes windows to agents; the browser draws marks, window tags and the status strip from `agents` summaries and `desktop_windows`, never into the X desktop itself (agents' screenshots stay clean).
+
+### Dedicated desktops and resources
+
+`desktop.mode: "dedicated"` gives an agent its own Xvfb/session/x11vnc in `<stateDir>/desktops/<agentId>/` on a display from :100 (`lib/desktop/pool.ts`); the bridge asks the registry's `prepareDesktop` which desktop to start. Dedicated agents skip the shared lease, and `take_over`/`hand_back` carry a `desktopId` to address one desktop. `/api/desktop?desktop=<id>` and `/websockify?desktop=<id>` accept "main" or an agent whose profile is dedicated (`isKnownDesktopId`). Limits come from `memoryLimits()` (`lib/system/memory.ts`): `admit` refuses or stops the least recently active idle agent, and a timer stops agents idle for 10/30 minutes (machines under/over 4 GiB).
+
+### Desktop tools
+
+- `agent/terminal.ts`: pi's bash tool with a different backend. Commands run in a tmux session (socket `anywhere-agent`) shown as the "Agent Terminal" window, with jobs handed to `agent/terminal-runner.sh` through files and a FIFO.
+- `agent/tools.ts` + `agent/desktop.ts`: screenshot, click, type and the other GUI tools, via xdotool and ImageMagick. Screenshots are scaled to fit 1280×800 (`lib/agent/coords.ts`); the model gives coordinates in screenshot pixels, which are mapped back to the desktop.
+- The desktop system prompt is injected in `agent/extension.ts` (`before_agent_start`).
+
+### Security boundary
+
+`lib/desktop/origin.ts` checks `Origin` and `Host` (against CSWSH and DNS rebinding) on `/agent`, `/websockify`, `POST /api/desktop` and `/agent-images/`. A new endpoint needs the same check. API keys are write-only from the browser (`lib/agent/settings.ts` writes `.anywhere/pi/auth.json` with mode 600), and keys starting with `!` are rejected because pi would run them as a command. The web API accepts only known session names; arbitrary session commands are CLI-only.
+
+## Conventions
+
+- Runtime state goes in `ANYWHERE_STATE_DIR` (default `./.anywhere/`, gitignored): `desktop.json`, `logs/`, `agent.json`, `pi/` (`auth.json`, `models.json`, `sessions/`), `history-images/`, `agent-terminal/`, and per-agent `agents/<id>/` (`agent.json`, `instructions.md`, `sessions/`, `agent-terminal/`).
+- UI text and messages sent to the agent for the user (e.g. the hand-back prompt in `bridge.ts`) are in Chinese. The model's system prompts (desktop guide, reviewer) are in English.
+- `app/` and `components/` import with the `@/` alias. `lib/` and `agent/` use relative imports, and `agent/` must not pull in anything Next- or React-specific.
+- `next.config.ts` and `scripts/build-low-memory.mjs` coordinate through `ANYWHERE_LOW_MEMORY_BUILD` / `ANYWHERE_BUILD_TYPECHECKED`. Only the runner sets them; do not set them yourself.

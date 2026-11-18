@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, Brain, ChevronDown, ChevronUp, CircleStop, History, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, History, Loader2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 
 import type { HistoryView } from "@/lib/agent/history-controller";
@@ -19,6 +19,26 @@ interface HistoryNavigation {
   onNewer(): void;
   onRetry(): void;
   onLatest(): void;
+}
+
+/**
+ * pi expands `/skill:name args` into the skill's whole SKILL.md wrapped in
+ * <skill …> tags; show which skill was used instead of its full text.
+ */
+const SKILL_INVOCATION = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>\s*/;
+
+function UserText({ text }: { text: string }) {
+  const skill = SKILL_INVOCATION.exec(text);
+  if (!skill) return <p className="whitespace-pre-wrap break-words">{text}</p>;
+  const rest = text.slice(skill[0].length);
+  return (
+    <>
+      <p className="flex items-center gap-1.5 text-xs text-sky-200">
+        <BookOpen className="size-3.5 shrink-0" /> 使用技能 <span className="font-mono">{skill[1]}</span>
+      </p>
+      {rest && <p className="whitespace-pre-wrap break-words">{rest}</p>}
+    </>
+  );
 }
 
 export function MessageList({
@@ -217,9 +237,7 @@ function Message({
         <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-sky-500/15 px-3.5 py-2.5 text-sm text-zinc-100">
           {blocks.map((block, i) =>
             block.type === "text" ? (
-              <p key={i} className="whitespace-pre-wrap break-words">
-                {block.text}
-              </p>
+              <UserText key={i} text={block.text} />
             ) : block.type === "image" ? (
               // eslint-disable-next-line @next/next/no-img-element -- inline data URLs
               <img

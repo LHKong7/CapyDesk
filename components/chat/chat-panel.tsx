@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
-import type { AgentConnection } from "@/components/use-agent";
+import type { AgentConnection } from "@/components/use-agents";
 import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef } from "@/lib/agent/protocol";
 import type { CustomProviderInput } from "@/lib/agent/providers";
 
@@ -20,6 +20,12 @@ import { APPROVAL_MODE_LABELS, ApprovalCard, ReviewBadge } from "./approval-card
 import { Composer } from "./composer";
 import { DialogCard } from "./dialog-card";
 import { MessageList } from "./message-list";
+
+const TERMINAL_EXAMPLES = [
+  "查看这台电脑的系统信息和磁盘空间",
+  "在工作目录里新建一个 README.md，介绍这个目录里有什么",
+  "找出主目录里占用空间最大的几个文件夹",
+];
 
 const EXAMPLES = [
   "打开一个终端，查看这台电脑的系统信息和磁盘空间",
@@ -30,10 +36,16 @@ const EXAMPLES = [
 export function ChatPanel({
   agent,
   onShowDesktop,
+  title,
+  headerActions,
 }: {
   agent: AgentConnection;
   /** Mobile only: switch to the desktop view. */
   onShowDesktop?: () => void;
+  /** Shown at the start of the header instead of the product name, e.g. the agent's name. */
+  title?: ReactNode;
+  /** Extra header buttons, before the built-in ones. */
+  headerActions?: ReactNode;
 }) {
   const { state, connected, connection, send } = agent;
   const [showKeys, setShowKeys] = useState(false);
@@ -89,9 +101,10 @@ export function ChatPanel({
   return (
     <div className="flex h-full min-h-0 flex-col bg-zinc-950">
       <header className="relative flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-3">
-        <span className="font-semibold tracking-tight">anywhere</span>
+        {title ?? <span className="font-semibold tracking-tight">anywhere</span>}
         <AgentStatusPill status={status} />
         <div className="ml-auto flex items-center gap-0.5">
+          {headerActions}
           <IconButton title="API Key" onClick={() => setShowKeys(!showKeys)} pressed={showKeys}>
             <KeyRound className="size-4" />
           </IconButton>
@@ -179,6 +192,7 @@ export function ChatPanel({
             ) : (
               <Welcome
                 disabled={status !== "idle"}
+                hasDesktop={state.profile?.desktop?.mode !== "none"}
                 onPick={(text) => send({ type: "prompt", text })}
               />
             )
@@ -356,15 +370,22 @@ function Notices({ agent }: { agent: AgentConnection }) {
   );
 }
 
-function Welcome({ onPick, disabled }: { onPick: (text: string) => void; disabled: boolean }) {
+function Welcome({ onPick, disabled, hasDesktop }: {
+  onPick: (text: string) => void;
+  disabled: boolean;
+  /** Agents without a desktop work only through the shell and files. */
+  hasDesktop: boolean;
+}) {
   return (
     <div className="mx-auto max-w-sm pt-10 text-center">
       <h2 className="text-lg font-semibold text-zinc-100">想让 Agent 做什么？</h2>
       <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-        Agent 会在右边的 Ubuntu 桌面上完成任务：在终端里运行命令、打开应用、点击和输入。你可以随时插话、停止或接管桌面。
+        {hasDesktop
+          ? "Agent 会在右边的 Ubuntu 桌面上完成任务：在终端里运行命令、打开应用、点击和输入。你可以随时插话、停止或接管桌面。"
+          : "这个 Agent 没有桌面，只通过终端和文件完成任务：读写文件、运行命令，过程显示在聊天里。你可以随时插话或停止。"}
       </p>
       <div className="mt-6 space-y-2 text-left">
-        {EXAMPLES.map((example) => (
+        {(hasDesktop ? EXAMPLES : TERMINAL_EXAMPLES).map((example) => (
           <button
             key={example}
             type="button"
@@ -380,7 +401,7 @@ function Welcome({ onPick, disabled }: { onPick: (text: string) => void; disable
   );
 }
 
-const STATUS_TEXT: Record<AgentStatus | "offline" | "connecting", [string, string]> = {
+export const STATUS_TEXT: Record<AgentStatus | "offline" | "connecting", [string, string]> = {
   connecting: ["连接中", "bg-amber-400 animate-pulse"],
   offline: ["未连接", "bg-red-400"],
   stopped: ["未启动", "bg-zinc-500"],

@@ -9,6 +9,7 @@ import type {
   ToolCall,
   Usage,
 } from "@earendil-works/pi-ai";
+import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-config";
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
@@ -84,7 +85,13 @@ export interface UIRequest {
   options?: string[];
   placeholder?: string;
   /** Present when this is a tool approval prompt from the anywhere extension. */
-  approval?: { toolCallId: string; toolName: string; args: Record<string, unknown> };
+  approval?: {
+    toolCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    /** Long arguments were shortened (agent summaries); approve from the agent's chat instead. */
+    truncated?: boolean;
+  };
 }
 
 export interface AgentMeta {
@@ -105,6 +112,103 @@ export interface AgentMeta {
   sessionId?: string;
   history?: { epoch: string; hasEarlier: boolean };
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
+  /** The agent's configuration. */
+  profile?: AgentProfile;
+  /** Profile changes that take effect when the current run ends (pi restarts then). */
+  pendingRestart?: boolean;
+  /** Tokens and cost of the current conversation (pi's session stats), updated after each run. */
+  usage?: AgentUsage;
+}
+
+export interface AgentUsage {
+  tokens: number;
+  cost: number;
+  /** How full the model's context window is, in percent, when known. */
+  contextPercent: number | null;
+}
+
+/** The step an agent is on (or just finished), small enough to send for every agent. */
+export interface AgentStep {
+  toolCallId: string;
+  toolName: string;
+  /** Tool arguments with long strings shortened. */
+  args: Record<string, unknown>;
+  status: ToolRun["status"];
+  startedAt: number;
+  durationMs?: number;
+}
+
+/** What the agent list shows for every agent, subscribed or not. */
+export interface AgentSummary {
+  id: string;
+  name: string;
+  description?: string;
+  avatar: { emoji?: string; color: string };
+  status: AgentStatus;
+  error?: string;
+  model: ModelRef | null;
+  approvalMode: ApprovalMode;
+  /** How it uses a desktop; `id` is the desktop it works on ("main" when shared, its own id when dedicated). */
+  desktop: { mode: DesktopMode; id?: string };
+  usage?: AgentUsage;
+  /** pi is running (or starting) and holding memory. */
+  running: boolean;
+  pendingRestart: boolean;
+  userControl: boolean;
+  /** Open questions from this agent (approvals and dialogs), answerable without subscribing. */
+  requests: UIRequest[];
+  step: AgentStep | null;
+  /** Its turn on the shared desktop: acting now, or its place in line (1 = next). */
+  lease?: { holding: boolean; waiting?: number };
+}
+
+/** An application window on a shared desktop, in desktop pixels, with the agents it belongs to. */
+export interface DesktopWindowInfo {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  /** The agent whose terminal it is or who opened it. */
+  owner?: string;
+  /** The agent that acted on it in the last few seconds. */
+  actor?: string;
+  actedAt?: number;
+}
+
+/** A skill in the library, as listed for every tab. */
+export interface SkillSummary {
+  name: string;
+  description: string;
+  /** Files in the skill directory, SKILL.md included. */
+  files: number;
+  /** Ids of the agents that load it. */
+  usedBy: string[];
+}
+
+/** What the skill editor edits. */
+export interface SkillInput {
+  name: string;
+  description: string;
+  /** SKILL.md without its frontmatter. */
+  body: string;
+}
+
+export interface SkillDetail extends SkillInput {
+  /** Other files of the skill (scripts, references, assets), relative paths. */
+  files: string[];
+}
+
+export interface ResourceInfo {
+  runningAgents: number;
+  maxRunningAgents: number;
+  /** Dedicated desktops in use, and how many this machine allows (0: none). */
+  runningDesktops: number;
+  maxDesktops: number;
+  /** Bytes available for new processes, when measurable. */
+  availableMemory: number | null;
+  totalMemory: number;
 }
 
 export interface TranscriptState {
@@ -126,7 +230,11 @@ export interface HistoryPage {
 
 // --- browser -> server -------------------------------------------------------
 
-export type ClientMessage =
+/**
+ * Commands for one agent. `agentId` picks the agent (default "main"); the
+ * agent does not need to be subscribed, e.g. to answer an approval.
+ */
+export type AgentCommand = (
   | { type: "prompt"; text: string; images?: ImageContent[]; behavior?: "steer" | "followUp" }
   | { type: "abort" }
   | { type: "restart" }
@@ -143,18 +251,55 @@ export type ClientMessage =
       confirmed?: boolean;
       cancelled?: boolean;
     }
-  | { type: "take_over" }
-  | { type: "hand_back"; note?: string };
+) & { agentId?: string };
+
+/** What one agent's bridge handles: its own commands plus the desktop take-over it takes part in. */
+export type BridgeCommand = AgentCommand | { type: "take_over" } | { type: "hand_back"; note?: string };
+
+export type ClientMessage =
+  | AgentCommand
+  /** Receive snapshots and live events for these agents (replaces the previous set). */
+  | { type: "subscribe"; agentIds: string[] }
+  | { type: "create_agent"; requestId: string; profile: AgentProfileInput }
+  | { type: "update_agent"; agentId: string; profile: AgentProfileInput }
+  | { type: "duplicate_agent"; requestId: string; agentId: string }
+  | { type: "delete_agent"; agentId: string }
+  /** Take over a desktop (default: the shared one): pauses every agent working on it. */
+  | { type: "take_over"; desktopId?: string }
+  | { type: "hand_back"; note?: string; desktopId?: string }
+  /** Receive the windows of this desktop (null: stop). */
+  | { type: "watch_desktop"; desktopId: string | null }
+  /** Skill library requests; each gets a `reply` with the same requestId. */
+  | { type: "get_skill"; requestId: string; name: string }
+  | { type: "save_skill"; requestId: string; skill: SkillInput; previousName?: string }
+  | { type: "delete_skill"; requestId: string; name: string }
+  /** A .zip with one skill or a single SKILL.md, base64-encoded. */
+  | { type: "upload_skill"; requestId: string; filename: string; data: string };
 
 // --- server -> browser -------------------------------------------------------
 
-export type ServerMessage =
+/** Messages about one agent; `agentId` says which (added by the agent registry). */
+export type AgentServerMessage = (
   | { type: "snapshot"; snapshot: AgentSnapshot }
   | { type: "event"; event: AgentEvent }
   | { type: "meta"; meta: Partial<AgentMeta> }
   | { type: "history_page"; requestId: string; epoch: string; page: HistoryPage }
   | { type: "history_error"; requestId: string; epoch: string; message: string }
-  | { type: "error"; message: string };
+) & { agentId?: string };
+
+export type ServerMessage =
+  | AgentServerMessage
+  | { type: "error"; message: string; agentId?: string }
+  /** Every agent's summary, sent on connect and whenever one changes. */
+  | { type: "agents"; agents: AgentSummary[]; resources: ResourceInfo }
+  /** Reply to create_agent / duplicate_agent from this tab. */
+  | { type: "agent_created"; requestId: string; agentId: string }
+  /** The windows of a watched desktop, whenever they change. */
+  | { type: "desktop_windows"; desktopId: string; windows: DesktopWindowInfo[] }
+  /** The skill library, sent on connect and whenever it changes. */
+  | { type: "skills"; skills: SkillSummary[] }
+  /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
+  | { type: "reply"; requestId: string; error?: string; data?: unknown };
 
 /**
  * The subset of pi's JSON session events the UI consumes. Kept structural so

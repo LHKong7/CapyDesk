@@ -1,0 +1,572 @@
+/**
+ * AgentRegistry — every agent the user has, one AgentBridge each, behind the
+ * single `/agent` WebSocket.
+ *
+ *   browser ⇄ /agent ⇄ AgentRegistry ─┬─ AgentBridge("main")  ⇄ pi
+ *                                     ├─ AgentBridge("…")     ⇄ pi
+ *                                     └─ …
+ *
+ * - Every tab receives every agent's summary (`agents`), so the agent list,
+ *   approvals and desktop marks work without subscribing.
+ * - A tab subscribes to the agents it shows; only those stream snapshots and
+ *   live events, tagged with `agentId`.
+ * - pi processes start on demand. Before one starts, the registry checks the
+ *   machine's limits and stops the least recently active idle agent if needed.
+ */
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+
+import { DEFAULT_DESKTOP_ID, desktopStateDir, resolveStateDir } from "../desktop/config";
+import { DesktopLease, USER_ACTOR } from "../desktop/lease";
+import { getDesktopStatus, startDesktop } from "../desktop/manager";
+import {
+  removeDedicatedDesktop,
+  runningDedicatedDesktops,
+  startDedicatedDesktop,
+  stopDedicatedDesktop,
+} from "../desktop/pool";
+import { WindowTracker } from "../desktop/windows";
+import { availableMemory, hasRoomFor, memoryLimits, MEMORY_BUDGET, type MemoryLimits } from "../system/memory";
+import {
+  DEFAULT_AGENT_ID,
+  desktopMode,
+  isAgentId,
+  normalizeProfile,
+  PROFILE_LIMITS,
+  type AgentProfile,
+} from "./agent-config";
+import type { DesktopReply, DesktopRequest } from "./approval-shared";
+import { AgentBridge, type AgentClient } from "./bridge";
+import { agentPaths, terminalTitle } from "./profile";
+import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
+import type { AgentCommand, AgentSummary, ClientMessage, ServerMessage, SkillSummary } from "./protocol";
+import { deleteSkill, importSkill, listSkills, readSkill, saveSkill, skillExists } from "./skills";
+import { readAgentSettings } from "./settings";
+
+/** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
+export interface AgentHub {
+  addClient(client: AgentClient): () => void;
+  handle(message: ClientMessage, client?: AgentClient): Promise<void>;
+}
+
+const MAX_SUBSCRIPTIONS = 4;
+const MAX_AGENTS = 64;
+const ROSTER_DELAY_MS = 120;
+
+interface ClientState {
+  /** agentId → the tagged client registered with that bridge, and how to remove it. */
+  subscriptions: Map<string, () => void>;
+  /** This tab shows the shared desktop and wants its windows. */
+  watchingDesktop: boolean;
+  /** One stable tagged client per agent, so bridges can key per-client state on it. */
+  tagged: Map<string, AgentClient>;
+}
+
+interface RegistryOptions {
+  log?: (message: string) => void;
+  stateDir?: string;
+  limits?: MemoryLimits;
+  /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
+  idleStopMs?: number;
+}
+
+const GiB = 1024 ** 3;
+
+export class AgentRegistry implements AgentHub {
+  private readonly bridges = new Map<string, AgentBridge>();
+  private readonly clients = new Map<AgentClient, ClientState>();
+  private readonly stateDir: string;
+  private readonly limits: MemoryLimits;
+  private readonly log: (message: string) => void;
+  private rosterTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Turn-taking on the shared desktop. */
+  readonly lease: DesktopLease;
+  private readonly windows: WindowTracker;
+  private readonly idleStopMs: number;
+  private idleTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options: RegistryOptions = {}) {
+    this.log = options.log ?? (() => {});
+    this.stateDir = options.stateDir ?? resolveStateDir();
+    this.limits = options.limits ?? memoryLimits();
+    this.idleStopMs = options.idleStopMs ?? (this.limits.total < 4 * GiB ? 10 : 30) * 60_000;
+    if (this.idleStopMs > 0) {
+      this.idleTimer = setInterval(() => void this.stopIdleAgents(), Math.min(60_000, this.idleStopMs));
+      this.idleTimer.unref?.();
+    }
+    this.lease = new DesktopLease({ onChange: () => this.scheduleRoster() });
+    this.windows = new WindowTracker({
+      desktop: async () => {
+        const state = (await getDesktopStatus(this.stateDir)).state;
+        return state ? { display: state.display, width: state.width, height: state.height } : null;
+      },
+      terminalTitles: () => new Map([...this.bridges.values()].map((bridge) => [terminalTitle(bridge.id, bridge.profile.name), bridge.id])),
+      onUpdate: (windows) => this.sendToWatchers({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows }),
+      log: this.log,
+    });
+    for (const profile of listProfiles(this.stateDir, this.log)) this.add(profile);
+    this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
+  }
+
+  private add(profile: AgentProfile): AgentBridge {
+    const bridge = new AgentBridge({
+      log: this.log,
+      stateDir: this.stateDir,
+      profile,
+      admit: () => this.admit(profile.id),
+      onChange: () => this.scheduleRoster(),
+      onDesktopRequest: (request) => this.desktopRequest(profile.id, request),
+      onRunEnded: () => this.lease.release(profile.id),
+      prepareDesktop: (current) => this.prepareDesktop(current),
+    });
+    this.bridges.set(profile.id, bridge);
+    return bridge;
+  }
+
+  get(id: string): AgentBridge | undefined {
+    return this.bridges.get(id);
+  }
+
+  // -------------------------------------------------------------------------
+  // Clients and subscriptions
+  // -------------------------------------------------------------------------
+
+  addClient(client: AgentClient): () => void {
+    const state: ClientState = { subscriptions: new Map(), watchingDesktop: false, tagged: new Map() };
+    this.clients.set(client, state);
+    client.send(this.roster());
+    client.send(this.skillList());
+    return () => {
+      for (const remove of state.subscriptions.values()) remove();
+      if (state.watchingDesktop) this.windows.setWatching(false);
+      this.clients.delete(client);
+    };
+  }
+
+  /** The client as seen by one bridge: every message it sends is tagged with the agent id. */
+  private tagged(client: AgentClient, agentId: string): AgentClient {
+    const state = this.clients.get(client);
+    let tagged = state?.tagged.get(agentId);
+    if (!tagged) {
+      tagged = { send: (message: ServerMessage) => client.send({ ...message, agentId } as ServerMessage) };
+      state?.tagged.set(agentId, tagged);
+    }
+    return tagged;
+  }
+
+  private subscribe(client: AgentClient, agentIds: string[]) {
+    const state = this.clients.get(client);
+    if (!state) return;
+    const wanted = new Set(agentIds.filter((id) => this.bridges.has(id)).slice(0, MAX_SUBSCRIPTIONS));
+    for (const [id, remove] of state.subscriptions) {
+      if (!wanted.has(id)) {
+        remove();
+        state.subscriptions.delete(id);
+      }
+    }
+    for (const id of wanted) {
+      if (state.subscriptions.has(id)) continue;
+      state.subscriptions.set(id, this.bridges.get(id)!.addClient(this.tagged(client, id)));
+    }
+  }
+
+  private roster(): ServerMessage {
+    const lease = this.lease.info();
+    const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
+      const summary = bridge.summary();
+      if (summary.desktop.mode !== "shared") return summary;
+      const waiting = lease.queue.indexOf(bridge.id);
+      return {
+        ...summary,
+        lease: { holding: lease.holder === bridge.id, ...(waiting >= 0 ? { waiting: waiting + 1 } : {}) },
+      };
+    });
+    return {
+      type: "agents",
+      agents,
+      resources: {
+        runningAgents: agents.filter((agent) => agent.running).length,
+        maxRunningAgents: this.limits.maxRunningAgents,
+        runningDesktops: agents.filter((agent) => agent.desktop.mode === "dedicated" && agent.running).length,
+        maxDesktops: this.limits.maxDesktops,
+        availableMemory: availableMemory(),
+        totalMemory: this.limits.total,
+      },
+    };
+  }
+
+  private watchDesktop(client: AgentClient, desktopId: string | null) {
+    const state = this.clients.get(client);
+    const watching = desktopId === DEFAULT_DESKTOP_ID;
+    if (!state || state.watchingDesktop === watching) return;
+    state.watchingDesktop = watching;
+    this.windows.setWatching(watching);
+    if (watching) client.send({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows: this.windows.current() });
+  }
+
+  private sendToWatchers(message: ServerMessage) {
+    for (const [client, state] of this.clients) {
+      if (!state.watchingDesktop) continue;
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
+
+  /** Coalesce bursts of changes (streaming tool updates) into one summary message. */
+  private scheduleRoster() {
+    if (this.rosterTimer) return;
+    this.rosterTimer = setTimeout(() => {
+      this.rosterTimer = null;
+      const message = this.roster();
+      for (const client of this.clients.keys()) {
+        try {
+          client.send(message);
+        } catch {
+          /* removed by its socket's close handler */
+        }
+      }
+    }, ROSTER_DELAY_MS);
+  }
+
+  // -------------------------------------------------------------------------
+  // Commands
+  // -------------------------------------------------------------------------
+
+  async handle(message: ClientMessage, client?: AgentClient): Promise<void> {
+    switch (message.type) {
+      case "subscribe":
+        if (client) this.subscribe(client, message.agentIds);
+        return;
+      case "watch_desktop":
+        if (client) this.watchDesktop(client, message.desktopId);
+        return;
+      case "get_skill":
+      case "save_skill":
+      case "delete_skill":
+      case "upload_skill": {
+        // Requests with a reply: errors go back to the asking tab with the request id.
+        const { requestId } = message;
+        try {
+          const data = await this.skillRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "create_agent": {
+        const profile = this.create(message.profile);
+        client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
+        return;
+      }
+      case "duplicate_agent": {
+        const profile = this.duplicate(message.agentId);
+        client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
+        return;
+      }
+      case "update_agent":
+        return this.update(message.agentId, message.profile);
+      case "delete_agent":
+        return this.delete(message.agentId);
+      case "take_over":
+      case "hand_back": {
+        const desktopId = message.desktopId ?? DEFAULT_DESKTOP_ID;
+        const command = message.type === "take_over" ? { type: "take_over" as const } : { type: "hand_back" as const, note: message.note };
+        if (desktopId === DEFAULT_DESKTOP_ID) {
+          // The shared desktop: every agent that uses it pauses and resumes together.
+          if (message.type === "take_over") this.lease.pauseForUser();
+          else this.lease.resumeFromUser();
+          await Promise.all(
+            [...this.bridges.values()]
+              .filter((bridge) => desktopMode(bridge.profile) === "shared")
+              .map((bridge) => bridge.handle(command)),
+          );
+        } else {
+          const bridge = this.bridges.get(desktopId);
+          if (!bridge || desktopMode(bridge.profile) !== "dedicated") throw new Error("这个桌面已不存在。");
+          await bridge.handle(command);
+        }
+        return;
+      }
+      default: {
+        const command: AgentCommand = message;
+        const id = command.agentId ?? DEFAULT_AGENT_ID;
+        const bridge = this.bridges.get(id);
+        if (!bridge) throw new Error("这个 agent 已不存在。");
+        return bridge.handle(command, client && this.tagged(client, id));
+      }
+    }
+  }
+
+  /** Check what normalizeProfile can't: referenced skills and the working directory exist. */
+  private checkProfile(profile: AgentProfile) {
+    for (const name of profile.skills ?? []) {
+      if (!skillExists(this.stateDir, name)) throw new Error(`技能“${name}”不在技能库里。`);
+    }
+    if (profile.cwd) {
+      let directory = false;
+      try {
+        directory = fs.statSync(profile.cwd).isDirectory();
+      } catch {
+        /* missing */
+      }
+      if (!directory) throw new Error(`工作目录 ${profile.cwd} 不存在。`);
+    }
+  }
+
+  private newId(): string {
+    for (;;) {
+      const id = `agent-${randomBytes(4).toString("hex")}`;
+      if (!this.bridges.has(id)) return id;
+    }
+  }
+
+  private create(input: unknown, initialSettings?: Record<string, unknown>): AgentProfile {
+    if (this.bridges.size >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
+    const id = this.newId();
+    const profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
+    this.checkProfile(profile);
+    // A new agent starts on the model the default agent uses, so it works with the same credentials.
+    const main = readAgentSettings(agentPaths(this.stateDir, DEFAULT_AGENT_ID).settingsFile);
+    saveProfile(this.stateDir, profile, initialSettings ?? (main.model ? { model: main.model } : {}));
+    this.add(profile);
+    this.log(`created agent ${id} (${profile.name})`);
+    this.scheduleRoster();
+    if (profile.skills?.length) this.broadcastSkills();
+    return profile;
+  }
+
+  private duplicate(id: string): AgentProfile {
+    const source = this.bridges.get(id);
+    if (!source) throw new Error("这个 agent 已不存在。");
+    // create() assigns a new id and creation time.
+    const name = [...`${source.profile.name} 副本`].slice(0, PROFILE_LIMITS.name).join("");
+    const settings = readAgentSettings(agentPaths(this.stateDir, id).settingsFile);
+    return this.create(
+      { ...source.profile, name },
+      { approvalMode: settings.approvalMode, ...(settings.model ? { model: settings.model } : {}) },
+    );
+  }
+
+  private async update(id: string, input: unknown) {
+    const bridge = this.bridges.get(id);
+    if (!bridge) throw new Error("这个 agent 已不存在。");
+    const profile = normalizeProfile({ ...(input as object), createdAt: bridge.profile.createdAt }, id);
+    this.checkProfile(profile);
+    const wasDedicated = desktopMode(bridge.profile) === "dedicated";
+    saveProfile(this.stateDir, profile);
+    await bridge.updateProfile(profile);
+    if (wasDedicated && desktopMode(profile) !== "dedicated") {
+      await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
+    }
+    this.broadcastSkills();
+  }
+
+  private async delete(id: string) {
+    if (id === DEFAULT_AGENT_ID) throw new Error("默认 agent 不能删除。");
+    const bridge = this.bridges.get(id);
+    if (!bridge || !isAgentId(id)) throw new Error("这个 agent 已不存在。");
+    for (const state of this.clients.values()) {
+      state.subscriptions.get(id)?.();
+      state.subscriptions.delete(id);
+      state.tagged.delete(id);
+    }
+    this.bridges.delete(id);
+    this.lease.release(id);
+    await bridge.shutdown();
+    if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
+    // The agent's Agent Terminal (its own tmux server) outlives pi; close it too.
+    execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
+    const trashed = trashAgentFiles(this.stateDir, id);
+    this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
+    this.scheduleRoster();
+    this.broadcastSkills();
+  }
+
+  // -------------------------------------------------------------------------
+  // Skill library
+  // -------------------------------------------------------------------------
+
+  private skillList(): ServerMessage {
+    const skills: SkillSummary[] = listSkills(this.stateDir).map((skill) => ({
+      ...skill,
+      usedBy: [...this.bridges.values()].filter((bridge) => bridge.profile.skills?.includes(skill.name)).map((bridge) => bridge.id),
+    }));
+    return { type: "skills", skills };
+  }
+
+  private broadcastSkills() {
+    const message = this.skillList();
+    for (const client of this.clients.keys()) {
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
+
+  private async skillRequest(
+    message: Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "get_skill":
+        return readSkill(this.stateDir, message.name);
+      case "save_skill": {
+        const result = saveSkill(this.stateDir, message.skill, message.previousName);
+        const previous = message.previousName ?? result.name;
+        await this.afterSkillChange(previous, result.name);
+        return result;
+      }
+      case "delete_skill":
+        deleteSkill(this.stateDir, message.name);
+        await this.afterSkillChange(message.name, null);
+        return { name: message.name };
+      case "upload_skill": {
+        const data = Buffer.from(message.data, "base64");
+        const result = importSkill(this.stateDir, message.filename, data);
+        this.log(`skill ${result.name} uploaded`);
+        this.broadcastSkills();
+        return result;
+      }
+    }
+  }
+
+  /**
+   * A skill was edited (same name), renamed (`after` differs) or deleted
+   * (`after` null): update the agents that use it and restart them so pi
+   * reloads their skills.
+   */
+  private async afterSkillChange(before: string, after: string | null) {
+    for (const bridge of this.bridges.values()) {
+      const skills = bridge.profile.skills ?? [];
+      if (!skills.includes(before)) continue;
+      if (after === before) {
+        await bridge.requestRestart();
+        continue;
+      }
+      const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
+      const profile = { ...bridge.profile, skills: next.length ? next : undefined };
+      saveProfile(this.stateDir, profile);
+      await bridge.updateProfile(profile);
+    }
+    this.broadcastSkills();
+  }
+
+  // -------------------------------------------------------------------------
+  // Shared desktop
+  // -------------------------------------------------------------------------
+
+  /** An agent's extension asks about the shared desktop. */
+  private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
+    const bridge = this.bridges.get(agentId);
+    // An agent alone on its own desktop never waits for anyone.
+    if (bridge && desktopMode(bridge.profile) === "dedicated") return { ok: true };
+    switch (request.op) {
+      case "acquire": {
+        const grant = await this.lease.acquire(agentId, { force: request.force === true });
+        if (grant.stale) {
+          const by = grant.lastActor === USER_ACTOR ? "用户" : this.bridges.get(grant.lastActor ?? "")?.profile.name ?? "另一个 agent";
+          return { ok: true, stale: true, by };
+        }
+        void this.windows.acted(agentId);
+        return { ok: true };
+      }
+      case "saw":
+        this.lease.saw(agentId);
+        return { ok: true };
+      case "opened":
+        if (Number.isInteger(request.pid) && request.pid > 0) this.windows.opened(agentId, request.pid);
+        return { ok: true };
+      default:
+        return { ok: false, error: "unknown desktop request" };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Memory
+  // -------------------------------------------------------------------------
+
+  /**
+   * Called before an agent's pi starts. Frees the least recently active idle
+   * agent when the machine is at its limit; throws if that is not enough.
+   */
+  private async admit(id: string) {
+    const self = this.bridges.get(id);
+    const dedicated = self !== undefined && desktopMode(self.profile) === "dedicated";
+    const others = () => [...this.bridges.values()].filter((bridge) => bridge.id !== id && bridge.processAlive);
+    const idleOthers = (filter: (bridge: AgentBridge) => boolean = () => true) => others()
+      .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests && filter(bridge))
+      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    // A dedicated agent whose desktop isn't up yet also needs a desktop's worth of memory.
+    const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(id, this.stateDir))).running;
+    const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
+    const full = () => others().length >= this.limits.maxRunningAgents || !hasRoomFor(budget);
+    while (full()) {
+      const idle = idleOthers();
+      if (!idle.length || !(await this.stopAgent(idle[0]))) break;
+    }
+    if (dedicated && !desktopUp) {
+      if (this.limits.maxDesktops === 0) {
+        throw new Error("这台机器的内存不够开独占桌面。请把这个 agent 改成共享桌面，或换一台内存更大的机器。");
+      }
+      while ((await runningDedicatedDesktops(this.stateDir, id)) >= this.limits.maxDesktops) {
+        const idle = idleOthers((bridge) => desktopMode(bridge.profile) === "dedicated");
+        if (!idle.length || !(await this.stopAgent(idle[0]))) {
+          throw new Error(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
+        }
+      }
+    }
+    if (others().length >= this.limits.maxRunningAgents) {
+      throw new Error(
+        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${this.limits.maxRunningAgents} 个。请先停止或等待其中一个完成。`,
+      );
+    }
+    if (!hasRoomFor(MEMORY_BUDGET.agent)) {
+      const available = availableMemory();
+      throw new Error(
+        `内存不足（可用约 ${Math.round((available ?? 0) / 1024 / 1024)} MiB），无法再启动一个 agent。请先停止其他 agent 或关闭桌面上的应用。`,
+      );
+    }
+  }
+
+  /** Stop an idle agent's pi (and its dedicated desktop) to free memory. */
+  private async stopAgent(bridge: AgentBridge): Promise<boolean> {
+    if (!(await bridge.stopIfIdle())) return false;
+    if (desktopMode(bridge.profile) === "dedicated") await stopDedicatedDesktop(bridge.id, this.stateDir).catch(() => {});
+    return true;
+  }
+
+  /** Stop agents that have been idle for a while; their conversations resume on the next message. */
+  async stopIdleAgents(now = Date.now()) {
+    for (const bridge of this.bridges.values()) {
+      if (!bridge.processAlive || bridge.status !== "idle" || bridge.hasPendingRequests) continue;
+      if (now - bridge.lastActiveAt < this.idleStopMs) continue;
+      if (await this.stopAgent(bridge)) this.log(`agent ${bridge.id} was idle for ${Math.round(this.idleStopMs / 60_000)} min and was stopped`);
+    }
+  }
+
+  /** The desktop an agent works on: the shared one, its own, or none. */
+  private prepareDesktop(profile: AgentProfile) {
+    switch (desktopMode(profile)) {
+      case "none":
+        return Promise.resolve(null);
+      case "dedicated":
+        return startDedicatedDesktop(profile.id, { stateDir: this.stateDir });
+      default:
+        return startDesktop({ stateDir: this.stateDir });
+    }
+  }
+
+  async shutdown() {
+    if (this.rosterTimer) clearTimeout(this.rosterTimer);
+    if (this.idleTimer) clearInterval(this.idleTimer);
+    this.lease.dispose();
+    this.windows.dispose();
+    await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
+  }
+}

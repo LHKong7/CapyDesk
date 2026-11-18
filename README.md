@@ -107,11 +107,29 @@ In the chat you can:
 
 - **Steer or queue** while it runs: messages either interrupt after the current
   step or wait until the task is done. **Stop** aborts the run.
-- **Take over** the desktop (the agent is paused and the view becomes
-  interactive), then **hand back**. The agent is asked to re-check the screen
-  before continuing.
+- **Take over** the desktop (every agent using it is paused and the view
+  becomes interactive), then **hand back**. The agents are asked to re-check
+  the screen before continuing.
 - Pick the **model** and the **approval mode**, start a **new conversation**,
   and manage **API keys**.
+
+### Agents and skills
+
+Create as many agents as you like from the **+** in the agent list, starting
+from a template (desktop assistant, web researcher, developer, read-only
+advisor, blank). Each agent has its own conversations, model, approval mode
+and settings: instructions appended to (or replacing) the system prompt,
+tools, whether it uses the shared desktop, a dedicated desktop of its own or
+none, skills, thinking level and working directory. Agents run side by side; those on the shared desktop take
+turns with the mouse and keyboard, and the desktop view marks which agent is
+doing what. Approvals from agents you aren't looking at collect in the inbox
+in the chat header.
+
+The **技能库** (skill library) holds [Agent Skills](https://agentskills.io/specification):
+write one in the editor or upload a `.zip` with a skill folder (or a single
+`SKILL.md`), then tick it in an agent's settings. How many agents can run at
+once follows the machine's memory (3 on a 2 GiB server); set
+`ANYWHERE_MAX_RUNNING_AGENTS` to override.
 
 ### Approval modes
 
@@ -202,6 +220,9 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point                          |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
+| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (3 on 2 GiB, more on larger machines); idle ones are stopped to make room |
+| `ANYWHERE_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (none on 2 GiB, 4 on 4 GiB) |
+| `ANYWHERE_DEDICATED_SESSION` / `ANYWHERE_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `ANYWHERE_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
 | `HOST` / `PORT`            | `127.0.0.1` / `3000` | Where the web server listens                                  |
@@ -229,8 +250,9 @@ This reduces the build peak, but is not a limit on total process memory.
 On a 2 GiB server also running the desktop, build on a separate Linux machine
 with the same architecture, or enforce resource limits on the entire build
 process group. A Node heap limit alone does not cover Turbopack's native
-allocations or child processes. Run `npm run lint`, `npm run test:providers`
-and `npm run test:memory` plus `npm run test:history` before deployment.
+allocations or child processes. Run `npm run lint`, `npm run test:providers`,
+`npm run test:memory`, `npm run test:history` and `npm run test:agents` before
+deployment.
 
 Production starts the custom server directly with `node --import tsx`, without
 the extra tsx CLI process. For a lightweight desktop, install with `--minimal`
@@ -337,6 +359,7 @@ lib/agent/
   transcript.ts          event reducer shared by server and browser
   coords.ts, tool-meta.ts  screenshot scaling, tool labels for the UI
   settings.ts            approval mode, model and API key storage
+  profile.ts             per-agent file locations and pi arguments
 lib/desktop/
   config.ts              Defaults + ANYWHERE_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files

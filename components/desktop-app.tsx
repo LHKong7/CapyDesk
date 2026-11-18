@@ -28,9 +28,9 @@ import {
   type ReactNode,
 } from "react";
 
-import { AgentOverlay } from "@/components/agent-overlay";
+import { AgentOverlay, type OverlayMark, type OverlayWindow } from "@/components/agent-overlay";
+import { DesktopStatusStrip, type DesktopAgentChip } from "@/components/desktop-status";
 import { VncViewer, type VncViewerHandle, type ViewerState } from "@/components/vnc-viewer";
-import type { ToolRun } from "@/lib/agent/protocol";
 import {
   RESOLUTION_PRESETS,
   type DesktopAction,
@@ -44,31 +44,40 @@ const VNC_PATH = "/websockify";
 
 type Pending = Extract<DesktopAction, "start" | "stop"> | null;
 
-/** What the desktop pane needs to know about the agent. */
+/** What the desktop pane needs to know about the agents working on it. */
 export interface DesktopAgentProps {
-  /** The agent is working on the desktop right now. */
+  /** Some agent is working on the desktop right now. */
   active: boolean;
-  /** The user took over the desktop; the agent is paused. */
+  /** The user took over the desktop; its agents are paused. */
   userControl: boolean;
-  /** Most recent tool call, for the on-screen overlay. */
-  tool: ToolRun | null;
-  /** That tool call is waiting for the user's approval in the chat. */
-  awaitingApproval: boolean;
+  /** The agent acting on the desktop right now, if any. */
+  actingName?: string;
+  /** Each agent's current step, drawn where it acts. */
+  marks: OverlayMark[];
+  /** Windows with the agents they belong to. */
+  windows: OverlayWindow[];
+  /** The agents working on the desktop, for the status strip. */
+  chips: DesktopAgentChip[];
+  onSelectAgent: (id: string) => void;
   onTakeOver: () => void;
   onHandBack: () => void;
 }
 
-async function fetchStatus(): Promise<DesktopInfo> {
-  const res = await fetch("/api/desktop", { cache: "no-store" });
+/** The shared desktop; agents with a dedicated desktop use their own id. */
+const SHARED_DESKTOP = "main";
+
+async function fetchStatus(desktopId: string): Promise<DesktopInfo> {
+  const query = desktopId === SHARED_DESKTOP ? "" : `?desktop=${encodeURIComponent(desktopId)}`;
+  const res = await fetch(`/api/desktop${query}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`读取桌面状态失败 (${res.status})`);
   return res.json();
 }
 
-async function postAction(action: DesktopAction, resolution?: string): Promise<DesktopInfo> {
+async function postAction(desktopId: string, action: DesktopAction, resolution?: string): Promise<DesktopInfo> {
   const res = await fetch("/api/desktop", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, resolution }),
+    body: JSON.stringify({ action, resolution, ...(desktopId === SHARED_DESKTOP ? {} : { desktop: desktopId }) }),
   });
   const body = await res.json();
   if (!res.ok) {
@@ -84,11 +93,17 @@ function subscribeFullscreen(callback: () => void) {
 }
 
 export function DesktopApp({
+  desktopId = SHARED_DESKTOP,
+  tabs,
   agent,
   chatOpen,
   onToggleChat,
   onShowChat,
 }: {
+  /** Which desktop to show: "main" (shared) or an agent's dedicated one. Remount when it changes. */
+  desktopId?: string;
+  /** Desktop tabs shown above the toolbar when there is more than one desktop. */
+  tabs?: ReactNode;
   agent?: DesktopAgentProps;
   /** Wide screens: whether the chat panel is visible, and how to toggle it. */
   chatOpen?: boolean;
@@ -125,12 +140,12 @@ export function DesktopApp({
 
   const refresh = useCallback(async () => {
     try {
-      setDesktop(await fetchStatus());
+      setDesktop(await fetchStatus(desktopId));
       setStatusError(null);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [desktopId]);
 
   // Poll desktop status so the UI follows changes made from the CLI or the agent.
   useEffect(() => {
@@ -167,7 +182,7 @@ export function DesktopApp({
     setPending(action);
     setActionError(null);
     try {
-      const next = await postAction(action, action === "start" ? resolution || undefined : undefined);
+      const next = await postAction(desktopId, action, action === "start" ? resolution || undefined : undefined);
       setDesktop(next);
       if (action === "start") {
         reconnects.current = 0;
@@ -218,6 +233,7 @@ export function DesktopApp({
 
   return (
     <div ref={shellRef} className="flex h-full flex-col bg-zinc-950 text-zinc-100">
+      {tabs}
       <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-2 backdrop-blur">
         {onToggleChat && (
           <ToolbarButton
@@ -318,7 +334,7 @@ export function DesktopApp({
         {running && (
           <VncViewer
             ref={viewerRef}
-            path={VNC_PATH}
+            path={desktopId === SHARED_DESKTOP ? VNC_PATH : `${VNC_PATH}?desktop=${encodeURIComponent(desktopId)}`}
             connectKey={connectKey}
             scale={scale}
             viewOnly={effectiveViewOnly}
@@ -329,12 +345,16 @@ export function DesktopApp({
 
         {connected && agent && desktop?.width && desktop.height && (
           <AgentOverlay
-            tool={agent.tool}
-            note={agent.awaitingApproval ? "等待你在聊天中批准" : undefined}
+            marks={agent.marks}
+            windows={agent.windows}
             desktopWidth={desktop.width}
             desktopHeight={desktop.height}
             containerRef={mainRef}
           />
+        )}
+
+        {connected && agent && !agent.userControl && (
+          <DesktopStatusStrip agents={agent.chips} onSelect={agent.onSelectAgent} />
         )}
 
         {connected && agent && (agentDriving || agent.userControl) && (
@@ -357,7 +377,7 @@ export function DesktopApp({
                 </Badge>
               ) : (
                 <Badge tone="sky">
-                  <Bot className="size-3.5 animate-pulse" /> Agent 正在操作桌面
+                  <Bot className="size-3.5 animate-pulse" /> {agent.actingName ?? "Agent"} 正在操作桌面
                   <button
                     type="button"
                     onClick={agent.onTakeOver}

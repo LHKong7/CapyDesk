@@ -16,6 +16,8 @@ export type DesktopAction = "start" | "stop" | "restart";
 
 export interface DesktopActionRequest {
   action: DesktopAction;
+  /** Which desktop; defaults to "main", the only one until the desktop pool exists. */
+  desktop?: string;
   /** e.g. "1920x1080" — only used by start/restart. */
   resolution?: string;
   /** "auto" or a known session name — only used by start/restart. */

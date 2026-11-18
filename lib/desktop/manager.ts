@@ -501,8 +501,8 @@ export async function getDesktopStatus(stateDir = resolveStateDir()): Promise<De
 }
 
 /** Where the WebSocket proxy should connect, or null if the desktop is down. */
-export async function getVncTarget(): Promise<{ host: string; port: number } | null> {
-  const status = await getDesktopStatus();
+export async function getVncTarget(stateDir = resolveStateDir()): Promise<{ host: string; port: number } | null> {
+  const status = await getDesktopStatus(stateDir);
   return status.running && status.state ? { host: "127.0.0.1", port: status.state.vncPort } : null;
 }
 

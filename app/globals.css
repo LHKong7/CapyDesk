@@ -68,7 +68,8 @@ body {
   width: 44px;
   height: 44px;
   border-radius: 9999px;
-  border: 3px solid rgb(56 189 248);
+  /* Each agent's marks use its own color (set on a parent as --mark-color). */
+  border: 3px solid var(--mark-color, rgb(56 189 248));
   animation: agent-ripple 0.9s ease-out infinite;
 }
 .agent-dot {
@@ -79,6 +80,6 @@ body {
   height: 14px;
   transform: translate(-50%, -50%);
   border-radius: 9999px;
-  background: rgb(56 189 248);
-  box-shadow: 0 0 0 3px rgb(9 9 11 / 0.7), 0 0 16px rgb(56 189 248 / 0.8);
+  background: var(--mark-color, rgb(56 189 248));
+  box-shadow: 0 0 0 3px rgb(9 9 11 / 0.7), 0 0 16px var(--mark-color, rgb(56 189 248));
 }
