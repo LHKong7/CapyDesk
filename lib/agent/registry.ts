@@ -15,6 +15,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import fs from "node:fs";
 
 import { DEFAULT_DESKTOP_ID, resolveStateDir } from "../desktop/config";
 import { DesktopLease, USER_ACTOR } from "../desktop/lease";
@@ -33,7 +34,8 @@ import type { DesktopReply, DesktopRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
-import type { AgentCommand, AgentSummary, ClientMessage, ServerMessage } from "./protocol";
+import type { AgentCommand, AgentSummary, ClientMessage, ServerMessage, SkillSummary } from "./protocol";
+import { deleteSkill, importSkill, listSkills, readSkill, saveSkill, skillExists } from "./skills";
 import { readAgentSettings } from "./settings";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
@@ -116,6 +118,7 @@ export class AgentRegistry implements AgentHub {
     const state: ClientState = { subscriptions: new Map(), watchingDesktop: false, tagged: new Map() };
     this.clients.set(client, state);
     client.send(this.roster());
+    client.send(this.skillList());
     return () => {
       for (const remove of state.subscriptions.values()) remove();
       if (state.watchingDesktop) this.windows.setWatching(false);
@@ -221,6 +224,20 @@ export class AgentRegistry implements AgentHub {
       case "watch_desktop":
         if (client) this.watchDesktop(client, message.desktopId);
         return;
+      case "get_skill":
+      case "save_skill":
+      case "delete_skill":
+      case "upload_skill": {
+        // Requests with a reply: errors go back to the asking tab with the request id.
+        const { requestId } = message;
+        try {
+          const data = await this.skillRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "create_agent": {
         const profile = this.create(message.profile);
         client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
@@ -256,6 +273,22 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  /** Check what normalizeProfile can't: referenced skills and the working directory exist. */
+  private checkProfile(profile: AgentProfile) {
+    for (const name of profile.skills ?? []) {
+      if (!skillExists(this.stateDir, name)) throw new Error(`技能“${name}”不在技能库里。`);
+    }
+    if (profile.cwd) {
+      let directory = false;
+      try {
+        directory = fs.statSync(profile.cwd).isDirectory();
+      } catch {
+        /* missing */
+      }
+      if (!directory) throw new Error(`工作目录 ${profile.cwd} 不存在。`);
+    }
+  }
+
   private newId(): string {
     for (;;) {
       const id = `agent-${randomBytes(4).toString("hex")}`;
@@ -267,12 +300,14 @@ export class AgentRegistry implements AgentHub {
     if (this.bridges.size >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
     const id = this.newId();
     const profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
+    this.checkProfile(profile);
     // A new agent starts on the model the default agent uses, so it works with the same credentials.
     const main = readAgentSettings(agentPaths(this.stateDir, DEFAULT_AGENT_ID).settingsFile);
     saveProfile(this.stateDir, profile, initialSettings ?? (main.model ? { model: main.model } : {}));
     this.add(profile);
     this.log(`created agent ${id} (${profile.name})`);
     this.scheduleRoster();
+    if (profile.skills?.length) this.broadcastSkills();
     return profile;
   }
 
@@ -292,8 +327,10 @@ export class AgentRegistry implements AgentHub {
     const bridge = this.bridges.get(id);
     if (!bridge) throw new Error("这个 agent 已不存在。");
     const profile = normalizeProfile({ ...(input as object), createdAt: bridge.profile.createdAt }, id);
+    this.checkProfile(profile);
     saveProfile(this.stateDir, profile);
     await bridge.updateProfile(profile);
+    this.broadcastSkills();
   }
 
   private async delete(id: string) {
@@ -313,6 +350,77 @@ export class AgentRegistry implements AgentHub {
     const trashed = trashAgentFiles(this.stateDir, id);
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
     this.scheduleRoster();
+    this.broadcastSkills();
+  }
+
+  // -------------------------------------------------------------------------
+  // Skill library
+  // -------------------------------------------------------------------------
+
+  private skillList(): ServerMessage {
+    const skills: SkillSummary[] = listSkills(this.stateDir).map((skill) => ({
+      ...skill,
+      usedBy: [...this.bridges.values()].filter((bridge) => bridge.profile.skills?.includes(skill.name)).map((bridge) => bridge.id),
+    }));
+    return { type: "skills", skills };
+  }
+
+  private broadcastSkills() {
+    const message = this.skillList();
+    for (const client of this.clients.keys()) {
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
+
+  private async skillRequest(
+    message: Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "get_skill":
+        return readSkill(this.stateDir, message.name);
+      case "save_skill": {
+        const result = saveSkill(this.stateDir, message.skill, message.previousName);
+        const previous = message.previousName ?? result.name;
+        await this.afterSkillChange(previous, result.name);
+        return result;
+      }
+      case "delete_skill":
+        deleteSkill(this.stateDir, message.name);
+        await this.afterSkillChange(message.name, null);
+        return { name: message.name };
+      case "upload_skill": {
+        const data = Buffer.from(message.data, "base64");
+        const result = importSkill(this.stateDir, message.filename, data);
+        this.log(`skill ${result.name} uploaded`);
+        this.broadcastSkills();
+        return result;
+      }
+    }
+  }
+
+  /**
+   * A skill was edited (same name), renamed (`after` differs) or deleted
+   * (`after` null): update the agents that use it and restart them so pi
+   * reloads their skills.
+   */
+  private async afterSkillChange(before: string, after: string | null) {
+    for (const bridge of this.bridges.values()) {
+      const skills = bridge.profile.skills ?? [];
+      if (!skills.includes(before)) continue;
+      if (after === before) {
+        await bridge.requestRestart();
+        continue;
+      }
+      const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
+      const profile = { ...bridge.profile, skills: next.length ? next : undefined };
+      saveProfile(this.stateDir, profile);
+      await bridge.updateProfile(profile);
+    }
+    this.broadcastSkills();
   }
 
   // -------------------------------------------------------------------------

@@ -7,32 +7,45 @@ import {
   AGENT_COLORS,
   AGENT_TEMPLATES,
   agentColor,
+  BUILTIN_TOOLS,
   DEFAULT_AGENT_ID,
+  DESKTOP_TOOLS,
   PROFILE_LIMITS,
+  THINKING_LEVELS,
   type AgentProfile,
   type AgentProfileInput,
   type DesktopMode,
+  type ThinkingLevel,
   type ToolPreset,
 } from "@/lib/agent/agent-config";
+import type { SkillSummary } from "@/lib/agent/protocol";
+import { describeTool } from "@/lib/agent/tool-meta";
 
 import { AgentAvatar } from "./agent-avatar";
 
-const TOOL_CHOICES: { value: ToolPreset; label: string; description: string }[] = [
+const TOOL_CHOICES: { value: ToolPreset | "custom"; label: string; description: string }[] = [
   { value: "full", label: "完整", description: "终端、文件，有桌面时还有截图、点击和输入" },
   { value: "terminal", label: "终端和文件", description: "读写文件、运行命令，不操作图形界面" },
   { value: "readonly", label: "只读", description: "只能查看文件和截图，不能修改任何东西" },
+  { value: "custom", label: "自定义", description: "自己挑选这个 agent 能用的工具" },
 ];
+
+const THINKING_LABELS: Record<ThinkingLevel, string> = {
+  off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高",
+};
 
 const DESKTOP_CHOICES: { value: DesktopMode; label: string; description: string }[] = [
   { value: "shared", label: "共享桌面", description: "和其他 agent 共用右边的桌面，图形操作轮流进行" },
   { value: "none", label: "无桌面", description: "只用终端和文件，命令输出显示在聊天里" },
 ];
 
-function Modal({ title, onClose, children, footer }: {
+export function Modal({ title, onClose, children, footer, wide }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer: ReactNode;
+  /** Wider dialog, e.g. for an editor. */
+  wide?: boolean;
 }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
@@ -41,7 +54,7 @@ function Modal({ title, onClose, children, footer }: {
   }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-xl border border-white/10 bg-zinc-900 shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[90dvh] w-full ${wide ? "max-w-3xl" : "max-w-lg"} flex-col rounded-xl border border-white/10 bg-zinc-900 shadow-2xl`}>
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
           <h2 className="font-semibold text-zinc-100">{title}</h2>
           <button type="button" aria-label="关闭" onClick={onClose} className="text-zinc-400 hover:text-white">
@@ -55,7 +68,7 @@ function Modal({ title, onClose, children, footer }: {
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
       <div className="text-xs font-medium text-zinc-400">{label}</div>
@@ -90,10 +103,10 @@ function Choice<T extends string>({ value, choices, onChange }: {
   );
 }
 
-const inputClass =
+export const inputClass =
   "w-full rounded-md border border-white/10 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 outline-none focus:border-sky-500";
 
-function Button({ primary, danger, disabled, onClick, children }: {
+export function Button({ primary, danger, disabled, onClick, children }: {
   primary?: boolean;
   danger?: boolean;
   disabled?: boolean;
@@ -121,7 +134,13 @@ interface Draft {
   instructionsMode: "append" | "replace";
   instructions: string;
   tools: ToolPreset | "custom";
+  customTools: string[];
   desktop: DesktopMode;
+  skills: string[];
+  installedSkills: boolean;
+  thinking: ThinkingLevel | "";
+  contextFiles: boolean;
+  cwd: string;
 }
 
 function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
@@ -133,11 +152,17 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     instructionsMode: profile.instructions?.mode ?? "append",
     instructions: profile.instructions?.text ?? "",
     tools: !profile.tools ? "full" : "preset" in profile.tools ? profile.tools.preset : "custom",
+    customTools: profile.tools && "custom" in profile.tools ? profile.tools.custom : ["read", "bash", "edit", "write"],
     desktop: profile.desktop?.mode ?? "shared",
+    skills: profile.skills ?? [],
+    installedSkills: profile.installedSkills ?? true,
+    thinking: profile.thinking ?? "",
+    contextFiles: profile.contextFiles ?? true,
+    cwd: profile.cwd ?? "",
   };
 }
 
-/** Apply the form onto the profile, keeping fields this form doesn't edit (skills, cwd, …). */
+/** Apply the form onto the profile. Defaults are left out, so the stored profile stays minimal. */
 function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
   return {
     ...base,
@@ -145,13 +170,45 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     description: draft.description.trim() || undefined,
     avatar: { emoji: draft.emoji.trim() || undefined, color: draft.color },
     instructions: draft.instructions.trim() ? { mode: draft.instructionsMode, text: draft.instructions } : undefined,
-    tools: draft.tools === "custom" ? base.tools : { preset: draft.tools },
+    tools: draft.tools === "custom" ? { custom: draft.customTools } : { preset: draft.tools },
     desktop: { mode: draft.desktop },
+    skills: draft.skills.length ? draft.skills : undefined,
+    installedSkills: draft.installedSkills ? undefined : false,
+    thinking: draft.thinking || undefined,
+    contextFiles: draft.contextFiles ? undefined : false,
+    cwd: draft.cwd.trim() || undefined,
   };
 }
 
-function ProfileForm({ draft, onChange }: { draft: Draft; onChange: (draft: Draft) => void }) {
+function Check({ checked, onChange, label, hint, disabled }: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: ReactNode;
+  hint?: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <label className={`flex items-start gap-2 ${disabled ? "opacity-50" : "cursor-pointer"}`}>
+      <input type="checkbox" className="mt-0.5 accent-sky-500" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span className="min-w-0">
+        <span className="block text-zinc-200">{label}</span>
+        {hint && <span className="block text-xs text-zinc-500">{hint}</span>}
+      </span>
+    </label>
+  );
+}
+
+function ProfileForm({ draft, onChange, skills, onOpenSkills }: {
+  draft: Draft;
+  onChange: (draft: Draft) => void;
+  /** The skill library to choose from. */
+  skills: SkillSummary[];
+  onOpenSkills?: () => void;
+}) {
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...draft, [key]: value });
+  const toggle = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((item) => item !== name));
+  // Skills selected earlier but since deleted from the library stay listed so they can be removed.
+  const skillNames = [...new Set([...skills.map((skill) => skill.name), ...draft.skills])];
   return (
     <>
       <div className="flex items-start gap-3">
@@ -235,16 +292,102 @@ function ProfileForm({ draft, onChange }: { draft: Draft; onChange: (draft: Draf
       </Field>
 
       <Field label="工具">
-        {draft.tools === "custom" ? (
-          <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-400">自定义工具列表（保持不变）。</p>
-        ) : (
-          <Choice value={draft.tools} choices={TOOL_CHOICES} onChange={(value) => set("tools", value)} />
+        <Choice value={draft.tools} choices={TOOL_CHOICES} onChange={(value) => set("tools", value)} />
+        {draft.tools === "custom" && (
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-white/10 p-3 sm:grid-cols-3">
+            {[...BUILTIN_TOOLS, ...DESKTOP_TOOLS].map((name) => {
+              const desktopOnly = (DESKTOP_TOOLS as readonly string[]).includes(name);
+              return (
+                <Check
+                  key={name}
+                  checked={draft.customTools.includes(name)}
+                  disabled={desktopOnly && draft.desktop === "none"}
+                  onChange={(on) => set("customTools", toggle(draft.customTools, name, on))}
+                  label={describeTool(name).label}
+                  hint={<span className="font-mono">{name}</span>}
+                />
+              );
+            })}
+          </div>
         )}
       </Field>
 
       <Field label="桌面">
         <Choice value={draft.desktop} choices={DESKTOP_CHOICES} onChange={(value) => set("desktop", value)} />
       </Field>
+
+      <Field
+        label="技能"
+        hint={
+          <>
+            agent 启动时只看到技能的名称和描述，任务需要时才读取全文。
+            {onOpenSkills && (
+              <button type="button" onClick={onOpenSkills} className="ml-1 text-sky-300 hover:text-sky-200">
+                管理技能库
+              </button>
+            )}
+          </>
+        }
+      >
+        {skillNames.length === 0 ? (
+          <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">技能库还是空的。</p>
+        ) : (
+          <div className="space-y-1.5 rounded-lg border border-white/10 p-3">
+            {skillNames.map((name) => {
+              const skill = skills.find((item) => item.name === name);
+              return (
+                <Check
+                  key={name}
+                  checked={draft.skills.includes(name)}
+                  onChange={(on) => set("skills", toggle(draft.skills, name, on))}
+                  label={<span className="font-mono">{name}</span>}
+                  hint={skill ? <span className="line-clamp-2">{skill.description}</span> : <span className="text-amber-300">已从技能库删除</span>}
+                />
+              );
+            })}
+          </div>
+        )}
+        <Check
+          checked={draft.installedSkills}
+          onChange={(on) => set("installedSkills", on)}
+          label="也加载本机已安装的技能"
+          hint="pi 的技能目录和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
+        />
+      </Field>
+
+      <details className="rounded-lg border border-white/10 px-3 py-2">
+        <summary className="cursor-pointer text-xs font-medium text-zinc-400">高级</summary>
+        <div className="mt-3 space-y-4">
+          <Field label="思考级别" hint="模型不支持的级别会自动调低。">
+            <select
+              className={inputClass}
+              value={draft.thinking}
+              onChange={(e) => set("thinking", e.target.value as ThinkingLevel | "")}
+            >
+              <option value="">默认</option>
+              {THINKING_LEVELS.map((level) => (
+                <option key={level} value={level}>
+                  {THINKING_LABELS[level]}（{level}）
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="工作目录" hint="agent 的命令和文件操作从这里开始。留空表示服务器默认（ANYWHERE_AGENT_CWD 或主目录）。">
+            <input
+              className={`${inputClass} font-mono`}
+              value={draft.cwd}
+              placeholder="/home/me/project"
+              maxLength={PROFILE_LIMITS.cwd}
+              onChange={(e) => set("cwd", e.target.value)}
+            />
+          </Field>
+          <Check
+            checked={draft.contextFiles}
+            onChange={(on) => set("contextFiles", on)}
+            label="读取工作目录里的 AGENTS.md / CLAUDE.md"
+          />
+        </div>
+      </details>
     </>
   );
 }
@@ -253,6 +396,8 @@ function ProfileForm({ draft, onChange }: { draft: Draft; onChange: (draft: Draf
 export function AgentSettingsDialog({
   profile,
   pendingRestart,
+  skills,
+  onOpenSkills,
   onSave,
   onDuplicate,
   onDelete,
@@ -260,6 +405,8 @@ export function AgentSettingsDialog({
 }: {
   profile: AgentProfile;
   pendingRestart: boolean;
+  skills: SkillSummary[];
+  onOpenSkills: () => void;
   onSave: (profile: AgentProfileInput) => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -293,9 +440,9 @@ export function AgentSettingsDialog({
         </>
       }
     >
-      <ProfileForm draft={draft} onChange={setDraft} />
+      <ProfileForm draft={draft} onChange={setDraft} skills={skills} onOpenSkills={onOpenSkills} />
       <p className="text-xs leading-relaxed text-zinc-500">
-        修改指令、工具或桌面后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
+        修改指令、工具、桌面、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .anywhere/trash/。</span>}
       </p>
@@ -305,9 +452,11 @@ export function AgentSettingsDialog({
 
 /** Pick a template, adjust it, create the agent. */
 export function CreateAgentDialog({
+  skills,
   onCreate,
   onClose,
 }: {
+  skills: SkillSummary[];
   onCreate: (profile: AgentProfileInput) => void;
   onClose: () => void;
 }) {
@@ -357,7 +506,7 @@ export function CreateAgentDialog({
           ))}
         </div>
       </Field>
-      <ProfileForm draft={draft} onChange={setDraft} />
+      <ProfileForm draft={draft} onChange={setDraft} skills={skills} />
     </Modal>
   );
 }

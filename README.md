@@ -107,11 +107,29 @@ In the chat you can:
 
 - **Steer or queue** while it runs: messages either interrupt after the current
   step or wait until the task is done. **Stop** aborts the run.
-- **Take over** the desktop (the agent is paused and the view becomes
-  interactive), then **hand back**. The agent is asked to re-check the screen
-  before continuing.
+- **Take over** the desktop (every agent using it is paused and the view
+  becomes interactive), then **hand back**. The agents are asked to re-check
+  the screen before continuing.
 - Pick the **model** and the **approval mode**, start a **new conversation**,
   and manage **API keys**.
+
+### Agents and skills
+
+Create as many agents as you like from the **+** in the agent list, starting
+from a template (desktop assistant, web researcher, developer, read-only
+advisor, blank). Each agent has its own conversations, model, approval mode
+and settings: instructions appended to (or replacing) the system prompt,
+tools, whether it uses the shared desktop or none, skills, thinking level and
+working directory. Agents run side by side; those on the shared desktop take
+turns with the mouse and keyboard, and the desktop view marks which agent is
+doing what. Approvals from agents you aren't looking at collect in the inbox
+in the chat header.
+
+The **技能库** (skill library) holds [Agent Skills](https://agentskills.io/specification):
+write one in the editor or upload a `.zip` with a skill folder (or a single
+`SKILL.md`), then tick it in an agent's settings. How many agents can run at
+once follows the machine's memory (3 on a 2 GiB server); set
+`ANYWHERE_MAX_RUNNING_AGENTS` to override.
 
 ### Approval modes
 
@@ -202,6 +220,7 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point                          |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
+| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (3 on 2 GiB, more on larger machines); idle ones are stopped to make room |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `ANYWHERE_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
 | `HOST` / `PORT`            | `127.0.0.1` / `3000` | Where the web server listens                                  |

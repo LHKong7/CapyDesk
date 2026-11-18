@@ -24,6 +24,7 @@ import {
 } from "./agent-config";
 
 export {
+  DESKTOP_TOOLS,
   DEFAULT_AGENT_ID,
   defaultAgentProfile,
   isAgentId,
@@ -36,11 +37,6 @@ export {
 
 /** The title the Agent Terminal window has always had for the default agent. */
 export const DEFAULT_TERMINAL_TITLE = "Agent Terminal";
-
-/** Tools registered by anywhere's pi extension (agent/tools.ts). */
-export const DESKTOP_TOOLS = [
-  "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
-] as const;
 
 const PRESET_TOOLS: Record<Exclude<ToolPreset, "full">, string[]> = {
   terminal: ["read", "bash", "edit", "write"],

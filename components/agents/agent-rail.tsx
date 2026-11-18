@@ -1,6 +1,6 @@
 "use client";
 
-import { MonitorOff, Plus } from "lucide-react";
+import { BookOpen, MonitorOff, Plus } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -29,12 +29,14 @@ export function AgentRail({
   resources,
   onSelect,
   onCreate,
+  onOpenSkills,
 }: {
   agents: AgentSummary[] | null;
   selectedId: string;
   resources: ResourceInfo | null;
   onSelect: (id: string) => void;
   onCreate: () => void;
+  onOpenSkills: () => void;
 }) {
   return (
     <nav aria-label="Agent 列表" className="flex h-full w-56 shrink-0 flex-col border-r border-white/10 bg-zinc-900/60">
@@ -87,6 +89,13 @@ export function AgentRail({
           );
         })}
       </ul>
+      <button
+        type="button"
+        onClick={onOpenSkills}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <BookOpen className="size-4" /> 技能库
+      </button>
       {resources && (
         <div className="border-t border-white/10 px-3 py-2 text-[11px] text-zinc-500">
           运行中 {resources.runningAgents} / {resources.maxRunningAgents}

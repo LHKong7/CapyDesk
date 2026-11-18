@@ -166,6 +166,29 @@ export interface DesktopWindowInfo {
   actedAt?: number;
 }
 
+/** A skill in the library, as listed for every tab. */
+export interface SkillSummary {
+  name: string;
+  description: string;
+  /** Files in the skill directory, SKILL.md included. */
+  files: number;
+  /** Ids of the agents that load it. */
+  usedBy: string[];
+}
+
+/** What the skill editor edits. */
+export interface SkillInput {
+  name: string;
+  description: string;
+  /** SKILL.md without its frontmatter. */
+  body: string;
+}
+
+export interface SkillDetail extends SkillInput {
+  /** Other files of the skill (scripts, references, assets), relative paths. */
+  files: string[];
+}
+
 export interface ResourceInfo {
   runningAgents: number;
   maxRunningAgents: number;
@@ -231,7 +254,13 @@ export type ClientMessage =
   | { type: "take_over" }
   | { type: "hand_back"; note?: string }
   /** Receive the windows of this desktop (null: stop). */
-  | { type: "watch_desktop"; desktopId: string | null };
+  | { type: "watch_desktop"; desktopId: string | null }
+  /** Skill library requests; each gets a `reply` with the same requestId. */
+  | { type: "get_skill"; requestId: string; name: string }
+  | { type: "save_skill"; requestId: string; skill: SkillInput; previousName?: string }
+  | { type: "delete_skill"; requestId: string; name: string }
+  /** A .zip with one skill or a single SKILL.md, base64-encoded. */
+  | { type: "upload_skill"; requestId: string; filename: string; data: string };
 
 // --- server -> browser -------------------------------------------------------
 
@@ -252,7 +281,11 @@ export type ServerMessage =
   /** Reply to create_agent / duplicate_agent from this tab. */
   | { type: "agent_created"; requestId: string; agentId: string }
   /** The windows of a watched desktop, whenever they change. */
-  | { type: "desktop_windows"; desktopId: string; windows: DesktopWindowInfo[] };
+  | { type: "desktop_windows"; desktopId: string; windows: DesktopWindowInfo[] }
+  /** The skill library, sent on connect and whenever it changes. */
+  | { type: "skills"; skills: SkillSummary[] }
+  /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
+  | { type: "reply"; requestId: string; error?: string; data?: unknown };
 
 /**
  * The subset of pi's JSON session events the UI consumes. Kept structural so

@@ -62,6 +62,28 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return { type: "take_over" };
     case "hand_back":
       return { type: "hand_back", note: typeof data.note === "string" ? data.note : undefined };
+    case "get_skill":
+    case "delete_skill":
+      return isRequestId(data.requestId) && typeof data.name === "string" && data.name.length <= 64
+        ? { type: data.type, requestId: data.requestId as string, name: data.name }
+        : null;
+    case "save_skill": {
+      const skill = data.skill;
+      if (!isRequestId(data.requestId) || !isObject(skill)) return null;
+      if (![skill.name, skill.description, skill.body].every((value) => typeof value === "string")) return null;
+      if (data.previousName !== undefined && typeof data.previousName !== "string") return null;
+      return {
+        type: "save_skill",
+        requestId: data.requestId as string,
+        skill: { name: skill.name as string, description: skill.description as string, body: skill.body as string },
+        ...(data.previousName !== undefined ? { previousName: data.previousName as string } : {}),
+      };
+    }
+    case "upload_skill":
+      return isRequestId(data.requestId) && typeof data.filename === "string" && data.filename.length <= 256
+        && typeof data.data === "string"
+        ? { type: "upload_skill", requestId: data.requestId as string, filename: data.filename, data: data.data }
+        : null;
     case "watch_desktop":
       return data.desktopId === null || (typeof data.desktopId === "string" && isDesktopId(data.desktopId))
         ? { type: "watch_desktop", desktopId: data.desktopId }

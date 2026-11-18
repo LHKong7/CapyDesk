@@ -228,10 +228,18 @@ export class AgentBridge {
    */
   async updateProfile(profile: AgentProfile) {
     if (profile.id !== this._profile.id) throw new Error("Agent 标识不能修改。");
-    const restart = needsRestart(this._profile, profile) && this.processAlive;
+    const restart = needsRestart(this._profile, profile);
     this._profile = profile;
     this.setMeta({ profile });
-    if (!restart) return;
+    if (restart) await this.requestRestart();
+  }
+
+  /**
+   * Restart pi so it picks up changed settings or skills, keeping the
+   * conversation: right away when idle, otherwise once the current run ends.
+   */
+  async requestRestart() {
+    if (!this.processAlive) return; // the next start uses the new settings anyway
     if (this.meta.status === "running" || this.hasPendingRequests) {
       this.setMeta({ pendingRestart: true });
     } else {

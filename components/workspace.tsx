@@ -8,6 +8,7 @@ import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 import { agentActivity, AgentRail } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
+import { SkillLibraryDialog } from "@/components/agents/skill-library";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
@@ -22,7 +23,7 @@ export function Workspace() {
   const { state, send } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "create" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "create" | "skills" | null>(null);
 
   const desktopView = useMemo(() => sharedDesktopView(agents ?? [], hub.windows), [agents, hub.windows]);
   const desktopAgent: DesktopAgentProps | undefined = agents
@@ -50,6 +51,7 @@ export function Workspace() {
           resources={hub.resources}
           onSelect={select}
           onCreate={() => setDialog("create")}
+          onOpenSkills={() => setDialog("skills")}
         />
       </div>
       <aside
@@ -61,7 +63,13 @@ export function Workspace() {
           agent={agent}
           onShowDesktop={() => setMobileView("desktop")}
           title={
-            <AgentSwitcher agents={agents} selectedId={selectedId} onSelect={select} onCreate={() => setDialog("create")} />
+            <AgentSwitcher
+              agents={agents}
+              selectedId={selectedId}
+              onSelect={select}
+              onCreate={() => setDialog("create")}
+              onOpenSkills={() => setDialog("skills")}
+            />
           }
           headerActions={
             <>
@@ -92,6 +100,8 @@ export function Workspace() {
           key={profile.id}
           profile={profile}
           pendingRestart={Boolean(summary?.pendingRestart)}
+          skills={hub.skills}
+          onOpenSkills={() => setDialog("skills")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
           }}
@@ -106,11 +116,15 @@ export function Workspace() {
       )}
       {dialog === "create" && (
         <CreateAgentDialog
+          skills={hub.skills}
           onCreate={(input) => {
             if (hub.createAgent(input)) setDialog(null);
           }}
           onClose={() => setDialog(null)}
         />
+      )}
+      {dialog === "skills" && (
+        <SkillLibraryDialog skills={hub.skills} agents={agents} request={hub.request} onClose={() => setDialog(null)} />
       )}
     </div>
   );

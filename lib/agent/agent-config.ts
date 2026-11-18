@@ -33,6 +33,13 @@ export const AGENT_COLORS = [
   "#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#fb923c", "#60a5fa", "#f87171",
 ] as const;
 
+/** pi's built-in tools an agent can be given (pi enables read, bash, edit and write by default). */
+export const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
+/** Tools registered by anywhere's pi extension (agent/tools.ts); only agents with a desktop have them. */
+export const DESKTOP_TOOLS = [
+  "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
+] as const;
+
 export const PROFILE_LIMITS = { name: 40, description: 200, emoji: 16, instructions: 32 * 1024, cwd: 1024 };
 
 /** How an agent is configured. Omitted fields keep the default agent's original behavior. */

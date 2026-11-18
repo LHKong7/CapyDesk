@@ -14,7 +14,12 @@ import {
   type DesktopWindowInfo,
   type ResourceInfo,
   type ServerMessage,
+  type SkillSummary,
 } from "@/lib/agent/protocol";
+
+/** Client messages that get a `reply`; their requestId is filled in by `request`. */
+type RequestMessage = Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>;
+type WithoutRequestId<T> = T extends unknown ? Omit<T, "requestId"> : never;
 
 /** The selected agent, as the chat panel uses it. */
 export interface AgentConnection {
@@ -45,6 +50,10 @@ export interface AgentsConnection {
   resources: ResourceInfo | null;
   /** Windows on the shared desktop and the agents they belong to. */
   windows: DesktopWindowInfo[];
+  /** The skill library. */
+  skills: SkillSummary[];
+  /** Send a request that gets a reply (skill library); rejects with the server's message. */
+  request<T = unknown>(message: WithoutRequestId<RequestMessage>): Promise<T>;
   /** Send any message, e.g. an approval for another agent or an agent change. */
   sendRaw(message: ClientMessage): boolean;
   /** Create an agent and select it once the server confirms. */
@@ -76,6 +85,9 @@ export function useAgents(): AgentsConnection {
   const [agents, setAgents] = useState<AgentSummary[] | null>(null);
   const [resources, setResources] = useState<ResourceInfo | null>(null);
   const [windows, setWindows] = useState<DesktopWindowInfo[]>([]);
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
+  /** Requests waiting for their reply, by request id. */
+  const replies = useRef(new Map<string, { resolve: (data: unknown) => void; reject: (error: Error) => void }>());
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryView>(EMPTY_HISTORY_VIEW);
@@ -179,6 +191,16 @@ export function useAgents(): AgentsConnection {
           case "desktop_windows":
             setWindows(message.windows);
             return;
+          case "skills":
+            setSkills(message.skills);
+            return;
+          case "reply": {
+            const pending = replies.current.get(message.requestId);
+            replies.current.delete(message.requestId);
+            if (message.error) pending?.reject(new Error(message.error));
+            else pending?.resolve(message.data);
+            return;
+          }
           case "error":
             if (!message.agentId || message.agentId === selectedRef.current) setError(message.message);
             return;
@@ -199,6 +221,8 @@ export function useAgents(): AgentsConnection {
       socket.onclose = () => {
         if (disposed || socketRef.current !== socket) return;
         socketRef.current = null;
+        for (const pending of replies.current.values()) pending.reject(new Error("与服务器的连接断开了，请重试。"));
+        replies.current.clear();
         historyRef.current?.disconnect();
         setConnection("lost");
         const delay = Math.min(10_000, 500 * 2 ** retry++);
@@ -238,6 +262,17 @@ export function useAgents(): AgentsConnection {
     return sendRaw({ type: "duplicate_agent", requestId, agentId });
   }, [sendRaw]);
 
+  const request = useCallback(<T,>(message: WithoutRequestId<RequestMessage>) => new Promise<T>((resolve, reject) => {
+    const requestId = crypto.randomUUID();
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      reject(new Error("未连接到服务器，请稍后再试。"));
+      return;
+    }
+    replies.current.set(requestId, { resolve: resolve as (data: unknown) => void, reject });
+    socket.send(JSON.stringify({ ...message, requestId }));
+  }), []);
+
   const clearError = useCallback(() => setError(null), []);
   const browseHistory = useCallback(() => historyRef.current?.browse(), []);
   const loadEarlierHistory = useCallback(() => historyRef.current?.earlier(), []);
@@ -255,6 +290,8 @@ export function useAgents(): AgentsConnection {
     agents,
     resources,
     windows,
+    skills,
+    request,
     sendRaw,
     createAgent,
     duplicateAgent,
