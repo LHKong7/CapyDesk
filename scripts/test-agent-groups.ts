@@ -11,7 +11,7 @@ import { instancePaths, memberPaths } from "../lib/agent/profile";
 import { saveProfile } from "../lib/agent/profile-store";
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
-import { findMentions, isInstanceId, memberInstanceId, normalizeGroup, parseMemberInstanceId, type GroupMessage } from "../lib/group/group-config";
+import { findMentions, isInstanceId, memberBoundary, memberInstanceId, normalizeGroup, parseMemberInstanceId, type GroupMessage } from "../lib/group/group-config";
 import { GroupManager, type GroupHost } from "../lib/group/manager";
 import { GroupStore } from "../lib/group/store";
 
@@ -499,4 +499,28 @@ test("registry: at the run limit a member waits for a slot; stopping the group c
   assert.equal(registry.queued(d), true);
   await registry.handle({ type: "group_stop", groupId }, client);
   await assert.rejects(again, (error: Error) => error.name === "AdmitCancelled");
+});
+
+test("boundary in groups: at least confirm by default, each agent's own on request", async (t) => {
+  assert.equal(memberBoundary({}, undefined), "confirm");
+  assert.equal(memberBoundary({}, "off"), "confirm");
+  assert.equal(memberBoundary({}, "strict"), "strict");
+  assert.equal(memberBoundary({ boundary: "inherit" }, undefined), "off");
+  assert.equal(memberBoundary({ boundary: "inherit" }, "strict"), "strict");
+  assert.equal(memberBoundary({ boundary: "off" }, "strict"), "off");
+  assert.equal(normalizeGroup({ name: "g", members: ["a"], boundary: "inherit" }, "0a1b2c3d").boundary, "inherit");
+  assert.throws(() => normalizeGroup({ name: "g", members: ["a"], boundary: "loose" }, "0a1b2c3d"));
+
+  // The default agent (no boundary of its own) works under confirm in a group.
+  const dir = temp(t);
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "g", members: ["main"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  const { groupId } = (messages.find((m) => m.type === "reply") as { data: { groupId: string } }).data;
+  assert.equal(registry.get("main")!.profile.boundary, undefined);
+  assert.equal(registry.get(memberInstanceId(groupId, "main"))!.profile.boundary, "confirm");
+  await registry.handle({ type: "update_group", requestId: "u", groupId, group: { name: "g", members: ["main"], replyMode: "host", limits: { perRound: 6, depth: 4 }, boundary: "inherit" } }, client);
+  assert.equal(registry.get(memberInstanceId(groupId, "main"))!.profile.boundary, undefined);
 });

@@ -147,7 +147,10 @@ sessions) is off limits, and shell commands run in a
 [bubblewrap](https://github.com/containers/bubblewrap) sandbox where only the
 workspaces can be written. 严格 also refuses reading anything outside the
 workspaces and hides the home directory from commands. 不限制 (the default
-agent, and agents from before workspaces) checks nothing. Without a usable
+agent, and agents from before workspaces) checks nothing. In a group every
+member works under at least 越界写需确认, since other members' messages can
+carry text injected from web pages or files; the group settings can choose
+another mode or keep each agent's own. Without a usable
 `bwrap` (`npm run desktop:doctor` tells you), the file checks still apply and
 the settings show that commands aren't sandboxed. Apps opened on the desktop
 are never sandboxed, so with a boundary every `open_app` asks first; for real

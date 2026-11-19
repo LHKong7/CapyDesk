@@ -5,9 +5,9 @@ import { useState, type ReactNode } from "react";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { BOUNDARY_CHOICES, Button, Field, inputClass, Modal, SandboxNotice, WorkspacePicker } from "@/components/agents/agent-settings";
-import { GROUP_LIMITS, type GroupInput, type GroupReplyMode } from "@/lib/group/group-config";
+import { GROUP_LIMITS, type GroupBoundary, type GroupInput, type GroupReplyMode } from "@/lib/group/group-config";
 import type { AgentSummary, SkillSummary } from "@/lib/agent/protocol";
-import type { BoundaryMode, WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 const REPLY_MODES: { value: GroupReplyMode; label: string; description: string }[] = [
   { value: "host", label: "由主持人回答", description: "主持人可以再 @ 别的成员分工" },
@@ -57,15 +57,21 @@ function SharedFields({ draft, set, workspaces, skills, creating, sandbox }: {
           </span>
         </label>
       </Field>
-      <Field label="成员的边界" hint={!sandbox && draft.boundary && draft.boundary !== "off" ? <SandboxNotice /> : "成员在群里能读写哪些地方。默认沿用每个 agent 自己的设置。"}>
+      <Field
+        label="成员的边界"
+        hint={!sandbox && draft.boundary !== "off" && draft.boundary !== "inherit"
+          ? <SandboxNotice />
+          : "群消息可能转述网页或文件里被注入的内容，所以默认至少“越界写需确认”：成员自己的设置更严时用它自己的。"}
+      >
         <select
           aria-label="成员的边界"
           className={inputClass}
           value={draft.boundary ?? ""}
-          onChange={(e) => set({ boundary: (e.target.value || undefined) as BoundaryMode | undefined })}
+          onChange={(e) => set({ boundary: (e.target.value || undefined) as GroupBoundary | undefined })}
         >
-          <option value="">沿用每个成员自己的设置</option>
-          {BOUNDARY_CHOICES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+          <option value="">至少越界写需确认（推荐）</option>
+          <option value="inherit">沿用每个成员自己的设置</option>
+          {BOUNDARY_CHOICES.map((choice) => <option key={choice.value} value={choice.value}>全部{choice.label}</option>)}
         </select>
       </Field>
       <Field label="群技能" hint="成员在这个群里额外加载的技能（在它自己的技能之外），只在群里生效。">

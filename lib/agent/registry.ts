@@ -63,6 +63,7 @@ import { readAgentSettings } from "./settings";
 import { HistoryMedia } from "./history-media";
 import { memberPaths } from "./profile";
 import {
+  memberBoundary,
   memberInstanceId,
   parseMemberInstanceId,
   type GroupImage,
@@ -248,8 +249,8 @@ export class AgentRegistry implements AgentHub {
     }
     const skills = [...new Set([...(agent.skills ?? []), ...(group.skills ?? [])])];
     const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
-    const boundary = group.boundary ?? agent.boundary;
-    if (boundary && boundary !== "off") profile.boundary = boundary;
+    const boundary = memberBoundary(group, agent.boundary);
+    if (boundary !== "off") profile.boundary = boundary;
     else delete profile.boundary;
     if (group.workspace) profile.workspaces = { primary: group.workspace, ...(extra.size ? { extra: [...extra.values()] } : {}) };
     else if (own) profile.workspaces = own;

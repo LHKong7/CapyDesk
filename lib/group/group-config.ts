@@ -54,9 +54,25 @@ export interface GroupProfile {
   memberWorkspaces?: boolean;
   /** Skills from the library every member loads in this group, on top of its own. */
   skills?: string[];
-  /** The members' boundary mode in this group; default each agent's own. */
-  boundary?: BoundaryMode;
+  /**
+   * The members' boundary mode in this group. Unset: at least `confirm` (each
+   * agent's own mode if stricter), since group messages can carry text
+   * injected from pages and files; "inherit": each agent's own mode.
+   */
+  boundary?: GroupBoundary;
   createdAt: number;
+}
+
+export type GroupBoundary = BoundaryMode | "inherit";
+
+const BOUNDARY_RANK: Record<BoundaryMode, number> = { off: 0, confirm: 1, strict: 2 };
+
+/** The boundary mode an agent works under in a group. */
+export function memberBoundary(group: Pick<GroupProfile, "boundary">, own: BoundaryMode | undefined): BoundaryMode {
+  const agent = own ?? "off";
+  if (group.boundary === "inherit") return agent;
+  if (group.boundary) return group.boundary;
+  return BOUNDARY_RANK[agent] >= BOUNDARY_RANK.confirm ? agent : "confirm";
 }
 
 /** A group as edited in the browser (the server keeps `workspaceCreated`). */
@@ -106,7 +122,7 @@ export interface GroupSummary {
   extraWorkspaces?: WorkspaceGrant[];
   memberWorkspaces?: boolean;
   skills?: string[];
-  boundary?: BoundaryMode;
+  boundary?: GroupBoundary;
 }
 
 export function isGroupId(id: unknown): id is string {
@@ -200,7 +216,8 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     }
   }
 
-  if (input.boundary !== undefined && input.boundary !== null && !BOUNDARY_MODES.includes(input.boundary as BoundaryMode)) {
+  if (input.boundary !== undefined && input.boundary !== null && input.boundary !== ""
+    && input.boundary !== "inherit" && !BOUNDARY_MODES.includes(input.boundary as BoundaryMode)) {
     throw new Error("边界模式无效。");
   }
 
@@ -221,7 +238,7 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     ...(extraWorkspaces.length ? { extraWorkspaces } : {}),
     ...(input.memberWorkspaces === true ? { memberWorkspaces: true } : {}),
     ...(skills.length ? { skills } : {}),
-    ...(input.boundary ? { boundary: input.boundary as BoundaryMode } : {}),
+    ...(input.boundary ? { boundary: input.boundary as GroupBoundary } : {}),
     createdAt: typeof input.createdAt === "number" && Number.isFinite(input.createdAt) ? input.createdAt : Date.now(),
   };
 }
