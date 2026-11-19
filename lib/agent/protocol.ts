@@ -11,7 +11,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-config";
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
-import type { WorkspaceSummary } from "../workspace/workspace-config";
+import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-config";
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
@@ -168,6 +168,8 @@ export interface AgentSummary {
   group?: { id: string; name: string; agentId: string };
   /** The workspaces it works with (the primary one first). */
   workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
+  /** How strictly it is kept to its workspaces. */
+  boundary: BoundaryMode;
 }
 
 /** An application window on a shared desktop, in desktop pixels, with the agents it belongs to. */

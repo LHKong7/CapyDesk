@@ -95,6 +95,10 @@ export function Workspace() {
 
   const profile = state?.profile;
   const summary = agents?.find((item) => item.id === selectedId);
+  // The agent (or a member of the open group) is kept to its workspaces, which the sandbox can't enforce here.
+  const bounded = inGroup && !showingMember
+    ? (agents ?? []).some((item) => item.group?.id === hub.group?.id && item.boundary !== "off")
+    : summary?.boundary !== undefined && summary.boundary !== "off";
   const own = (agents ?? []).filter((item) => !item.group);
   const panelWorkspaces = useMemo(() => {
     if (groupSummary && !showingMember) {
@@ -210,11 +214,12 @@ export function Workspace() {
         />
       </div>
       <aside
-        className={`h-full w-full shrink-0 border-r border-white/10 md:w-[420px] ${
-          mobileView === "chat" ? "block" : "hidden"
-        } ${chatOpen ? "md:block" : "md:hidden"}`}
+        className={`h-full w-full shrink-0 flex-col border-r border-white/10 md:w-[420px] ${
+          mobileView === "chat" ? "flex" : "hidden"
+        } ${chatOpen ? "md:flex" : "md:hidden"}`}
       >
-        {chat}
+        {!hub.sandbox && bounded && <SandboxBanner group={inGroup && !showingMember} />}
+        <div className="min-h-0 flex-1">{chat}</div>
       </aside>
       <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex`}>
         <RightTabs current={rightTab} onPick={setRightTab} />
@@ -334,6 +339,26 @@ export function Workspace() {
         <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} showSnapshots={hub.versions} onClose={() => setDialog(null)} />
       )}
     </div>
+  );
+}
+
+/** bubblewrap can't run on this server: shell commands of bounded agents aren't confined. */
+function SandboxBanner({ group }: { group: boolean }) {
+  return (
+    <details className="shrink-0 border-b border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-100">
+      <summary className="cursor-pointer">
+        沙箱不可用：{group ? "成员的" : "这个 agent 的"}终端命令不受工作区限制，能读到 API Key 和其他 agent 的会话。文件工具的边界仍然有效。
+      </summary>
+      <div className="mt-1.5 space-y-1 text-amber-100/80">
+        <p>终端命令靠 bubblewrap（bwrap）隔离。在服务器上运行 <code>npm run desktop:doctor</code> 查看原因：</p>
+        <ul className="list-disc space-y-0.5 pl-4">
+          <li>没有安装：<code>sudo apt-get install bubblewrap</code></li>
+          <li>在 Docker 里：容器需要 <code>--security-opt seccomp=unconfined</code>（有 AppArmor 时再加 <code>--security-opt apparmor=unconfined</code>）</li>
+          <li>Ubuntu 23.10 以后的主机默认限制用户命名空间，见 README 的“Sandbox”一节</li>
+        </ul>
+        <p>改好后重启 anywhere 服务。严格模式下，没有沙箱时每条命令都需要你批准。</p>
+      </div>
+    </details>
   );
 }
 

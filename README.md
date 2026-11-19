@@ -156,6 +156,27 @@ the settings show that commands aren't sandboxed. Apps opened on the desktop
 are never sandboxed, so with a boundary every `open_app` asks first; for real
 isolation still run anywhere as a dedicated user, in a container or a VM.
 
+#### Sandbox
+
+The sandbox is [bubblewrap](https://github.com/containers/bubblewrap), which
+needs unprivileged user namespaces. `npm run desktop:doctor` says whether it
+can run; when it can't, the chat shows an amber banner for every agent with a
+boundary. Common causes:
+
+- **Not installed**: `sudo apt-get install bubblewrap` (the Ubuntu installer
+  script does this).
+- **Docker**: the default seccomp profile blocks creating namespaces. Run the
+  container with `--security-opt seccomp=unconfined`, and on hosts using
+  AppArmor also `--security-opt apparmor=unconfined`. Both loosen the
+  container's own confinement, so prefer a dedicated VM if that matters.
+- **Ubuntu 23.10 and later**: AppArmor restricts unprivileged user
+  namespaces. Either give `bwrap` an AppArmor profile that allows them, or
+  turn the restriction off with
+  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` (for every
+  program, so a profile is the tighter fix).
+
+Restart the anywhere server afterwards; it checks once when it starts.
+
 The file panel shows who changed each file last (an agent, a group member, or
 you) and refreshes when agents change files; tool cards name files as
 "workspace / path". When two agents work on the same file, an agent that wants

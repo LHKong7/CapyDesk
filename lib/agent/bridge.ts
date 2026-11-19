@@ -262,6 +262,7 @@ export class AgentBridge {
       workspaces: profile.workspaces
         ? [{ id: profile.workspaces.primary, access: "write" as const, primary: true }, ...(profile.workspaces.extra ?? [])]
         : profile.cwd ? [] : [{ id: HOME_WORKSPACE_ID, access: "write" as const, primary: true }],
+      boundary: profile.boundary ?? "off",
       usage: meta.usage,
       running: this.processAlive,
       pendingRestart: Boolean(meta.pendingRestart),

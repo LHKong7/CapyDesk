@@ -142,7 +142,7 @@ async function main() {
       }
       // bubblewrap may be installed but unable to run (containers often forbid user namespaces).
       if (deps.some((dep) => dep.name === "bwrap" && dep.path) && !sandboxAvailable()) {
-        console.log("! bwrap is installed but can't create a sandbox here (user namespaces not allowed);\n  shell commands of agents kept to their workspaces run unsandboxed.");
+        console.log("! bwrap is installed but can't create a sandbox here (user namespaces not allowed);\n  shell commands of agents kept to their workspaces run unsandboxed. See README → Sandbox.");
       }
       const ok =
         deps.every((dep) => dep.kind !== "required" || dep.path) &&
