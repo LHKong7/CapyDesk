@@ -30,6 +30,8 @@ node --import tsx --test scripts/test-history-store.ts                          
 node --import tsx --test --test-name-pattern "cursor" scripts/test-history-store.ts  # one test
 ```
 
+`node --import tsx scripts/verify-pi-team.ts` checks the pi behaviors the Agent Team design relies on (extension commands over RPC, `sendMessage` delivery, `get_last_assistant_text`, the `tool_call` hook, bubblewrap) against the installed pi with a scripted in-process model; re-run it after upgrading pi.
+
 A new test file only runs in CI-style checks if it matches a script: `test:history` globs `scripts/test-history-*.ts` and `test:agents` globs `scripts/test-agent-*.ts`, while `test:memory` and `test:providers` list their files explicitly in `package.json`.
 
 The README asks for `lint`, `test:providers`, `test:memory`, `test:history` and `test:agents` before a deployment.

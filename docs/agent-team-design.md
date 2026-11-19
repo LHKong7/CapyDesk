@@ -81,8 +81,9 @@ pi 的 RPC 本身只能发用户消息，而其他成员的话不应该被当成
 1. 服务器给成员实例发 RPC `prompt`，内容是扩展命令 `/anywhere-group-sync`。pi 文档写明：扩展命令**即使 agent 正在工作也会立即执行**，不进入对话。
 2. 命令通过已有的扩展对话框通道（与共享桌面请求相同，`DESKTOP_TITLE_PREFIX` 那一套，改名为通用的“服务器请求”通道）向服务器取回待投递的群消息。服务器记下这个成员已投递到哪一条，所以同一条消息不会投递两次。
 3. 扩展用 `pi.sendMessage({ customType: "anywhere-group", content, display: true, details }, …)` 放进会话：
-   - 只是让它知道：`deliverAs: "nextTurn"`，不触发回答，和下一条用户消息一起交给模型；
-   - @ 它的成员消息：`triggerTurn: true`，空闲时立即开始一轮；正在工作时 `deliverAs: "followUp"`，等这一轮结束再处理。
+   - 只是让它知道：不带 `triggerTurn`，空闲时立即写进会话（排在下一条用户消息之前），工作中则排在这一轮之后，都不触发回答。（T0 验证：`deliverAs: "nextTurn"` 会排在下一条用户消息**之后**，所以不用它。）
+   - @ 它的成员消息：`triggerTurn: true, deliverAs: "followUp"`，空闲时立即开始一轮，正在工作时等这一轮结束再处理。
+   - pi 在扩展命令执行完之后才回答这条 `prompt`（`disposition: "handled"`），所以服务器等到这个回答再发用户消息，就能保证上下文在前。
 
 多条错过的消息合并成一条，格式类似：
 
@@ -323,6 +324,19 @@ agent 配置里的 `workspaces`（主工作区和附加工作区的 id 及读写
 6. 扩展的 `tool_call` 钩子能拿到 read、write、edit、grep、find、ls 的路径参数，拦截时的原因会作为工具结果交给模型（pi 的 `protected-paths` 示例就是这样做的）。
 7. bubblewrap 在目标 Ubuntu 上能用（需要非特权用户命名空间；在 Docker 里可能被默认策略禁止），在 tmux 的 Agent 终端里运行正常，每条命令的额外耗时可以接受。
 8. 严格模式的沙箱主目录下，常用工具（git、npm、pip、python）能正常工作。
+
+### T0 验证结果
+
+`scripts/verify-pi-team.ts` 用进程内的脚本模型（不需要 API Key）对已安装的 pi 逐项检查，升级 pi 后重跑即可；bubblewrap 部分需要装有 `bwrap`。pi 1.5.2、Ubuntu 24.04 上的结论：
+
+1. **通过**。扩展命令经 RPC `prompt` 发送时返回 `disposition: "handled"`，不留用户消息，空闲时也不开始一轮；agent 工作中发送也立即执行（在这一轮结束前就收到回答）。
+2. **部分不同，已改设计**。`triggerTurn: true` 空闲时立即开始一轮；`deliverAs: "followUp"` 在工作中排到这一轮之后。但 `deliverAs: "nextTurn"` 的消息排在下一条用户消息**之后**交给模型；改为不带 `triggerTurn` 发送：空闲时立即写进会话，排在下一条用户消息之前（见“投递”）。
+3. **通过**。投递的消息有 `message_start`/`message_end`（`role: "custom"`），`transcript.ts` 照常显示；`history-store.ts` 从会话文件里读回 `custom_message`，命令本身不出现在历史里。
+4. **通过，返回值有差别**。一轮以文字结束时取到最后那段文字；最后一条回答没有文字时，返回的 `text` 是 `undefined` 而不是 `null`，按“没有文字”处理即可。
+5. **由代码保证**。“本次会话都允许”保存在扩展进程的内存里（`agent/approval.ts` 的 `sessionAllowed`），两个 pi 进程互不影响；审批模式每次从设置文件重读，两个进程一致，符合设计。
+6. **通过**。`tool_call` 钩子的 `event.input.path` 就是 read、write、edit、grep、ls 的路径参数（模型给的原样，可能是相对路径或 `~`）；find 不给 `path` 时为空，表示工作目录。返回 `{ block: true, reason }` 后，这次调用成为错误的工具结果，`reason` 交给模型。
+7. **通过**。bubblewrap 0.9.0 以 root 和普通用户运行都可以（本机允许非特权用户命名空间），每条命令约 5–10 ms。注意挂载顺序：后挂的目录会盖住先挂的子目录，所以先隐藏（`--tmpfs`）上级目录，再把授权的目录挂回来。命令文件在 Agent 终端的任务目录里，而任务目录在被隐藏的状态目录下：只把这一个命令文件只读挂进沙箱，**不能**挂整个任务目录（里面的 FIFO 在只读挂载下仍可写，沙箱里的命令可以借它让 runner 在沙箱外执行命令）。
+8. **通过**。`HOME` 指向沙箱主目录、`/tmp` 换成 agent 自己的临时目录后，git、npm、pip、python 都能正常工作。
 
 ## 待决定的问题
 
