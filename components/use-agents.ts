@@ -25,7 +25,11 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 export type RequestMessage =
   | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
   | Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "group_new_topic" | "load_group_history" }>
+  | Extract<ClientMessage, { type: "list_providers" | "provider_login" | "provider_logout" }>
   | WorkspaceRequest;
+
+/** What a provider login started in this tab asks or tells (lib/agent/protocol.ts). */
+export type LoginMessage = Extract<ServerMessage, { type: "provider_login_prompt" | "provider_login_prompt_closed" | "provider_login_event" }>;
 
 /** The group open in this tab. */
 export interface GroupView {
@@ -90,6 +94,8 @@ export interface AgentsConnection {
   request<T = unknown>(message: WithoutRequestId<RequestMessage>): Promise<T>;
   /** Send any message, e.g. an approval for another agent or an agent change. */
   sendRaw(message: ClientMessage): boolean;
+  /** Receive the prompts and notices of provider logins started in this tab. */
+  onLogin(listener: (message: LoginMessage) => void): () => void;
   /** Create an agent and select it once the server confirms. */
   createAgent(profile: AgentProfileInput): boolean;
   duplicateAgent(agentId: string): boolean;
@@ -130,6 +136,7 @@ export function useAgents(): AgentsConnection {
   const groupRef = useRef<string | null>(null);
   /** Requests waiting for their reply, by request id. */
   const replies = useRef(new Map<string, { resolve: (data: unknown) => void; reject: (error: Error) => void }>());
+  const loginListeners = useRef(new Set<(message: LoginMessage) => void>());
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryView>(EMPTY_HISTORY_VIEW);
@@ -287,6 +294,11 @@ export function useAgents(): AgentsConnection {
           case "error":
             if (!message.agentId || message.agentId === selectedRef.current) setError(message.message);
             return;
+          case "provider_login_prompt":
+          case "provider_login_prompt_closed":
+          case "provider_login_event":
+            for (const listener of loginListeners.current) listener(message);
+            return;
         }
         // Everything else belongs to one agent; drop late messages from a previously selected one.
         if ((message.agentId ?? DEFAULT_AGENT_ID) !== selectedRef.current) return;
@@ -393,6 +405,13 @@ export function useAgents(): AgentsConnection {
       : latest);
   }, [group, request]);
 
+  const onLogin = useCallback((listener: (message: LoginMessage) => void) => {
+    loginListeners.current.add(listener);
+    return () => {
+      loginListeners.current.delete(listener);
+    };
+  }, []);
+
   const clearError = useCallback(() => setError(null), []);
   const browseHistory = useCallback(() => historyRef.current?.browse(), []);
   const loadEarlierHistory = useCallback(() => historyRef.current?.earlier(), []);
@@ -422,6 +441,7 @@ export function useAgents(): AgentsConnection {
     loadEarlierGroupMessages,
     request,
     sendRaw,
+    onLogin,
     createAgent,
     duplicateAgent,
   };

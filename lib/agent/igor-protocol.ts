@@ -148,3 +148,34 @@ export interface InjectedMessage {
  * `followUp` — idle: starts a run; working: handled after the current run.
  */
 export type InjectDelivery = "context" | "followUp";
+
+// --- providers and logins (the model gateway, shown on the settings page) -------
+
+/** A model provider as the settings page lists it (from pi's ModelRuntime in the model gateway). */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  /** API-key auth: its name, and whether it has a setup flow of its own (prompts for extra fields such as a region). */
+  apiKey: { name: string; setup: boolean } | null;
+  /** Subscription sign-in, when the provider offers it. */
+  oauth: { name: string } | null;
+  configured: boolean;
+  /** Where the credential comes from: "stored", "environment", "models_json_key", … */
+  source: string | null;
+  /** Signed in with OAuth (a subscription) rather than a key. */
+  oauthActive: boolean;
+  /** Chat models it offers. */
+  models: number;
+}
+
+/** A question a provider's setup or sign-in flow asks (pi-ai's AuthPrompt). */
+export type LoginPrompt =
+  | { type: "text" | "secret" | "manual_code"; message: string; placeholder?: string }
+  | { type: "select"; message: string; options: { id: string; label: string; description?: string }[] };
+
+/** What a setup or sign-in flow tells the user along the way (pi-ai's AuthEvent). */
+export type LoginEvent =
+  | { type: "info"; message: string; links?: { url: string; label?: string }[] }
+  | { type: "auth_url"; url: string; instructions?: string }
+  | { type: "device_code"; userCode: string; verificationUri: string; expiresInSeconds?: number }
+  | { type: "progress"; message: string };

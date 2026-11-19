@@ -28,6 +28,8 @@ import {
   stopDedicatedDesktop,
 } from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
+import { ModelGateway } from "./model-gateway";
+import { piAgentDir } from "./settings";
 import {
   AdmitCancelled,
   availableMemory,
@@ -147,6 +149,10 @@ export class AgentRegistry implements AgentHub {
   /** Agent Team groups and their members' instances. */
   readonly groups: GroupManager;
   private readonly media: HistoryMedia;
+  /** Igor's model gateway: pi's ModelRuntime for every agent, and the settings page's providers and logins. */
+  readonly gateway: ModelGateway;
+  /** Provider logins in progress and the tab that started each. */
+  private readonly logins = new Map<string, AgentClient>();
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -180,6 +186,7 @@ export class AgentRegistry implements AgentHub {
       this.add(this.upgrade(profile));
     }
     this.media = new HistoryMedia(this.stateDir);
+    this.gateway = new ModelGateway({ stateDir: this.stateDir, igorDir: piAgentDir(this.stateDir), version: appVersion(), log: this.log });
     this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
     this.groups.upgrade();
     for (const group of this.groups.groups()) void this.syncInstances(group, []);
@@ -209,6 +216,7 @@ export class AgentRegistry implements AgentHub {
         this.lease.release(id);
         void this.snapshotRun(id);
       },
+      onCredentialsSaved: () => void this.gateway.credentialsChanged(),
       prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
       ...(member
@@ -629,6 +637,25 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "list_providers":
+      case "provider_login":
+      case "provider_logout": {
+        if (!client) return;
+        try {
+          const data = await this.providerRequest(message, client);
+          client.send({ type: "reply", requestId: message.requestId, data });
+        } catch (error) {
+          client.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "provider_login_answer":
+        // Only the tab that started a login may answer it.
+        if (client && this.logins.get(message.loginId) === client) this.gateway.answer(message.loginId, message.promptId, message.value);
+        return;
+      case "provider_login_cancel":
+        if (client && this.logins.get(message.loginId) === client) this.gateway.cancelLogin(message.loginId);
+        return;
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -1015,6 +1042,45 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  /** Providers and their logins, through the model gateway. */
+  private async providerRequest(
+    message: Extract<ClientMessage, { type: "list_providers" | "provider_login" | "provider_logout" }>,
+    client: AgentClient,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "list_providers":
+        return { providers: await this.gateway.providers() };
+      case "provider_login": {
+        if (this.logins.has(message.loginId)) throw new Error("这个登录已经在进行中。");
+        this.logins.set(message.loginId, client);
+        const { loginId } = message;
+        try {
+          await this.gateway.login(loginId, message.providerId, message.authType, {
+            prompt: (promptId, prompt) => client.send({ type: "provider_login_prompt", loginId, promptId, prompt }),
+            promptClosed: (promptId) => client.send({ type: "provider_login_prompt_closed", loginId, promptId }),
+            event: (event) => client.send({ type: "provider_login_event", loginId, event }),
+          });
+        } finally {
+          this.logins.delete(loginId);
+        }
+        await this.credentialsChanged();
+        return { providers: await this.gateway.providers() };
+      }
+      case "provider_logout": {
+        const providers = await this.gateway.logout(message.providerId);
+        await this.credentialsChanged();
+        return { providers };
+      }
+    }
+  }
+
+  /** Stored credentials changed: every agent picks up the new model list. */
+  private async credentialsChanged() {
+    await Promise.all([...this.bridges.values()].map((bridge) => bridge.credentialsChanged().catch((error) => {
+      this.log(`agent ${bridge.id} could not pick up new credentials: ${(error as Error).message}`);
+    })));
+  }
+
   private async skillRequest(
     message: Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>,
   ): Promise<unknown> {
@@ -1376,6 +1442,17 @@ export class AgentRegistry implements AgentHub {
     this.lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
+    await this.gateway.stop();
+  }
+}
+
+/** anywhere's version (package.json), for Igor's User-Agent. */
+function appVersion(): string {
+  try {
+    const value = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8")).version;
+    return typeof value === "string" ? value : "0.0.0";
+  } catch {
+    return "0.0.0";
   }
 }
 

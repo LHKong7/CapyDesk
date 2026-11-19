@@ -13,6 +13,7 @@ import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-confi
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-config";
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
+import type { LoginEvent, LoginPrompt } from "./igor-protocol";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -287,7 +288,23 @@ export type ClientMessage =
   /** A .zip with one skill or a single SKILL.md, base64-encoded. */
   | { type: "upload_skill"; requestId: string; filename: string; data: string }
   | WorkspaceRequest
-  | GroupClientMessage;
+  | GroupClientMessage
+  | ProviderClientMessage;
+
+/**
+ * Model providers, through the model gateway (pi's ModelRuntime). Requests
+ * with a requestId get a `reply`; a login's prompts and notices go to the tab
+ * that started it.
+ */
+export type ProviderClientMessage =
+  /** Reply `{ providers: ProviderInfo[] }`. */
+  | { type: "list_providers"; requestId: string }
+  /** Run the provider's own setup (`api_key`) or sign-in (`oauth`) flow; the reply comes when it is done. */
+  | { type: "provider_login"; requestId: string; loginId: string; providerId: string; authType: "api_key" | "oauth" }
+  | { type: "provider_login_answer"; loginId: string; promptId: string; value: string }
+  | { type: "provider_login_cancel"; loginId: string }
+  /** Remove the stored credential. Reply `{ providers }`. */
+  | { type: "provider_logout"; requestId: string; providerId: string };
 
 /** Agent Team groups. Requests with a requestId get a `reply`. */
 export type GroupClientMessage =
@@ -384,6 +401,12 @@ export type ServerMessage =
   | { type: "group_snapshot"; groupId: string; messages: GroupMessage[]; hasEarlier: boolean }
   /** A new message in the group this tab opened. */
   | { type: "group_message"; groupId: string; message: GroupMessage }
+  /** A provider login asks something (answer with provider_login_answer). */
+  | { type: "provider_login_prompt"; loginId: string; promptId: string; prompt: LoginPrompt }
+  /** A provider login's question is no longer needed (answered another way). */
+  | { type: "provider_login_prompt_closed"; loginId: string; promptId: string }
+  /** A provider login tells the user something (a link to open, a device code, progress). */
+  | { type: "provider_login_event"; loginId: string; event: LoginEvent }
   /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
   | { type: "reply"; requestId: string; error?: string; data?: unknown };
 

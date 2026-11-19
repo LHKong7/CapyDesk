@@ -114,6 +114,8 @@ interface BridgeOptions {
   onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null }) => void;
   /** The agent started working (a run began). */
   onRunStarted?: () => void;
+  /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
+  onCredentialsSaved?: () => void;
 }
 
 export interface BridgeGroup {
@@ -140,6 +142,7 @@ export class AgentBridge {
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
   private readonly onSettled?: BridgeOptions["onSettled"];
   private readonly onRunStarted?: () => void;
+  private readonly onCredentialsSaved?: () => void;
   private _group: BridgeGroup | undefined;
   /** The session's totals when last read: a run's usage is the difference. */
   private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
@@ -170,6 +173,7 @@ export class AgentBridge {
     this._group = options.group;
     this.onSettled = options.onSettled;
     this.onRunStarted = options.onRunStarted;
+    this.onCredentialsSaved = options.onCredentialsSaved;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -326,6 +330,15 @@ export class AgentBridge {
     } else {
       await this.restartPi();
     }
+  }
+
+  /**
+   * Stored credentials changed (a provider login on the settings page): pick
+   * up the new model list. pi reads credentials when it starts, so it restarts
+   * (after the current run); a stopped agent picks them up when it starts.
+   */
+  async credentialsChanged() {
+    await this.requestRestart();
   }
 
   /** Stop pi to free memory if the agent is idle. The conversation resumes on the next message. */
@@ -937,6 +950,7 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改 API Key。");
         }
         saveApiKey(message.provider, message.key);
+        this.onCredentialsSaved?.();
         this.notify("info", `已保存 ${message.provider} 的 API Key，正在重启 Agent…`);
         await this.restartPi();
         return;
@@ -946,6 +960,7 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改服务商。");
         }
         const config = saveCustomProvider(message.config);
+        this.onCredentialsSaved?.();
         writeAgentSettings({ model: { provider: config.provider, id: config.modelId } }, this.paths.settingsFile);
         this.setMeta({ customProviders: readCustomProviders() });
         this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
