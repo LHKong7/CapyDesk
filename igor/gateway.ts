@@ -48,9 +48,12 @@ if (!socketPath) {
 // IGOR_OFFLINE is pi's PI_OFFLINE under Igor's name; ModelRuntime reads the latter.
 if (process.env.IGOR_OFFLINE && process.env.PI_OFFLINE === undefined) process.env.PI_OFFLINE = process.env.IGOR_OFFLINE;
 
-/** Igor's own client identity (not pi's): its User-Agent, no attribution headers. */
+/**
+ * Igor's own client identity (not pi's): its User-Agent, no attribution headers.
+ * The User-Agent has pi-ai's "detailed" format (`node/` + process.version, e.g. "node/v22.1.0").
+ */
 const IDENTITY = {
-  userAgent: { custom: `Igor/${version} (${process.platform}; node/${process.versions.node}; ${process.arch})` },
+  userAgent: { custom: `Igor/${version} (${process.platform}; node/${process.version}; ${process.arch})` },
   attribution: null,
 };
 

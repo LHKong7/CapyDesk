@@ -133,10 +133,14 @@ export class ModelGateway {
     });
     this.child = child;
     await child.start();
+    // A pending start timeout would keep the server (or a test) alive for a minute after the gateway is up.
+    let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       child.ready,
-      new Promise((_, reject) => setTimeout(() => reject(new Error("The model gateway did not start in time.")), 60_000)),
-    ]);
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("The model gateway did not start in time.")), 60_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
     for (const [token, identity] of this.tokens) {
       await child.send({ type: "register_token", token, ...identity });
     }

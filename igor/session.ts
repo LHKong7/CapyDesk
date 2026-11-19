@@ -22,6 +22,7 @@ import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from ".
 import { SessionFile, type SessionEntry } from "./session-file";
 import { readIgorSettings, type IgorSettings } from "./settings";
 import { expandSkillCommand, loadSkills, type Skill } from "./skills";
+import type { ProcessedImage } from "./tools/images";
 import { createBuiltinTools } from "./tools/index";
 import { DEFAULT_IMAGE_LIMITS, type ImageResizeLimits, type TerminalBackend, type ToolContext, type ToolDef, type ToolResult } from "./tools/types";
 
@@ -41,8 +42,8 @@ export interface SessionDeps {
   log?(message: string): void;
   /** Transform the context sent to the model (screenshot pruning). */
   transformContext?(messages: AgentMessage[]): AgentMessage[];
-  /** Resize a new image for the model; default: unchanged. */
-  normalizeImage?(image: ImageContent, limits: ImageResizeLimits): Promise<ImageContent>;
+  /** Fit a new image to the model's limits, with notes for the prompt (igor/tools/images.ts); default: unchanged. */
+  normalizeImage?(image: ImageContent, limits: ImageResizeLimits): Promise<ProcessedImage>;
   /** Sleep that the run's abort cuts short (tests replace it). */
   sleep?(ms: number, signal: AbortSignal): Promise<void>;
 }
@@ -363,6 +364,7 @@ export class AgentSession implements ModuleSession {
           ...(model.reasoning && this.thinking !== "off" ? { reasoning: this.thinking } : {}),
         }, abort);
       },
+      thinkingLevel: () => (this.requireModel().reasoning ? this.thinking : "off"),
       transformContext: (messages) => {
         let visible = this.deps.transformContext ? this.deps.transformContext(messages) : messages;
         if (this.settingsCache.images.blockImages) visible = withoutImages(visible);
@@ -596,7 +598,8 @@ export class AgentSession implements ModuleSession {
       igorDir: this.config.paths.igorDir, dirs: this.config.skills.dirs, installed: this.config.skills.installed,
     }).skills);
     const normalized = await this.normalizeImages(images ?? []);
-    const message = this.userMessage(expanded, normalized);
+    // The images' notes (original size, conversion, left out) follow the prompt, as pi writes them.
+    const message = this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);
     if (this.run) {
       if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
       (behavior === "steer" ? this.steering : this.followUps).push({ message, text });
@@ -608,10 +611,26 @@ export class AgentSession implements ModuleSession {
     return "started";
   }
 
-  private async normalizeImages(images: ImageContent[]): Promise<ImageContent[]> {
-    if (!images.length || !this.deps.normalizeImage || !this.settingsCache.images.autoResize) return images;
+  /**
+   * New images as pi's `_normalizePromptImages`: each fitted to the model's
+   * limits, its notes collected for the prompt; one that cannot be fitted is
+   * left out and only its note stays.
+   */
+  private async normalizeImages(images: ImageContent[]): Promise<{ images: ImageContent[]; hints: string[] }> {
+    if (!images.length || !this.deps.normalizeImage || !this.settingsCache.images.autoResize) return { images, hints: [] };
     const limits = this.imageLimits();
-    return Promise.all(images.map((image) => this.deps.normalizeImage!(image, limits).catch(() => image)));
+    const unchanged = (image: ImageContent): ProcessedImage => ({ ok: true, data: image.data, mimeType: image.mimeType, hints: [] });
+    const processed = await Promise.all(images.map((image) => this.deps.normalizeImage!(image, limits).catch(() => unchanged(image))));
+    const result = { images: [] as ImageContent[], hints: [] as string[] };
+    for (const item of processed) {
+      if (!item.ok) {
+        result.hints.push(item.message);
+        continue;
+      }
+      result.images.push({ type: "image", data: item.data, mimeType: item.mimeType });
+      result.hints.push(...item.hints);
+    }
+    return result;
   }
 
   /**

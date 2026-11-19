@@ -6,7 +6,7 @@
  * names. Failures are thrown as errors (the loop turns them into error
  * results the model reads), or returned with `isError: true` to keep `details`.
  */
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent, Tool } from "@earendil-works/pi-ai";
 
 export interface ToolResult<D = unknown> {
   content: (TextContent | ImageContent)[];
@@ -91,6 +91,12 @@ export interface ToolDef<P = any, D = unknown> {
   /** What the model reads about the tool. */
   description: string;
   parameters: JsonSchema;
+  /**
+   * Whether providers may constrain the model's arguments to the schema
+   * (pi-ai's `Tool.constrainedSampling`); pi's read, bash, edit and write
+   * prefer strict JSON schemas.
+   */
+  constrainedSampling?: Tool["constrainedSampling"];
   /** One line for the system prompt's tools section. */
   promptSnippet?: string;
   /** Lines for the system prompt's rules section. */

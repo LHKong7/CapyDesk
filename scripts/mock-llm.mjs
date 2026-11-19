@@ -12,7 +12,9 @@
  * In the chat:
  *   - send "演示" (or "demo") for a guided tour that uses every desktop tool;
  *   - send `PLAN: [{"tool":"bash","args":{"command":"ls"}}, {"say":"done"}]`
- *     to script exact steps ({"tool", "args", "note"?} or {"say"}). When the
+ *     to script exact steps ({"tool", "args", "note"?} or {"say"}; a step
+ *     {"tools": [{"tool", "args"}, …], "note"?} makes several tool calls in
+ *     one reply, which run in parallel). When the
  *     message holds several plans (a group member's delivered messages), the
  *     last one wins; a plan quoted inside another plan's text is not counted,
  *     so `{"say":"@开发者 PLAN: [...]"}` scripts what the next member does;
@@ -170,8 +172,15 @@ function nextStep(messages) {
     return { say: HELP_REPLY };
   }
   const done = messages.slice(lastUser + 1).filter((m) => m.role === "tool").length;
-  const tools = steps.filter((s) => s.tool);
-  return tools[done] ?? steps.find((s) => s.say) ?? { say: "完成。" };
+  // Each tool result counts; a step with several calls ("tools") is done when all its results are in.
+  let seen = 0;
+  for (const step of steps) {
+    const calls = step.tools?.length ?? (step.tool ? 1 : 0);
+    if (!calls) continue;
+    if (seen === done) return step;
+    seen += calls;
+  }
+  return steps.find((s) => s.say) ?? { say: "完成。" };
 }
 
 const usage = { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 };
@@ -210,13 +219,18 @@ function replyText(res, text) {
 }
 
 function replyTool(res, step) {
-  const id = `call_${Math.random().toString(36).slice(2, 10)}`;
-  const args = JSON.stringify(step.args ?? {});
+  const calls = (step.tools ?? [step]).flatMap((call, index) => {
+    const id = `call_${Math.random().toString(36).slice(2, 10)}`;
+    const args = JSON.stringify(call.args ?? {});
+    return [
+      chunk({ tool_calls: [{ index, id, type: "function", function: { name: call.tool, arguments: "" } }] }),
+      ...pieces(args, 24).map((p) => chunk({ tool_calls: [{ index, function: { arguments: p } }] })),
+    ];
+  });
   stream(res, [
     chunk({ role: "assistant", content: "" }),
     ...pieces(step.note ?? "", 4).map((p) => chunk({ content: p })),
-    chunk({ tool_calls: [{ index: 0, id, type: "function", function: { name: step.tool, arguments: "" } }] }),
-    ...pieces(args, 24).map((p) => chunk({ tool_calls: [{ index: 0, function: { arguments: p } }] })),
+    ...calls,
     chunk({}, "tool_calls", { usage }),
   ]);
 }
@@ -309,8 +323,9 @@ http
       }
 
       const step = nextStep(messages);
-      log(step.tool ? `tool: ${step.tool} ${JSON.stringify(step.args ?? {}).slice(0, 80)}` : "text reply");
-      if (step.tool) replyTool(res, step);
+      const calls = step.tools ?? (step.tool ? [step] : []);
+      log(calls.length ? `tool: ${calls.map((call) => `${call.tool} ${JSON.stringify(call.args ?? {}).slice(0, 80)}`).join(", ")}` : "text reply");
+      if (calls.length) replyTool(res, step);
       else replyText(res, step.say);
     });
   })

@@ -163,7 +163,7 @@ export function diffSections(previous: Record<string, string>, next: Record<stri
 }
 
 export function toolDeclaration(tool: ToolDef): Tool {
-  return toToolDeclaration({ name: tool.name, description: tool.description, parameters: tool.parameters });
+  return toToolDeclaration({ name: tool.name, description: tool.description, parameters: tool.parameters, constrainedSampling: tool.constrainedSampling });
 }
 
 /**

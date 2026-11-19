@@ -42,6 +42,8 @@ export interface LoopHooks {
   model(): Model<Api>;
   /** Stream one model reply for this context. */
   stream(context: Context, signal: AbortSignal): LlmStream;
+  /** The thinking level the next request asks for ("off" without reasoning); recorded on the reply, as pi's loop does. */
+  thinkingLevel?(): string;
   /** Prune or rewrite the context sent to the model (screenshot pruning). Never throws. */
   transformContext?(messages: AgentMessage[]): AgentMessage[];
   /**
@@ -146,6 +148,7 @@ export async function runLoop(messages: AgentMessage[], prompts: AgentMessage[],
 async function streamReply(messages: AgentMessage[], hooks: LoopHooks, signal: AbortSignal): Promise<AssistantMessage> {
   const visible = hooks.transformContext ? hooks.transformContext(messages) : messages;
   const context: Context = { messages: convertToLlm(visible) };
+  const thinkingLevel = hooks.thinkingLevel?.();
   const stream = hooks.stream(context, signal);
   let started = false;
   for await (const event of stream) {
@@ -162,6 +165,8 @@ async function streamReply(messages: AgentMessage[], hooks: LoopHooks, signal: A
     }
   }
   const reply = await stream.result();
+  // AssistantMessage.thinkingLevel: the level the loop requested, whichever way the reply ended.
+  if (thinkingLevel !== undefined) Object.assign(reply, { thinkingLevel });
   if (!started) await hooks.emit({ type: "message_start", message: reply });
   messages.push(reply);
   await hooks.emit({ type: "message_end", message: reply });

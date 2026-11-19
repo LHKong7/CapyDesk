@@ -31,7 +31,7 @@ import type { HostClient, ModuleFactory } from "./modules/types";
 import { releasePrunedScreenshots } from "./pruning";
 import { boundaryRules, sandboxSpec } from "./sandbox";
 import { AgentSession } from "./session";
-import { processImage } from "./tools/images";
+import { processImage, type ProcessedImage } from "./tools/images";
 import type { ImageResizeLimits, TerminalBackend } from "./tools/types";
 
 const out = (record: Json) => writeJsonl(process.stdout, record);
@@ -100,9 +100,9 @@ function createTerminal(config: IgorConfig, rules: BoundaryRules) {
   });
 }
 
-async function normalizeImage(image: ImageContent, limits: ImageResizeLimits): Promise<ImageContent> {
-  const processed = await processImage(Buffer.from(image.data, "base64"), image.mimeType, limits);
-  return processed.ok ? { type: "image", data: processed.data, mimeType: processed.mimeType } : image;
+/** A new image fitted to the model's limits, with pi's notes for the prompt (the session adds them). */
+function normalizeImage(image: ImageContent, limits: ImageResizeLimits): Promise<ProcessedImage> {
+  return processImage(Buffer.from(image.data, "base64"), image.mimeType, limits);
 }
 
 async function init(config: IgorConfig) {

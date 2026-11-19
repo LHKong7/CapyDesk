@@ -31,6 +31,7 @@ export function createWriteTool(): ToolDef<WriteToolInput, undefined> {
         content: { type: "string", description: "Content to write to the file" },
       },
     },
+    constrainedSampling: { type: "json_schema", strict: "prefer" },
     access: "write",
     approval: "review",
     paths: (args) => [{ path: args.path ?? ".", mode: "write" }],

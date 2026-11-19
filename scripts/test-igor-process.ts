@@ -6,7 +6,7 @@
  * lib/agent/history-store.ts.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -58,10 +58,20 @@ after(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+/** Stop a test's Agent Terminal (file tools echo into it) and remove its socket, which tmux leaves behind. */
+function stopTerminal(socket: string) {
+  spawnSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" });
+  fs.rmSync(path.join(process.env.TMUX_TMPDIR || "/tmp", `tmux-${process.getuid?.() ?? 0}`, socket), { force: true });
+}
+
+let terminals = 0;
+
 async function startIgor(approvalMode: "auto" | "user") {
   const work = fs.mkdtempSync(path.join(root, "work-"));
   const profile = defaultAgentProfile();
-  const paths = { ...agentPaths(root, "main"), settingsFile: path.join(work, "agent.json") };
+  // Never main's tmux socket ("anywhere-agent"): a real server on this machine may be using it.
+  const tmuxSocket = `igor-test-${process.pid}-${terminals++}`;
+  const paths = { ...agentPaths(root, "main"), settingsFile: path.join(work, "agent.json"), tmuxSocket };
   fs.writeFileSync(paths.settingsFile, JSON.stringify({ approvalMode }));
   const token = await gateway.issueToken("main");
   const config = buildIgorConfig({
@@ -78,6 +88,10 @@ async function startIgor(approvalMode: "auto" | "user") {
   });
   config.model = { provider: "mock", id: "mock-agent" };
   const igor = new IgorProcess({ cwd: work, env: { ...process.env, NODE_ENV: undefined }, config });
+  const stop = async () => {
+    await igor.stop();
+    stopTerminal(tmuxSocket);
+  };
   const events: Json[] = [];
   const hostRequests: HostRequestRecord[] = [];
   igor.on("event", (event) => events.push(event));
@@ -95,12 +109,12 @@ async function startIgor(approvalMode: "auto" | "user") {
     };
     igor.on("event", listener);
   });
-  return { igor, events, hostRequests, settled, work };
+  return { igor, stop, events, hostRequests, settled, work };
 }
 
 test("a prompt runs through the gateway and the session is readable by history-store", { timeout: 120_000 }, async (t) => {
-  const { igor, events, settled, work } = await startIgor("auto");
-  t.after(() => igor.stop());
+  const { igor, stop, events, settled, work } = await startIgor("auto");
+  t.after(stop);
   const state = await igor.send<Json>({ type: "get_state" });
   assert.equal((state.model as Json).id, "mock-agent");
   const done = settled();
@@ -124,8 +138,8 @@ test("a prompt runs through the gateway and the session is readable by history-s
 });
 
 test("a permission request goes to the server and its answer decides", { timeout: 120_000 }, async (t) => {
-  const { igor, hostRequests, settled, work } = await startIgor("user");
-  t.after(() => igor.stop());
+  const { igor, stop, hostRequests, settled, work } = await startIgor("user");
+  t.after(stop);
   igor.on("host_request", ({ id, request }) => {
     if (request.kind === "permission") igor.respondHost(id, { choice: "deny" });
   });

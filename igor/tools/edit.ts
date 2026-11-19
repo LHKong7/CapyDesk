@@ -98,6 +98,7 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
         },
       },
     },
+    constrainedSampling: { type: "json_schema", strict: "prefer" },
     access: "write",
     approval: "review",
     paths: (args) => [{ path: args.path ?? ".", mode: "write" }],

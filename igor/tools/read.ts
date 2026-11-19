@@ -223,6 +223,7 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
         limit: { type: "number", description: "Maximum number of lines to read" },
       },
     },
+    constrainedSampling: { type: "json_schema", strict: "prefer" },
     access: "read",
     approval: "never",
     paths: (args) => [{ path: args.path ?? ".", mode: "read" }],

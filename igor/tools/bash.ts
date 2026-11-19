@@ -272,6 +272,7 @@ export function createBashTool(): ToolDef<BashToolInput, BashToolDetails | undef
         timeout: { type: "number", description: "Timeout in seconds (optional, no default timeout)" },
       },
     },
+    constrainedSampling: { type: "json_schema", strict: "prefer" },
     executionMode: "sequential",
     access: "exec",
     approval: "review",
