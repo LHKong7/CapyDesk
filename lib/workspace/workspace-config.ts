@@ -49,6 +49,8 @@ export interface WorkspaceInfo {
   path: string;
   /** Record a version snapshot after each agent run (docs: "版本和撤销"). */
   snapshots: boolean;
+  /** Versions older than this many days are dropped (the newest few always stay); 0 keeps them all. Default 30. */
+  keepDays?: number;
   createdAt: number;
   /** The built-in home workspace: not stored, cannot be deleted or renamed. */
   builtin?: boolean;
@@ -60,6 +62,8 @@ export interface WorkspaceInfo {
 export interface WorkspaceSummary extends WorkspaceInfo {
   /** Bytes used, for managed workspaces (measured with a cap; null when unknown). */
   size: number | null;
+  /** Bytes the version history takes (null: none). */
+  historySize: number | null;
   /** Agents and groups that use it. */
   usedBy: { kind: "agent" | "group"; id: string; name: string; access: WorkspaceAccess }[];
 }
@@ -74,6 +78,15 @@ export interface LaunchWorkspace {
 }
 
 export const WORKSPACE_LIMITS = { name: 60, description: 300, extra: 16, upload: 25 * 1024 * 1024 };
+
+/** How long versions are kept, in days (0: always); the newest `MIN_VERSIONS` stay regardless. */
+export const KEEP_DAYS = { default: 30, choices: [7, 30, 90, 365, 0], max: 3650 };
+export const MIN_VERSIONS = 20;
+
+/** A retention setting from the browser or from disk, or undefined when invalid. */
+export function keepDaysValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= KEEP_DAYS.max ? value : undefined;
+}
 
 export function isWorkspaceId(id: unknown): id is string {
   return typeof id === "string" && WORKSPACE_ID.test(id);

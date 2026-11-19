@@ -310,7 +310,8 @@ export type GroupClientMessage =
 export type WorkspaceRequest =
   | { type: "create_workspace"; requestId: string; name: string; description?: string }
   | { type: "attach_workspace"; requestId: string; path: string; name?: string; description?: string }
-  | { type: "update_workspace"; requestId: string; workspaceId: string; name?: string; description?: string; snapshots?: boolean }
+  /** `keepDays`: drop versions older than this (0: keep all); a change prunes right away. */
+  | { type: "update_workspace"; requestId: string; workspaceId: string; name?: string; description?: string; snapshots?: boolean; keepDays?: number }
   | { type: "delete_workspace"; requestId: string; workspaceId: string }
   /** Directories under which folders can be attached (no path), or the subfolders of one. */
   | { type: "browse_roots"; requestId: string; path?: string }

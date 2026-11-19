@@ -17,6 +17,7 @@ import path from "node:path";
 import {
   HOME_WORKSPACE_ID,
   isWorkspaceId,
+  keepDaysValue,
   workspaceText,
   WORKSPACE_LIMITS,
   type LaunchWorkspace,
@@ -141,6 +142,7 @@ export class WorkspaceManager {
           kind,
           path: location,
           snapshots: typeof stored.snapshots === "boolean" ? stored.snapshots : kind === "managed",
+          ...(keepDaysValue(stored.keepDays) !== undefined ? { keepDays: keepDaysValue(stored.keepDays) } : {}),
           ...(isCreatedFor(stored.createdFor) ? { createdFor: { kind: "agent" as const, id: stored.createdFor.id } } : {}),
           createdAt: typeof stored.createdAt === "number" ? stored.createdAt : 0,
         });
@@ -151,9 +153,10 @@ export class WorkspaceManager {
   }
 
   private save(workspace: WorkspaceInfo) {
-    const { id, name, description, kind, snapshots, createdAt, createdFor } = workspace;
+    const { id, name, description, kind, snapshots, keepDays, createdAt, createdFor } = workspace;
     writeJson(path.join(this.recordDir(id), "workspace.json"), {
       id, name, description, kind, ...(kind === "attached" ? { path: workspace.path } : {}), snapshots, createdAt,
+      ...(keepDays !== undefined ? { keepDays } : {}),
       ...(createdFor ? { createdFor } : {}),
     });
   }
@@ -306,7 +309,7 @@ export class WorkspaceManager {
     return workspace;
   }
 
-  update(id: string, input: { name?: unknown; description?: unknown; snapshots?: unknown }): WorkspaceInfo {
+  update(id: string, input: { name?: unknown; description?: unknown; snapshots?: unknown; keepDays?: unknown }): WorkspaceInfo {
     const workspace = this.require(id);
     if (workspace.builtin) throw new Error("主目录工作区不能修改。");
     const next: WorkspaceInfo = {
@@ -315,6 +318,11 @@ export class WorkspaceManager {
       ...(input.description !== undefined ? { description: workspaceText(input.description, WORKSPACE_LIMITS.description, "描述") } : {}),
       ...(typeof input.snapshots === "boolean" ? { snapshots: input.snapshots } : {}),
     };
+    if (input.keepDays !== undefined) {
+      const keepDays = keepDaysValue(input.keepDays);
+      if (keepDays === undefined) throw new Error("版本保留天数无效。");
+      next.keepDays = keepDays;
+    }
     this.save(next);
     this.workspaces.set(id, next);
     return next;

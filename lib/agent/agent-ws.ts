@@ -173,7 +173,8 @@ function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest 
         return text("path") && text("name", 200, true) && text("description", 1000, true);
       case "update_workspace":
         return workspace && text("name", 200, true) && text("description", 1000, true)
-          && (data.snapshots === undefined || typeof data.snapshots === "boolean");
+          && (data.snapshots === undefined || typeof data.snapshots === "boolean")
+          && (data.keepDays === undefined || (Number.isInteger(data.keepDays) && (data.keepDays as number) >= 0));
       case "delete_workspace":
         return workspace;
       case "browse_roots":

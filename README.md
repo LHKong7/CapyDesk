@@ -191,7 +191,9 @@ files becomes a version in a separate history (`.anywhere/workspaces/<id>/histor
 never your own `.git`). The chat offers 撤销这一轮的修改 after a run, and
 the file panel's 版本 view lists every run with its files, shows a file's
 older versions and restores them. Undoing is itself a version, so it can be
-undone too.
+undone too. Versions are kept for 30 days by default (7 days to forever per
+workspace; the newest 20 always stay), and the workspace page shows how much
+space each history takes.
 
 **群组** (groups) let several agents work together. Create a group in the
 left column, pick its members and a host, and chat: a message that mentions

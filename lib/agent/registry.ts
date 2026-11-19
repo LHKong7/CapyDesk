@@ -79,6 +79,7 @@ import { versionsAvailable, WorkspaceVersions, type VersionScope } from "../work
 import { sandboxAvailable } from "../workspace/sandbox";
 import {
   HOME_WORKSPACE_ID,
+  KEEP_DAYS,
   NOTES_FILE,
   type LaunchWorkspace,
   type WorkspaceAccess,
@@ -814,6 +815,7 @@ export class AgentRegistry implements AgentHub {
     const workspaces: WorkspaceSummary[] = this.workspaces.list().map((workspace) => ({
       ...workspace,
       size: this.workspaces.size(workspace.id),
+      historySize: this.versions.size(workspace.id),
       usedBy: this.workspaceUsers(workspace.id),
     }));
     return { type: "workspaces", workspaces, sandbox: sandboxAvailable(), versions: versionsAvailable() };
@@ -855,8 +857,14 @@ export class AgentRegistry implements AgentHub {
         return workspace;
       }
       case "update_workspace": {
+        const before = this.workspaces.get(message.workspaceId)?.keepDays;
         const workspace = this.workspaces.update(message.workspaceId, message);
         await this.ensureVersions(workspace.id);
+        const scope = this.versionScope(workspace.id);
+        if (scope && workspace.keepDays !== before) {
+          // A shorter retention applies at once.
+          await this.versions.prune(scope, { force: true }).catch((error) => this.log(`could not prune the versions of ${workspace.id}: ${error.message}`));
+        }
         this.broadcastWorkspaces();
         return workspace;
       }
@@ -1131,7 +1139,7 @@ export class AgentRegistry implements AgentHub {
     const workspace = this.workspaces.get(workspaceId);
     if (!workspace?.snapshots || !versionsAvailable()) return null;
     try {
-      return { id: workspaceId, root: this.workspaces.root(workspaceId) };
+      return { id: workspaceId, root: this.workspaces.root(workspaceId), keepDays: workspace.keepDays ?? KEEP_DAYS.default };
     } catch {
       return null;
     }

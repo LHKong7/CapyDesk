@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { Button, Field, inputClass, Modal } from "@/components/agents/agent-settings";
 import type { AgentsConnection } from "@/components/use-agents";
-import { WORKSPACE_LIMITS, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import { KEEP_DAYS, MIN_VERSIONS, WORKSPACE_LIMITS, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 type Browse = { path: string | null; parent: string | null; entries: { name: string; path: string }[] };
 
@@ -19,7 +19,9 @@ type View =
   | { kind: "list" }
   | { kind: "create"; name: string; description: string }
   | { kind: "attach"; name: string; browse: Browse | null }
-  | { kind: "edit"; workspace: WorkspaceSummary; name: string; description: string; snapshots: boolean };
+  | { kind: "edit"; workspace: WorkspaceSummary; name: string; description: string; snapshots: boolean; keepDays: number };
+
+const keepLabel = (days: number) => (days === 0 ? "永久保留" : days === 365 ? "1 年" : `${days} 天`);
 
 /** The workspace page: every workspace, who uses it; create, attach, rename, delete. */
 export function WorkspacesDialog({
@@ -153,7 +155,7 @@ export function WorkspacesDialog({
                 workspaceId: view.workspace.id,
                 name: view.name,
                 description: view.description,
-                ...(showSnapshots ? { snapshots: view.snapshots } : {}),
+                ...(showSnapshots ? { snapshots: view.snapshots, keepDays: view.keepDays } : {}),
               });
               back();
             })}>保存</Button>
@@ -170,6 +172,16 @@ export function WorkspacesDialog({
               <span className="block text-xs text-zinc-500">每一轮 agent 工作后记录改过的文件，可以查看历史版本、撤销一轮的修改。大于 10 MiB 的文件和 .gitignore 里的文件不记录。</span>
             </span>
           </label>
+        )}
+        {showSnapshots && view.snapshots && (
+          <Field
+            label="版本保留"
+            hint={`更早的版本会被清理以节省空间，最近 ${MIN_VERSIONS} 个版本始终保留。${view.workspace.historySize !== null ? `版本记录目前占用 ${formatSize(view.workspace.historySize)}。` : ""}改短后会马上清理。`}
+          >
+            <select className={inputClass} value={view.keepDays} onChange={(e) => setView({ ...view, keepDays: Number(e.target.value) })}>
+              {[...new Set([...KEEP_DAYS.choices, view.keepDays])].map((days) => <option key={days} value={days}>{keepLabel(days)}</option>)}
+            </select>
+          </Field>
         )}
       </Modal>
     );
@@ -207,7 +219,7 @@ export function WorkspacesDialog({
                   <span className="text-[11px] text-zinc-500">
                     {workspace.builtin ? "默认" : workspace.kind === "managed" ? "托管" : "关联"}
                     {workspace.size !== null && ` · ${formatSize(workspace.size)}`}
-                    {showSnapshots && workspace.snapshots && " · 版本快照"}
+                    {showSnapshots && workspace.snapshots && ` · 版本快照（${keepLabel(workspace.keepDays ?? KEEP_DAYS.default)}${workspace.historySize !== null ? `，占用 ${formatSize(workspace.historySize)}` : ""}）`}
                   </span>
                 </div>
                 {workspace.description && <div className="text-xs text-zinc-400">{workspace.description}</div>}
@@ -224,7 +236,7 @@ export function WorkspacesDialog({
                     type="button"
                     title="编辑"
                     aria-label="编辑"
-                    onClick={() => setView({ kind: "edit", workspace, name: workspace.name, description: workspace.description ?? "", snapshots: workspace.snapshots })}
+                    onClick={() => setView({ kind: "edit", workspace, name: workspace.name, description: workspace.description ?? "", snapshots: workspace.snapshots, keepDays: workspace.keepDays ?? KEEP_DAYS.default })}
                     className="inline-flex size-7 items-center justify-center rounded text-zinc-400 hover:bg-white/10 hover:text-white"
                   >
                     <Pencil className="size-3.5" />

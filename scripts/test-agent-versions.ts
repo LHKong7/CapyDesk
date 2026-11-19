@@ -143,3 +143,41 @@ test("registry: an agent's run becomes a version it can undo from the chat; pane
   await registry.handle({ type: "restore_file", requestId: "rf", workspaceId, path: "../x", commit: versions[1].commit }, client);
   assert.equal(reply("rf").error, "路径无效。");
 });
+
+test("versions: old versions are dropped after the retention, commit ids stay, the newest few always stay", { skip }, async (t) => {
+  const dir = temp(t);
+  const root = path.join(dir, "ws");
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, "a.md"), "v0");
+  let now = Date.now();
+  const versions = new WorkspaceVersions((id) => path.join(dir, "records", id), () => {}, { now: () => now, minVersions: 2 });
+  const scope = { id: "ws-1", root, keepDays: 30 };
+  await versions.ensure(scope);
+  const made: VersionInfo[] = [];
+  for (let i = 1; i <= 5; i++) {
+    fs.writeFileSync(path.join(root, "a.md"), `v${i}${"x".repeat(200_000)}`);
+    made.push((await versions.snapshot(scope, ["a.md"], { author: "研究员", message: `第 ${i} 轮`, kind: "run" }))!);
+  }
+  assert.equal((await versions.list(scope)).length, 6);
+  const before = versions.size("ws-1")!;
+  assert.ok(before > 0);
+  assert.equal(versions.size("nope"), null);
+
+  // Within the retention nothing goes; 31 days later all but the newest two (and the base they undo to) do.
+  assert.equal(await versions.prune(scope, { force: true }), 0);
+  now += 31 * 24 * 60 * 60 * 1000;
+  assert.equal(await versions.prune({ ...scope, keepDays: 0 }, { force: true }), 0);
+  assert.equal(await versions.prune(scope, { force: true }), 3);
+  const kept = await versions.list(scope);
+  assert.deepEqual(kept.map((version) => version.commit), [made[4].commit, made[3].commit, made[2].commit]);
+  assert.ok(versions.size("ws-1")! < before);
+  // Commit ids are unchanged: the newest run can still be undone; the boundary can't.
+  assert.equal((await versions.read(scope, "a.md", made[2].commit))?.toString().slice(0, 2), "v3");
+  await versions.undo(scope, made[4].commit, "用户");
+  assert.equal(fs.readFileSync(path.join(root, "a.md"), "utf8").slice(0, 2), "v4");
+  await assert.rejects(versions.undo(scope, made[2].commit, "用户"), /按保留期限清理/);
+  // Later snapshots keep working; pruning again right away is a no-op (once a day).
+  fs.writeFileSync(path.join(root, "b.md"), "b");
+  assert.ok(await versions.snapshot(scope, ["b.md"], { author: "研究员", message: "再一轮", kind: "run" }));
+  assert.equal(await versions.prune(scope), 0);
+});

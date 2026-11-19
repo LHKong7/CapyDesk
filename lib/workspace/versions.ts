@@ -10,14 +10,25 @@
  * one commit with just those files; the user's file panel changes are commits
  * of their own. Undoing a run puts its files back as they were before it,
  * and is itself a commit, so it can be undone too.
+ *
+ * Retention: versions older than the workspace's `keepDays` are dropped
+ * (checked at most once a day, after a snapshot), but the newest
+ * MIN_VERSIONS always stay. The newest version older than the limit stays
+ * too, as the base the later ones undo to. Git's `shallow` file cuts the
+ * history there and gc removes what only older versions used; commit ids
+ * don't change, so "撤销这一轮的修改" keeps working.
  */
 import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { KEEP_DAYS, MIN_VERSIONS } from "./workspace-config";
+
 const MAX_FILE = 10 * 1024 * 1024;
 const EXCLUDES = ["node_modules/", ".venv/", "__pycache__/", ".cache/", ".next/", "*.pyc"];
 const KINDS = ["base", "run", "user", "undo", "restore"] as const;
+const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
+const SIZE_TTL_MS = 60_000;
 export type VersionKind = (typeof KINDS)[number];
 
 export interface VersionInfo {
@@ -34,6 +45,8 @@ export interface VersionScope {
   id: string;
   /** Real path of the work tree. */
   root: string;
+  /** Retention in days (0: keep everything); default 30. */
+  keepDays?: number;
 }
 
 let gitAvailable: boolean | undefined;
@@ -64,7 +77,19 @@ export class WorkspaceVersions {
   /** One git operation at a time per workspace (git's index lock). */
   private readonly queues = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly recordDir: (workspaceId: string) => string, private readonly log: (message: string) => void = () => {}) {}
+  private readonly pruned = new Map<string, number>();
+  private readonly sizes = new Map<string, { size: number; at: number }>();
+  private readonly now: () => number;
+  private readonly minVersions: number;
+
+  constructor(
+    private readonly recordDir: (workspaceId: string) => string,
+    private readonly log: (message: string) => void = () => {},
+    options: { now?: () => number; minVersions?: number } = {},
+  ) {
+    this.now = options.now ?? Date.now;
+    this.minVersions = options.minVersions ?? MIN_VERSIONS;
+  }
 
   private gitDir(id: string) {
     return path.join(this.recordDir(id), "history.git");
@@ -179,8 +204,85 @@ export class WorkspaceVersions {
         "-m", meta.message.split("\n")[0].slice(0, 200) || "（无说明）",
         "-m", `Anywhere-Kind: ${meta.kind}`,
       ]);
-      return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
+      const version = (await this.listNow(scope, { limit: 1 }))[0] ?? null;
+      this.sizes.delete(scope.id);
+      await this.pruneNow(scope, false).catch((error: Error) => this.log(`workspace ${scope.id}: pruning versions failed: ${error.message}`));
+      return version;
     });
+  }
+
+  /**
+   * Drop versions past the workspace's retention: at most once a day unless
+   * `force`. Returns how many were dropped.
+   */
+  prune(scope: VersionScope, { force = false } = {}): Promise<number> {
+    if (!this.has(scope.id)) return Promise.resolve(0);
+    return this.serial(scope.id, () => this.pruneNow(scope, force));
+  }
+
+  private async pruneNow(scope: VersionScope, force: boolean): Promise<number> {
+    const keepDays = scope.keepDays ?? KEEP_DAYS.default;
+    if (!keepDays) return 0;
+    if (!force && this.now() - (this.pruned.get(scope.id) ?? 0) < PRUNE_EVERY_MS) return 0;
+    this.pruned.set(scope.id, this.now());
+    // Newest first, down to the current boundary.
+    const versions = (await this.git(scope, ["log", "--format=%H %ct"])).toString().trim().split("\n").filter(Boolean)
+      .map((line) => {
+        const [commit, at] = line.split(" ");
+        return { commit, at: Number(at) * 1000 };
+      });
+    const cutoff = this.now() - keepDays * 24 * 60 * 60 * 1000;
+    const oldest = versions.findIndex((version) => version.at < cutoff);
+    if (oldest < 0) return 0;
+    // That version stays as the base of the newer ones; the newest few always stay.
+    const boundary = Math.max(oldest, this.minVersions);
+    if (boundary >= versions.length - 1) return 0;
+    fs.writeFileSync(path.join(this.gitDir(scope.id), "shallow"), `${versions[boundary].commit}\n`);
+    await this.git(scope, ["reflog", "expire", "--expire=now", "--all"]);
+    await this.git(scope, ["gc", "--quiet", "--prune=now"]);
+    this.sizes.delete(scope.id);
+    const dropped = versions.length - 1 - boundary;
+    this.log(`workspace ${scope.id}: dropped ${dropped} versions older than ${keepDays} days`);
+    return dropped;
+  }
+
+  /** Bytes the version history takes on disk (cached for a minute), or null without one. */
+  size(id: string): number | null {
+    if (!this.has(id)) return null;
+    const cached = this.sizes.get(id);
+    if (cached && this.now() - cached.at < SIZE_TTL_MS) return cached.size;
+    let total = 0;
+    const walk = (dir: string) => {
+      let items: fs.Dirent[];
+      try {
+        items = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const item of items) {
+        const full = path.join(dir, item.name);
+        if (item.isDirectory()) walk(full);
+        else if (item.isFile()) {
+          try {
+            total += fs.statSync(full).size;
+          } catch {
+            /* gone */
+          }
+        }
+      }
+    };
+    walk(this.gitDir(id));
+    this.sizes.set(id, { size: total, at: this.now() });
+    return total;
+  }
+
+  /** Whether the history was cut at this version (older ones were dropped). */
+  private isBoundary(id: string, commit: string): boolean {
+    try {
+      return fs.readFileSync(path.join(this.gitDir(id), "shallow"), "utf8").split("\n").some((line) => line && line.startsWith(commit));
+    } catch {
+      return false;
+    }
   }
 
   /** Versions of the workspace (newest first), or of one file. */
@@ -270,7 +372,9 @@ export class WorkspaceVersions {
       const info = (await this.git(scope, ["log", "-n1", "--format=%P%x1f%s", ref])).toString().trim();
       const [parents = "", subject = ""] = info.split("\x1f");
       const parent = parents.split(" ")[0];
-      if (!parent) throw new Error("初始版本不能撤销。");
+      if (!parent) {
+        throw new Error(this.isBoundary(scope.id, ref) ? "更早的版本已按保留期限清理，这个版本不能再撤销。" : "初始版本不能撤销。");
+      }
       const changed = (await this.git(scope, ["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", parent, ref]))
         .toString().split("\n").filter(Boolean);
       if (!changed.length) return null;
@@ -283,6 +387,7 @@ export class WorkspaceVersions {
       await this.restorePaths(scope, parent, changed);
       if (!(await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) return null;
       await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `撤销：${subject}`, "-m", "Anywhere-Kind: undo"]);
+      this.sizes.delete(scope.id);
       return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
     });
   }
