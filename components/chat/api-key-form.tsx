@@ -4,12 +4,13 @@ import { KeyRound, Loader2 } from "lucide-react";
 import { useState } from "react";
 
 import {
-  API_KEY_PROVIDERS,
   CUSTOM_PROVIDER_APIS,
   type CustomProviderApi,
   type CustomProviderConfig,
   type CustomProviderInput,
 } from "@/lib/agent/providers";
+
+import { inputClass, ProviderSettings, type ProviderAccess } from "./provider-settings";
 
 const EMPTY_CUSTOM: CustomProviderConfig = {
   provider: "",
@@ -22,31 +23,25 @@ const EMPTY_CUSTOM: CustomProviderConfig = {
   noAuth: false,
 };
 
-const inputClass =
-  "w-full min-w-0 rounded-md border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";
-
 export function ApiKeyForm({
-  configured,
   customProviders,
   busy,
   saving,
-  onSave,
   onSaveCustom,
+  providers,
 }: {
-  configured: string[];
   customProviders: CustomProviderConfig[];
+  /** Disables the custom endpoint form (saving it restarts the agent). */
   busy: boolean;
   saving: boolean;
-  onSave: (provider: string, key: string) => boolean;
   onSaveCustom: (config: CustomProviderInput) => boolean;
+  /** The model gateway's providers and their sign-in flows. */
+  providers: ProviderAccess;
 }) {
   const [mode, setMode] = useState<"builtin" | "custom">("builtin");
-  const [provider, setProvider] = useState<string>(API_KEY_PROVIDERS[0].id);
-  const [key, setKey] = useState("");
   const [custom, setCustom] = useState<CustomProviderConfig>({ ...EMPTY_CUSTOM });
   const [customKey, setCustomKey] = useState("");
   const [savedChoice, setSavedChoice] = useState("");
-  const env = API_KEY_PROVIDERS.find((p) => p.id === provider)?.env;
   const savedProvider = customProviders.find((p) => p.provider === custom.provider.trim());
   const canKeepKey = Boolean(savedProvider && !savedProvider.noAuth);
   const validTokenLimits =
@@ -55,102 +50,61 @@ export function ApiKeyForm({
     Number.isInteger(custom.maxTokens) &&
     custom.maxTokens > 0 &&
     custom.maxTokens <= custom.contextWindow;
-  const ready =
-    mode === "builtin"
-      ? Boolean(key.trim())
-      : Boolean(
-          custom.provider.trim() &&
-            custom.baseUrl.trim() &&
-            custom.modelId.trim() &&
-            (custom.noAuth || customKey.trim() || canKeepKey) &&
-            validTokenLimits,
-        );
+  const ready = Boolean(
+    custom.provider.trim() &&
+      custom.baseUrl.trim() &&
+      custom.modelId.trim() &&
+      (custom.noAuth || customKey.trim() || canKeepKey) &&
+      validTokenLimits,
+  );
 
   return (
-    <form
-      className="space-y-3 text-sm"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (busy || !ready) return;
-        if (mode === "builtin") {
-          if (onSave(provider, key.trim())) setKey("");
-        } else if (
-          onSaveCustom({
-            ...custom,
-            provider: custom.provider.trim(),
-            baseUrl: custom.baseUrl.trim(),
-            modelId: custom.modelId.trim(),
-            key: custom.noAuth ? "" : customKey.trim(),
-          })
-        ) {
-          setCustomKey("");
-        }
-      }}
-    >
+    <div className="space-y-3 text-sm">
       <div className="flex items-center gap-2 font-medium text-zinc-100">
         <KeyRound className="size-4 text-sky-400" /> 配置模型服务
       </div>
       <p className="text-xs leading-relaxed text-zinc-400">
-        密钥仅保存在服务器，权限为 600，不会回传浏览器。操作桌面请选择支持图片输入的模型。
+        密钥和登录凭据仅保存在服务器，权限为 600，不会回传浏览器。操作桌面请选择支持图片输入的模型。
       </p>
-      <fieldset disabled={busy} className="min-w-0 space-y-3 disabled:opacity-70">
-        <div className="flex rounded-md bg-zinc-950 p-1" role="group" aria-label="服务类型">
-          {([
-            ["builtin", "内置服务商"],
-            ["custom", "自定义接口"],
-          ] as const).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={mode === value}
-              onClick={() => setMode(value)}
-              className={`flex-1 rounded px-2 py-1.5 text-xs ${mode === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      <div className="flex rounded-md bg-zinc-950 p-1" role="group" aria-label="服务类型">
+        {([
+          ["builtin", "内置服务商"],
+          ["custom", "自定义接口"],
+        ] as const).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={mode === value}
+            onClick={() => setMode(value)}
+            className={`flex-1 rounded px-2 py-1.5 text-xs ${mode === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
-        {mode === "builtin" ? (
-          <>
-            <label className="block space-y-1">
-              <span className="text-xs text-zinc-300">服务商</span>
-              <select
-                value={provider}
-                onChange={(e) => {
-                  setProvider(e.target.value);
-                  setKey("");
-                }}
-                className={inputClass}
-              >
-                {API_KEY_PROVIDERS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                    {configured.includes(p.id) ? "（已配置）" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block space-y-1">
-              <span className="text-xs text-zinc-300">API Key</span>
-              <input
-                type="password"
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                placeholder="粘贴 API Key"
-                autoComplete="off"
-                required
-                className={`${inputClass} font-mono`}
-              />
-            </label>
-            {env && (
-              <p className="break-words text-xs leading-relaxed text-zinc-500">
-                也可以在服务器启动前设置 <code>{env}</code>。
-              </p>
-            )}
-          </>
-        ) : (
-          <>
+      {mode === "builtin" ? (
+        <ProviderSettings {...providers} />
+      ) : (
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (busy || !ready) return;
+            if (
+              onSaveCustom({
+                ...custom,
+                provider: custom.provider.trim(),
+                baseUrl: custom.baseUrl.trim(),
+                modelId: custom.modelId.trim(),
+                key: custom.noAuth ? "" : customKey.trim(),
+              })
+            ) {
+              setCustomKey("");
+            }
+          }}
+        >
+          <fieldset disabled={busy} className="min-w-0 space-y-3 disabled:opacity-70">
             {customProviders.length > 0 && (
               <label className="block space-y-1">
                 <span className="text-xs text-zinc-300">已有配置</span>
@@ -307,17 +261,17 @@ export function ApiKeyForm({
                 长度必须为正整数，且最大输出长度不能超过上下文长度。
               </p>
             )}
-          </>
-        )}
-      </fieldset>
-      <button
-        type="submit"
-        disabled={busy || !ready}
-        className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-3 py-2 text-sm font-medium text-zinc-950 hover:bg-sky-400 disabled:opacity-50"
-      >
-        {saving && <Loader2 className="size-4 animate-spin" />}
-        保存并重启 Agent
-      </button>
-    </form>
+          </fieldset>
+          <button
+            type="submit"
+            disabled={busy || !ready}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-3 py-2 text-sm font-medium text-zinc-950 hover:bg-sky-400 disabled:opacity-50"
+          >
+            {saving && <Loader2 className="size-4 animate-spin" />}
+            保存并重启 Agent
+          </button>
+        </form>
+      )}
+    </div>
   );
 }

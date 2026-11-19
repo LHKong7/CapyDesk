@@ -41,7 +41,7 @@ export interface TerminalBackend {
       signal?: AbortSignal;
       /** Seconds. */
       timeout?: number;
-      env?: NodeJS.ProcessEnv;
+      env?: Record<string, string>;
     },
   ): Promise<{ exitCode: number | null }>;
 }
@@ -83,6 +83,7 @@ export interface ToolContext {
 /** A JSON Schema object describing a tool's arguments. */
 export type JsonSchema = Record<string, unknown>;
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- tools of every argument type share one list
 export interface ToolDef<P = any, D = unknown> {
   name: string;
   /** Display name. */

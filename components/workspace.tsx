@@ -197,6 +197,7 @@ export function Workspace() {
       <PathLabelContext.Provider value={pathLabel}>
       <ChatPanel
         agent={agent}
+        providers={hub}
         onCheckUndo={async (workspaceId, commit) => (await hub.request<{ later: LaterChange[] }>({ type: "undo_check", workspaceId, commit })).later}
         onUndoRun={hub.versions ? async (workspaceId, commit) => {
           await hub.request({ type: "undo_run", workspaceId, commit });
