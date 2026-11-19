@@ -55,6 +55,8 @@ export interface GroupHost {
   member(group: GroupProfile, agentId: string): MemberHandle;
   /** Whether a member instance is working right now. */
   working(groupId: string, agentId: string): boolean;
+  /** Whether a member instance is waiting for a free run slot. */
+  queued(groupId: string, agentId: string): boolean;
   /** A group was created or its settings changed: bring its member instances up to date. */
   membersChanged(group: GroupProfile, removed: string[]): Promise<void>;
   /** Group summaries changed. */
@@ -78,6 +80,11 @@ interface Round {
   triggered: number;
   noticed: Set<"limit" | "depth">;
   stopped: boolean;
+  /**
+   * "所有成员依次回答": the members still to answer the user's message, in
+   * order, after `current` (the one answering now), and the message's images.
+   */
+  turns?: { current: string; next: string[]; cause: GroupMessage; images: ImageContent[] };
 }
 
 /** What one sync of a member delivers. */
@@ -177,7 +184,7 @@ export class GroupManager {
       lastSeq,
       lastAt: recent.at(-1)?.at ?? profile.createdAt,
       working: profile.members.filter((id) => pending.has(id) || this.host.working(profile.id, id)),
-      queued: [],
+      queued: profile.members.filter((id) => this.host.queued(profile.id, id)),
       workspace: profile.workspace,
       workspaceCreated: profile.workspaceCreated,
       extraWorkspaces: profile.extraWorkspaces,
@@ -399,16 +406,42 @@ export class GroupManager {
       return;
     }
     let targets = mentions;
-    if (!targets.length && state.profile.replyMode !== "mentioned") targets = [hostOf(state.profile)];
+    if (!targets.length && state.profile.replyMode === "all") {
+      // Everyone answers in turn; each sees the answers before it.
+      const [first, ...next] = state.profile.members.filter((id) => this.host.agent(id));
+      if (first) {
+        state.rounds.get(message.seq)!.turns = { current: first, next, cause: message, images };
+        targets = [first];
+      }
+    } else if (!targets.length && state.profile.replyMode !== "mentioned") {
+      targets = [hostOf(state.profile)];
+    }
     for (const agentId of targets) this.trigger(state, agentId, message, images);
     this.host.changed();
+  }
+
+  /** In "所有成员依次回答" mode, the next member answers the user's message once the previous one is done. */
+  private nextTurn(state: GroupState, round: Round | undefined, after: string) {
+    const turns = round?.turns;
+    if (!round || !turns || turns.current !== after) return;
+    if (round.stopped) {
+      delete round.turns;
+      return;
+    }
+    const next = turns.next.shift();
+    if (!next) {
+      delete round.turns;
+      return;
+    }
+    turns.current = next;
+    this.trigger(state, next, turns.cause, turns.images, { afterAnswers: true });
   }
 
   /**
    * Ask a member to answer `cause`: the user's message (sent as a real prompt)
    * or another member's message that mentions it (delivered with a trigger).
    */
-  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[]) {
+  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[], { afterAnswers = false } = {}) {
     const { profile } = state;
     if (!profile.members.includes(agentId) || !this.host.agent(agentId) || cause.from === agentId) return;
     const round = state.rounds.get(cause.round);
@@ -426,7 +459,11 @@ export class GroupManager {
       round.triggered++;
       state.pending.set(agentId, { round: round.id, depth: cause.depth ?? 0 });
     }
-    const plan: Plan = fromUser ? { until: cause.seq - 1, skip: cause.seq } : { until: cause.seq, cause: cause.seq };
+    // The user's message comes as the prompt, after the context: what came before it, or, for a
+    // later turn in "所有成员依次回答", also the answers after it.
+    const plan: Plan = fromUser
+      ? { until: afterAnswers ? state.lastSeq : cause.seq - 1, skip: cause.seq }
+      : { until: cause.seq, cause: cause.seq };
     const plans = state.plans.get(agentId) ?? [];
     plans.push(plan);
     state.plans.set(agentId, plans);
@@ -443,13 +480,16 @@ export class GroupManager {
     });
   }
 
-  private failed(state: GroupState, agentId: string, plan: Plan, round: number, error: Error) {
+  private failed(state: GroupState, agentId: string, plan: Plan, roundId: number, error: Error) {
     const plans = state.plans.get(agentId);
     const index = plans?.indexOf(plan) ?? -1;
     if (index >= 0) plans!.splice(index, 1);
     state.pending.delete(agentId);
     if (this.states.get(state.profile.id) !== state) return;
-    this.notice(state, `${this.nameOf(agentId)} 没能开始工作：${error.message}`, round);
+    const round = state.rounds.get(roundId);
+    // Stopping the group also cancels members waiting for a run slot: nothing to report then.
+    if (!round?.stopped) this.notice(state, `${this.nameOf(agentId)} 没能开始工作：${error.message}`, roundId);
+    this.nextTurn(state, round, agentId);
     this.host.changed();
   }
 
@@ -538,6 +578,7 @@ export class GroupManager {
     const pending = state.pending.get(agentId);
     state.pending.delete(agentId);
     if (aborted) {
+      this.nextTurn(state, pending ? state.rounds.get(pending.round) : undefined, agentId);
       this.host.changed();
       return;
     }
@@ -562,6 +603,7 @@ export class GroupManager {
         for (const id of mentions) this.trigger(state, id, message);
       }
     }
+    this.nextTurn(state, round, agentId);
     this.host.changed();
   }
 
@@ -570,7 +612,8 @@ export class GroupManager {
     const state = this.require(groupId);
     for (const round of state.rounds.values()) round.stopped = true;
     state.plans.clear();
-    const working = state.profile.members.filter((id) => state.pending.has(id) || this.host.working(groupId, id));
+    const working = state.profile.members.filter((id) =>
+      state.pending.has(id) || this.host.working(groupId, id) || this.host.queued(groupId, id));
     state.pending.clear();
     await Promise.all(working.map((id) => this.host.member(state.profile, id).stop().catch(() => {})));
     if (notice && working.length) this.notice(state, "已停止所有成员的工作。", state.lastSeq);

@@ -170,7 +170,10 @@ can't keep replying to each other; ■ stops the whole group. Members share a
 group workspace (a new folder per group, or one you pick) with a `NOTES.md`
 for conclusions and to-dos, the group's own extra workspaces and skills, and
 the group's goal in their instructions; their own workspaces stay out unless
-the group settings allow them.
+the group settings allow them. A group can also have every member answer in
+turn. When the machine can't run another agent, a member waits for a free
+slot (等待运行名额) instead of failing. The rail shows unread messages per
+group, and the group settings show what its members' work has cost.
 
 ### Approval modes
 

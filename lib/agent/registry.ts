@@ -28,7 +28,15 @@ import {
   stopDedicatedDesktop,
 } from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
-import { availableMemory, hasRoomFor, memoryLimits, MEMORY_BUDGET, type MemoryLimits } from "../system/memory";
+import {
+  AdmitCancelled,
+  availableMemory,
+  CapacityError,
+  hasRoomFor,
+  memoryLimits,
+  MEMORY_BUDGET,
+  type MemoryLimits,
+} from "../system/memory";
 import {
   DEFAULT_AGENT_ID,
   desktopMode,
@@ -120,6 +128,9 @@ export class AgentRegistry implements AgentHub {
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  /** Member instances waiting for a run slot. */
+  private readonly waiting = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   /** The workspaces agents work in. */
   readonly workspaces: WorkspaceManager;
   /** Who changed what in each workspace. */
@@ -172,7 +183,10 @@ export class AgentRegistry implements AgentHub {
       stateDir: this.stateDir,
       profile,
       admit: () => this.admit(id),
-      onChange: () => this.scheduleRoster(),
+      onChange: () => {
+        this.scheduleRoster();
+        this.wakeWaiting();
+      },
       onServerRequest: (request) => this.serverRequest(id, request),
       onRunEnded: () => this.lease.release(id),
       prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
@@ -279,9 +293,16 @@ export class AgentRegistry implements AgentHub {
           bridge = this.add(this.instanceProfile(agent.profile, group), { group: { id: group.id, name: group.name, agentId } });
         }
         const instance = bridge;
-        return { deliver: (prompt) => instance.deliverGroup(prompt), stop: () => instance.stopWork() };
+        return {
+          deliver: (prompt) => instance.deliverGroup(prompt),
+          stop: () => {
+            this.cancelWait(instance.id);
+            return instance.stopWork();
+          },
+        };
       },
       working: (groupId, agentId) => this.bridges.get(memberInstanceId(groupId, agentId))?.status === "running",
+      queued: (groupId, agentId) => this.waiting.has(memberInstanceId(groupId, agentId)),
       membersChanged: (group, removed) => this.syncInstances(group, removed),
       changed: () => this.scheduleRoster(),
       prepare: (group) => {
@@ -410,7 +431,7 @@ export class AgentRegistry implements AgentHub {
   private roster(): ServerMessage {
     const lease = this.lease.info();
     const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
-      const summary = bridge.summary();
+      const summary = { ...bridge.summary(), ...(this.waiting.has(bridge.id) ? { running: false } : {}) };
       if (summary.desktop.mode !== "shared") return summary;
       const waiting = lease.queue.indexOf(bridge.id);
       return {
@@ -1038,13 +1059,57 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
 
   /**
-   * Called before an agent's pi starts. Frees the least recently active idle
-   * agent when the machine is at its limit; throws if that is not enough.
+   * Called before an agent's pi starts. A member instance that finds no room
+   * waits in line ("等待运行名额") until another agent stops or goes idle,
+   * since a group's answers come one after another anyway; any other agent
+   * gets the error right away.
    */
   private async admit(id: string) {
+    for (;;) {
+      try {
+        return await this.admitNow(id);
+      } catch (error) {
+        if (!(error instanceof CapacityError) || !this.bridges.get(id)?.group) throw error;
+        await new Promise<void>((resolve, reject) => {
+          this.waiting.set(id, { resolve, reject });
+          this.scheduleRoster();
+        }).finally(() => {
+          this.waiting.delete(id);
+          this.scheduleRoster();
+        });
+      }
+    }
+  }
+
+  /** A member instance is waiting for a run slot. */
+  queued(id: string): boolean {
+    return this.waiting.has(id);
+  }
+
+  /** Stop waiting for a run slot (its group was stopped). */
+  private cancelWait(id: string) {
+    this.waiting.get(id)?.reject(new AdmitCancelled("已停止。"));
+  }
+
+  /** An agent stopped or went idle: members waiting for a slot try again (at most a few times a second). */
+  private wakeWaiting() {
+    if (!this.waiting.size || this.wakeTimer) return;
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      for (const waiter of [...this.waiting.values()]) waiter.resolve();
+    }, 250);
+  }
+
+  /**
+   * Frees the least recently active idle agent when the machine is at its
+   * limit; throws (CapacityError) if that is not enough.
+   */
+  private async admitNow(id: string) {
     const self = this.bridges.get(id);
     const dedicated = self !== undefined && desktopMode(self.profile) === "dedicated";
-    const others = () => [...this.bridges.values()].filter((bridge) => bridge.id !== id && bridge.processAlive);
+    // Members waiting for a slot hold no process yet.
+    const others = () => [...this.bridges.values()]
+      .filter((bridge) => bridge.id !== id && bridge.processAlive && !this.waiting.has(bridge.id));
     const idleOthers = (filter: (bridge: AgentBridge) => boolean = () => true) => others()
       .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests && filter(bridge))
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
@@ -1064,18 +1129,18 @@ export class AgentRegistry implements AgentHub {
       while ((await runningDedicatedDesktops(this.stateDir, owner)) >= this.limits.maxDesktops) {
         const idle = idleOthers((bridge) => desktopMode(bridge.profile) === "dedicated");
         if (!idle.length || !(await this.stopAgent(idle[0]))) {
-          throw new Error(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
+          throw new CapacityError(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
         }
       }
     }
     if (others().length >= this.limits.maxRunningAgents) {
-      throw new Error(
+      throw new CapacityError(
         `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${this.limits.maxRunningAgents} 个。请先停止或等待其中一个完成。`,
       );
     }
     if (!hasRoomFor(MEMORY_BUDGET.agent)) {
       const available = availableMemory();
-      throw new Error(
+      throw new CapacityError(
         `内存不足（可用约 ${Math.round((available ?? 0) / 1024 / 1024)} MiB），无法再启动一个 agent。请先停止其他 agent 或关闭桌面上的应用。`,
       );
     }
@@ -1115,6 +1180,8 @@ export class AgentRegistry implements AgentHub {
 
   async shutdown() {
     if (this.rosterTimer) clearTimeout(this.rosterTimer);
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    for (const waiter of [...this.waiting.values()]) waiter.reject(new AdmitCancelled("服务器正在关闭。"));
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.lease.dispose();
     this.windows.dispose();

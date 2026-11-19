@@ -11,6 +11,7 @@ import type { BoundaryMode, WorkspaceSummary } from "@/lib/workspace/workspace-c
 
 const REPLY_MODES: { value: GroupReplyMode; label: string; description: string }[] = [
   { value: "host", label: "由主持人回答", description: "主持人可以再 @ 别的成员分工" },
+  { value: "all", label: "所有成员依次回答", description: "按成员顺序一个接一个回答，后面的能看到前面的回答" },
   { value: "mentioned", label: "只回答被 @ 的成员", description: "没有 @ 任何人的消息没人回答" },
 ];
 

@@ -53,6 +53,7 @@ function setup(t: TestContext, dir = temp(t)) {
       },
     }),
     working: (_groupId, agentId) => working.has(agentId),
+    queued: () => false,
     membersChanged: async () => {},
     changed: () => {},
     storeImage: (image) => ({ url: `/agent-images/${"0".repeat(64)}.png`, mimeType: image.mimeType }),
@@ -413,4 +414,89 @@ test("shared content: the group workspace with NOTES.md, group skills only in th
   assert.equal(second.workspaceCreated, undefined);
   await registry.handle({ type: "delete_group", requestId: "d2", groupId: second.id, deleteWorkspace: true }, client);
   assert.ok(registry.workspaces.get("home"));
+});
+
+test("所有成员依次回答: members answer in turn, each with the answers before it", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b", "agent-c"], replyMode: "all" }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "大家怎么看？");
+  await flush();
+  assert.deepEqual(s.delivered, [{ agentId: "agent-a", prompt: "大家怎么看？" }]);
+  s.manager.sync("0a1b2c3d", "agent-a");
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "我觉得可以" });
+  await flush();
+  assert.deepEqual(s.delivered.at(-1), { agentId: "agent-b", prompt: "大家怎么看？" });
+  // The second member gets the first one's answer as context before the question.
+  const context = s.manager.sync("0a1b2c3d", "agent-b");
+  assert.ok(context.ok && "content" in context);
+  assert.equal(context.content, "[群「g」里的新消息]\n研究员：我觉得可以");
+  // A member that can't start is skipped.
+  s.failNext("agent-c");
+  s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "同意" });
+  await flush();
+  assert.match(s.posted().at(-1)!.text, /Ann 没能开始工作/);
+  assert.equal(s.delivered.length, 2);
+
+  // Stopping the group ends the sequence.
+  s.manager.post("0a1b2c3d", "再来一轮");
+  await flush();
+  await s.manager.stop("0a1b2c3d");
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: true, text: null });
+  await flush();
+  assert.equal(s.delivered.length, 3);
+});
+
+test("registry: at the run limit a member waits for a slot; stopping the group cancels the wait", async (t) => {
+  const dir = temp(t);
+  for (const [i, id] of ["agent-a", "agent-b", "agent-c", "agent-d"].entries()) {
+    saveProfile(dir, { id, name: id, desktop: { mode: "none" }, createdAt: i + 1 });
+  }
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  registry.addClient(client);
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "四人群", members: ["agent-a", "agent-b", "agent-c", "agent-d"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  const { groupId } = (messages.find((m) => m.type === "reply") as { data: { groupId: string } }).data;
+  // Three members are running; the fourth has to wait.
+  const fake = (id: string, status: string) => {
+    const bridge = registry.get(memberInstanceId(groupId, id))!;
+    Object.defineProperty(bridge, "processAlive", { get: () => status !== "stopped", configurable: true });
+    Object.defineProperty(bridge, "status", { get: () => status, configurable: true });
+    bridge.stopIfIdle = async () => {
+      if (status !== "idle") return false;
+      status = "stopped";
+      return true;
+    };
+    return { set: (next: string) => { status = next; } };
+  };
+  const a = fake("agent-a", "running");
+  fake("agent-b", "running");
+  fake("agent-c", "running");
+  const admit = (id: string) => (registry as unknown as { admit(id: string): Promise<void> }).admit(id);
+  const d = memberInstanceId(groupId, "agent-d");
+  let admitted = false;
+  const waiting = admit(d).then(() => { admitted = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(admitted, false);
+  assert.equal(registry.queued(d), true);
+  assert.deepEqual(registry.groups.summaries()[0].queued, ["agent-d"]);
+  // A plain agent at the limit still gets the error at once.
+  await assert.rejects(admit("main"), /最多同时运行 3 个/);
+
+  // One member finishes: it goes idle, the waiting member stops it and starts.
+  a.set("idle");
+  (registry as unknown as { wakeWaiting(): void }).wakeWaiting();
+  await waiting;
+  assert.equal(admitted, true);
+  assert.equal(registry.queued(d), false);
+
+  // Waiting again, then the group is stopped: the wait ends with a cancellation, not an error.
+  fake("agent-a", "running");
+  const again = admit(d);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(registry.queued(d), true);
+  await registry.handle({ type: "group_stop", groupId }, client);
+  await assert.rejects(again, (error: Error) => error.name === "AdmitCancelled");
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, FolderTree, Monitor, Settings2 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
@@ -39,6 +39,7 @@ export function Workspace() {
   const groupSummary = hub.group ? hub.groups.find((item) => item.id === hub.group!.id) ?? null : null;
   const inGroup = Boolean(hub.group);
   const showingMember = inGroup && memberView !== null && memberView === selectedId;
+  const unread = useUnread(hub.groups, hub.group && !showingMember ? hub.group : null);
 
   const dedicated = uniqueDesktops((agents ?? []).filter((item) => item.desktop.mode === "dedicated"));
   // The desktop view follows the selected agent to the desktop it works on: when
@@ -200,6 +201,7 @@ export function Workspace() {
           onOpenWorkspaces={() => setDialog("workspaces")}
           groups={hub.groups}
           selectedGroupId={hub.group?.id ?? null}
+          unread={unread}
           onSelectGroup={openGroup}
           onCreateGroup={() => setDialog("create-group")}
         />
@@ -312,6 +314,7 @@ export function Workspace() {
             await hub.request({ type: "update_group", groupId: groupSummary.id, group });
             setDialog(null);
           }}
+          usage={<GroupUsage agents={(agents ?? []).filter((item) => item.group?.id === groupSummary.id)} />}
           onDelete={async (deleteWorkspace) => {
             await hub.request({ type: "delete_group", groupId: groupSummary.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) });
             setDialog(null);
@@ -328,6 +331,53 @@ export function Workspace() {
         <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} onClose={() => setDialog(null)} />
       )}
     </div>
+  );
+}
+
+const SEEN_KEY = "anywhere:group-seen";
+
+/**
+ * Unread messages per group, for this browser: messages after the last one
+ * seen while the group was open. A group seen for the first time counts as read.
+ */
+function useUnread(groups: GroupSummary[], open: { id: string; messages: { seq: number }[]; loaded: boolean } | null) {
+  const [seen, setSeen] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  // Adjusted during render: new groups count as read, the open one as read up to its last message.
+  const openLast = open?.loaded ? open.messages.at(-1)?.seq ?? 0 : null;
+  let next: Record<string, number> | null = null;
+  for (const group of groups) {
+    const known = seen[group.id];
+    const value = group.id === open?.id && openLast !== null ? Math.max(openLast, known ?? 0) : known ?? group.lastSeq;
+    if (value !== known) (next ??= { ...seen })[group.id] = value;
+  }
+  if (next) setSeen(next);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+    } catch {
+      /* a convenience only */
+    }
+  }, [seen]);
+  return Object.fromEntries(groups.map((group) => [group.id, Math.max(0, group.lastSeq - (seen[group.id] ?? group.lastSeq))]));
+}
+
+/** Tokens and cost of all members' work in a group. */
+function GroupUsage({ agents }: { agents: AgentSummary[] }) {
+  const tokens = agents.reduce((sum, agent) => sum + (agent.usage?.tokens ?? 0), 0);
+  const cost = agents.reduce((sum, agent) => sum + (agent.usage?.cost ?? 0), 0);
+  if (!tokens && !cost) return null;
+  const shown = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  const money = cost > 0 ? ` · US$${cost.toFixed(cost < 1 ? 3 : 2)}` : "";
+  return (
+    <p className="text-xs text-zinc-500">
+      成员在群里的用量合计：{shown} tokens{money}（各成员当前会话，每轮结束后更新）
+    </p>
   );
 }
 

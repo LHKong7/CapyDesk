@@ -425,7 +425,9 @@ export class AgentBridge {
       // Detach first so onPiExit doesn't replace this error with "exited unexpectedly".
       this.pi = null;
       const stderr = failed?.getStderr();
-      this.setMeta({ status: "error", error: stderr ? `${message}\n${stderr}` : message });
+      // Waiting for a run slot was cancelled (its group was stopped): not an error.
+      const cancelled = err instanceof Error && err.name === "AdmitCancelled";
+      this.setMeta(cancelled ? { status: "stopped", error: undefined } : { status: "error", error: stderr ? `${message}\n${stderr}` : message });
       await failed?.stop();
       throw err;
     }
