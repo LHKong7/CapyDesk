@@ -28,7 +28,7 @@ import { desktopModule } from "./modules/desktop";
 import { mcpModule } from "./modules/mcp";
 import { permissionModule } from "./modules/permission";
 import type { HostClient, ModuleFactory } from "./modules/types";
-import { pruneScreenshots } from "./pruning";
+import { releasePrunedScreenshots } from "./pruning";
 import { boundaryRules, sandboxSpec } from "./sandbox";
 import { AgentSession } from "./session";
 import { processImage } from "./tools/images";
@@ -135,7 +135,7 @@ async function init(config: IgorConfig) {
     terminal: backend,
     modules,
     log,
-    transformContext: pruneScreenshots,
+    transformContext: releasePrunedScreenshots,
     normalizeImage,
   });
   await session.init();

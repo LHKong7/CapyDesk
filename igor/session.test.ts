@@ -281,3 +281,50 @@ test("screenshots beyond the newest few are replaced by a note in what the model
   assert.deepEqual(images, [0, 0, 0, 1, 1, 1, 1]);
   assert.equal((seven[0] as ReturnType<typeof shot>).content[1].type === "text" && ((seven[0] as ReturnType<typeof shot>).content[1] as { text: string }).text, PRUNED_SCREENSHOT);
 });
+
+test("pruning in place releases the same screenshots, batch by batch, as pruning a copy", async () => {
+  const { pruneScreenshots, releasePrunedScreenshots } = await import("./pruning");
+  const shot = (i: number) => ({
+    role: "toolResult" as const, toolCallId: `c${i}`, toolName: "screenshot", isError: false, timestamp: i,
+    content: [{ type: "text" as const, text: `shot ${i}` }, { type: "image" as const, data: "AAAA", mimeType: "image/png" }] as ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[],
+  });
+  const hasImage = (message: unknown) => (message as ReturnType<typeof shot>).content.some((block) => block.type === "image");
+  const live: ReturnType<typeof shot>[] = [];
+  for (let n = 1; n <= 20; n++) {
+    live.push(shot(n));
+    // What the model is sent each request, with images released along the way…
+    const sent = releasePrunedScreenshots(live as never);
+    assert.equal(sent, live as never, "the same array, changed in place");
+    // …is what pruning the full, untouched history would send.
+    const expected = pruneScreenshots(Array.from({ length: n }, (_, i) => shot(i + 1)) as never);
+    assert.deepEqual(sent.map(hasImage), expected.map(hasImage), `after ${n} screenshots`);
+  }
+});
+
+test("images the model will not see again leave memory; the session file keeps them", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "igor-release-"));
+  try {
+    const file = SessionFile.create(dir, dir);
+    const image = { type: "image" as const, data: "SCREENSHOTDATA", mimeType: "image/png" };
+    file.appendMessage({ role: "user", content: [{ type: "text", text: "look" }], timestamp: 1 });
+    file.appendMessage({
+      role: "assistant", content: [{ type: "toolCall", id: "c1", name: "screenshot", arguments: {} }], api: "x", provider: "faux", model: "faux-1",
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "toolUse", timestamp: 2,
+    } as never);
+    const old = file.appendMessage({ role: "toolResult", toolCallId: "c1", toolName: "screenshot", isError: false, content: [image], timestamp: 3 });
+    const kept = file.appendMessage({ role: "user", content: [{ type: "text", text: "again" }, image], timestamp: 4 });
+    assert.equal(file.releaseImages(), 0, "everything is still in the context");
+
+    file.appendCompaction({ summary: "earlier work", firstKeptEntryId: kept, tokensBefore: 100 });
+    assert.equal(file.releaseImages(), 1);
+    const content = (id: string) => (file.getEntry(id) as { message: { content: { type: string }[] } }).message.content;
+    assert.ok(!content(old).some((block) => block.type === "image"), "the compacted screenshot left memory");
+    assert.ok(content(kept).some((block) => block.type === "image"), "the kept message still has its image");
+    assert.ok(fs.readFileSync(file.file, "utf8").includes('"data":"SCREENSHOTDATA"'), "the file still has it");
+    const reopened = SessionFile.open(file.file);
+    assert.ok(reopened.projection().messages.some((message) => JSON.stringify(message).includes("SCREENSHOTDATA")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

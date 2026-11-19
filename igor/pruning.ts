@@ -7,6 +7,9 @@
  * prompt cache) changes only every few screenshots: with K = 3, nothing is
  * pruned below 2K tool results with images; from then on the oldest
  * multiples of K are, leaving between K and 2K − 1.
+ *
+ * Igor prunes the context's own messages (`releasePrunedScreenshots`), so a
+ * pruned screenshot's base64 leaves memory; the session file keeps it.
  */
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 
@@ -29,4 +32,20 @@ export function pruneScreenshots(messages: AgentMessage[], keep = KEEP_SCREENSHO
       block.type === "image" ? { type: "text", text: PRUNED_SCREENSHOT } : block);
     return { ...message, content };
   });
+}
+
+/**
+ * `pruneScreenshots` applied to the messages themselves (the session's
+ * context, whose objects the session file shares). The batches come out the
+ * same: a pruned result has no image left, so it no longer counts, and the
+ * remaining count again reaches 2K exactly when the next K are due.
+ */
+export function releasePrunedScreenshots(messages: AgentMessage[], keep = KEEP_SCREENSHOTS): AgentMessage[] {
+  const pruned = pruneScreenshots(messages, keep);
+  if (pruned === messages) return messages;
+  pruned.forEach((message, index) => {
+    const original = messages[index];
+    if (message !== original && message.role === "toolResult" && original.role === "toolResult") original.content = message.content;
+  });
+  return messages;
 }

@@ -332,6 +332,37 @@ export class SessionFile {
     return this.append({ type: "context_edit", targetId, replacement: normalized }).id;
   }
 
+  /**
+   * Images the model will not see again leave memory (the file keeps them,
+   * and history reads the file): those of entries outside the context of
+   * `leafId` (before the latest compaction, other branches) and of entries
+   * the context replaces with a context edit. Returns how many were released.
+   */
+  releaseImages(leafId: string | null = this.leaf): number {
+    const context = this.projection(leafId).entries.map((item) => item.entry);
+    const visible = new Set(context.map((entry) => entry.id));
+    for (const entry of context) if (entry.type === "context_edit") visible.delete(entry.targetId);
+    let released = 0;
+    for (const entry of this.all) {
+      if (visible.has(entry.id)) continue;
+      if (entry.type === "message") {
+        const message = entry.message as { content?: unknown };
+        const content = withoutImageData(message.content);
+        if (content) {
+          message.content = content.blocks;
+          released += content.count;
+        }
+      } else if (entry.type === "custom_message") {
+        const content = withoutImageData(entry.content);
+        if (content) {
+          entry.content = content.blocks as typeof entry.content;
+          released += content.count;
+        }
+      }
+    }
+    return released;
+  }
+
   /** Root-to-leaf path. */
   branch(leafId: string | null = this.leaf): SessionEntry[] {
     const path: SessionEntry[] = [];
@@ -383,6 +414,20 @@ export class SessionFile {
     }));
     return { entries, messages: entries.flatMap((item) => item.messages), thinkingLevel, model };
   }
+}
+
+export const RELEASED_IMAGE = "[Image no longer in the context.]";
+
+/** Content with every image replaced by a note, or null when there is none. */
+function withoutImageData(content: unknown): { blocks: unknown[]; count: number } | null {
+  if (!Array.isArray(content)) return null;
+  let count = 0;
+  const blocks = content.map((block) => {
+    if (!block || typeof block !== "object" || (block as { type?: unknown }).type !== "image") return block;
+    count++;
+    return { type: "text", text: RELEASED_IMAGE };
+  });
+  return count ? { blocks, count } : null;
 }
 
 /** The messages one entry contributes to the model's context. */

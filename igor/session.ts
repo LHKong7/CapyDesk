@@ -138,6 +138,7 @@ export class AgentSession implements ModuleSession {
   private async loadConversation() {
     const projection = this.file.projection();
     this.context.splice(0, this.context.length, ...projection.messages);
+    this.file.releaseImages();
     const wanted = this.config.model ?? (projection.model ? { provider: projection.model.provider, id: projection.model.modelId } : undefined);
     this.model = null;
     if (wanted) {
@@ -568,6 +569,7 @@ export class AgentSession implements ModuleSession {
       }, { customInstructions, signal });
       this.file.appendCompaction({ ...result, systemMessage: getCurrentSystemMessage(this.context as never) });
       this.context.splice(0, this.context.length, ...this.file.projection().messages);
+      this.file.releaseImages();
       this.deps.emit({ type: "compaction_end", reason, result: { summary: result.summary, tokensBefore: result.tokensBefore }, aborted: false, willRetry });
       return true;
     } catch (error) {
