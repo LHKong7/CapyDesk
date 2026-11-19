@@ -23,9 +23,11 @@ import type { GroupReply } from "../agent/approval-shared";
 import type { AgentClient } from "../agent/bridge";
 import type { ServerMessage } from "../agent/protocol";
 import {
+  duplicateName,
   findMentions,
   hostOf,
   memberInstanceId,
+  nameKey,
   normalizeGroup,
   type GroupImage,
   type GroupMessage,
@@ -212,9 +214,23 @@ export class GroupManager {
   // ---------------------------------------------------------------------------
 
   private checkMembers(profile: GroupProfile) {
-    for (const id of profile.members) {
-      if (!this.host.agent(id)) throw new Error("所选的成员已不存在。");
+    const agents = profile.members.map((id) => {
+      const agent = this.host.agent(id);
+      if (!agent) throw new Error("所选的成员已不存在。");
+      return agent;
+    });
+    const duplicate = duplicateName(agents);
+    if (duplicate) throw new Error(`群里有两个成员都叫“${duplicate}”，@ 时分不清。请先给其中一个改名。`);
+  }
+
+  /** Whether renaming an agent would give a group two members of the same name; returns that group. */
+  nameClash(agentId: string, name: string): GroupProfile | null {
+    for (const { profile } of this.states.values()) {
+      if (!profile.members.includes(agentId)) continue;
+      const clash = profile.members.some((id) => id !== agentId && nameKey(this.host.agent(id)?.name ?? "") === nameKey(name));
+      if (clash) return profile;
     }
+    return null;
   }
 
   async create(input: unknown, id: string): Promise<GroupProfile> {

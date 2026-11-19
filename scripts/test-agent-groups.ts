@@ -567,3 +567,49 @@ test("a user's message to a busy member waits for its own run; stopping drops wh
   assert.deepEqual(s.manager.summaries()[0].backlog, {});
   assert.deepEqual(s.posted().filter((m) => m.from === "agent-a").map((m) => m.text), ["第一件做完了", "第二件做完了"]);
 });
+
+test("mentions in code and quotes don't count; a group can't have two members of the same name", async (t) => {
+  const members = [{ id: "a", name: "研究员" }, { id: "b", name: "开发者" }, { id: "c", name: "Ann" }];
+  const text = [
+    "例子：",
+    "```",
+    "@开发者 这只是示例",
+    "```",
+    "> @Ann 之前说过的话",
+    "用 `@研究员` 可以叫人。",
+    "~~~js",
+    "mention('@Ann')",
+    "~~~",
+    "真正的请求：@开发者 看一下",
+  ].join("\n");
+  assert.deepEqual(findMentions(text, members), ["b"]);
+  assert.deepEqual(findMentions("```\n@开发者 没有结尾的代码块", members), []);
+  assert.deepEqual(findMentions("> 引用 @Ann\n@研究员 你好", members), ["a"]);
+
+  const s = setup(t);
+  // "研究员" twice (an agent with the same name, different case-insensitive spelling for latin names too).
+  AGENTS.push({ id: "agent-dup", name: "ann" });
+  t.after(() => AGENTS.pop());
+  await assert.rejects(s.manager.create({ name: "g", members: ["agent-c", "agent-dup"] }, "0a1b2c3d"), /两个成员都叫“ann”/);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-c"] }, "0a1b2c3d");
+  assert.equal(s.manager.nameClash("agent-a", "ANN")?.name, "g");
+  assert.equal(s.manager.nameClash("agent-a", "新名字"), null);
+  assert.equal(s.manager.nameClash("agent-b", "Ann"), null); // not a member
+});
+
+test("registry: renaming an agent to a name its group already has is refused", async (t) => {
+  const dir = temp(t);
+  saveProfile(dir, { id: "agent-a", name: "研究员", desktop: { mode: "none" }, createdAt: 1 });
+  saveProfile(dir, { id: "agent-b", name: "开发者", desktop: { mode: "none" }, createdAt: 2 });
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  await assert.rejects(
+    registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "开发者", desktop: { mode: "none" } } }, client),
+    /群「发布」里已经有成员叫“开发者”/,
+  );
+  await registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "调研员", desktop: { mode: "none" } } }, client);
+  assert.equal(registry.get("agent-a")!.profile.name, "调研员");
+});

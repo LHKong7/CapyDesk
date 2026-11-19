@@ -700,6 +700,9 @@ export class AgentRegistry implements AgentHub {
     if (!bridge || bridge.group) throw new Error("这个 agent 已不存在。");
     const profile = normalizeProfile({ ...(input as object), createdAt: bridge.profile.createdAt }, id);
     this.checkProfile(profile);
+    // Mentions go by name: a group can't have two members with the same one.
+    const clash = this.groups.nameClash(id, profile.name);
+    if (clash) throw new Error(`群「${clash.name}」里已经有成员叫“${profile.name}”，请换一个名字。`);
     const wasDedicated = desktopMode(bridge.profile) === "dedicated";
     saveProfile(this.stateDir, profile);
     await bridge.updateProfile(profile);

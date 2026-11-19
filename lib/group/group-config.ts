@@ -248,12 +248,40 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
 const WORD = /[A-Za-z0-9_]/;
 
 /**
+ * Text where a mention counts: without code (fenced blocks, inline code) and
+ * quoted lines, where "@名称" is an example or a citation, not a request.
+ */
+export function mentionableText(text: string): string {
+  return text
+    .replace(/(^|\n)[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(\n[ \t]*\2[^\n]*(?=\n|$)|$)/g, "$1")
+    .replace(/`[^`\n]*`/g, " ")
+    .split("\n")
+    .filter((line) => !/^[ \t]*>/.test(line))
+    .join("\n");
+}
+
+/** How member names are compared: two members a mention can't tell apart count as the same. */
+export const nameKey = (name: string) => name.trim().toLowerCase();
+
+/** The first name two of these members share, if any. */
+export function duplicateName(members: { name: string }[]): string | null {
+  const seen = new Set<string>();
+  for (const member of members) {
+    const key = nameKey(member.name);
+    if (seen.has(key)) return member.name;
+    seen.add(key);
+  }
+  return null;
+}
+
+/**
  * The members a text mentions with "@名称", in order of appearance. Longer
  * names win ("@Ann Lee" over "@Ann"); a name ending in a letter or digit must
  * not run into more letters ("@Ann" doesn't match "@Anna"). CJK names may be
- * followed directly by text ("@研究员请看").
+ * followed directly by text ("@研究员请看"). Code and quoted lines don't count.
  */
-export function findMentions(text: string, members: { id: string; name: string }[]): string[] {
+export function findMentions(source: string, members: { id: string; name: string }[]): string[] {
+  const text = mentionableText(source);
   const candidates = members.filter((member) => member.name).sort((a, b) => b.name.length - a.name.length);
   const found: string[] = [];
   let index = text.indexOf("@");
