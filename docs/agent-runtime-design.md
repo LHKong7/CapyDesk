@@ -22,6 +22,7 @@ anywhere 只用到 pi 的 RPC 模式。pi 的交互式终端界面（TUI）、�
 | 依赖没有文档的行为 | `get_entries` 当作落盘屏障（只因为 pi 用同步 `appendFileSync`）；审批卡片的参数来自 `tool_execution_start`，依赖它早于 `tool_call` 钩子的对话框；`history-store.ts` 和 `ui-event.ts` 直接解析 pi 1.5.2 的磁盘格式和 RPC 事件 | `history-store.ts`、`bridge.ts` |
 | 升级 pi 有风险 | 版本钉在 1.5.x；每次升级都要重跑 `scripts/verify-pi-team.ts` 并重新核对两处解析 | `CLAUDE.md` |
 | 用户的 pi 配置会被顺带加载 | `<piAgentDir>` 里的 `settings.json`、`AGENTS.md`、`SYSTEM.md`、`skills/`、`mcp.json` 都会生效，anywhere 并不知道 | pi 的资源加载 |
+| 凭据暴露给 agent | bridge 把服务器的完整环境传给 pi，Agent 终端的 tmux 会话又用 pi 的完整环境启动，所以写在环境变量里的厂商 API Key（`ANTHROPIC_API_KEY` 等）在 agent 执行的命令里都能读到；pi 进程本身也读得到 `auth.json` | `bridge.ts`、`agent/terminal.ts` |
 | 想改的行为改不了 | 截图一直留在上下文里（agent-design.md 的已知限制）；bash 工具只能换 `BashOperations` 后端，输出格式和截断由 pi 决定；`--session` 重启时 pi 用会话头里的 `cwd`，不用启动时的工作目录（未在运行中验证）；有 `--session-dir` 时 `--continue` 只找会话头 `cwd` 等于当前工作目录的会话，主工作区一变，重启服务器后就接不上原来的会话 | — |
 | 内存 | 见下节 | — |
 
@@ -34,24 +35,32 @@ anywhere 只用到 pi 的 RPC 模式。pi 的交互式终端界面（TUI）、�
 | 空的 Node 进程 | 36 MB |
 | 只加载 pi-ai 的全部 provider（`builtinModels()`） | 53 MB |
 | 同上，但用 `node --import tsx` 启动 | 117 MB |
+| 只加载 pi-ai 的主入口（类型和工具函数，不含 provider） | 50 MB |
+| pi-coding-agent 的 `ModelRuntime`（从包的主入口导入） | 123 MB |
+| 同上，用 esbuild 打包并摇树 | 95 MB |
 | pi 1.5.2 `--mode rpc` | 100 MB |
 | pi 1.5.2 `--mode rpc -e agent/extension.ts` | 111 MB |
 
-pi 还会把整个会话的条目留在内存里，包括截图的 base64，所以会话越长占用越多；`lib/system/memory.ts` 按每个 pi 进程 300 MiB 估算。只用 pi-ai、用打包好的 JS 启动，空闲进程大约能减半（tsx 自己就占 60 MB 左右，所以生产环境不能用 tsx 启动运行时）。
+pi 还会把整个会话的条目留在内存里，包括截图的 base64，所以会话越长占用越多；`lib/system/memory.ts` 按每个 pi 进程 300 MiB 估算。
+
+两点结论：tsx 自己就占 60 MB 左右，所以生产环境要用打包好的 JS 启动运行时；pi 的模型和凭据层（`ModelRuntime`）单独就要 95 MB 以上，不能每个 agent 进程都加载一份，所以放进全机共用一个的“模型网关”（见“模型与厂商兼容”）。
 
 ## 目标
 
 - **自己掌握核心**：agent loop、工具、技能、会话文件、上下文压缩、系统提示词都是我们自己的代码，行为可以按 anywhere 的需要改。
+- **厂商兼容和 pi 完全一致**：pi 支持的每个厂商、每种接入方式（API Key、环境变量、云平台凭据、OAuth 订阅登录、`models.json` 自定义端点、本地模型），新运行时都支持，而且发给厂商的请求相同。做法是直接用 pi 的同一份代码（pi-ai 和 pi 的 `ModelRuntime`），不重写。
 - **对其余部分透明**：浏览器、`transcript.ts`、`ui-event.ts`、`history-store.ts`、会话文件格式、`auth.json` / `models.json` 不变或只做小改。用 pi 时留下的会话可以直接接着用。
 - **正式的双向协议**：审批、桌面租约、群消息、文件记录都是有类型的请求，不再借对话框标题传 JSON。一次运行结束时直接报告用量和最后的回答。
-- **更轻**：空闲进程的目标是 60 MB 以内；内存里只留当前上下文，不留整个会话。
+- **更轻**：每个 agent 的空闲进程目标是 60 MB 以内，模型网关全机一个（约 95 MB）；内存里只留当前上下文，不留整个会话。
+- **凭据不进 agent 进程**：API Key、OAuth token、云平台凭据只在模型网关里，agent 进程和它执行的命令都拿不到。
 - **可测试**：agent loop 用脚本化的模型做单元测试；同一组场景在 pi 和新运行时上各跑一遍，比较事件序列和会话文件（一致性测试）。
 - **渐进切换**：按 agent 选择引擎（`engine: "pi" | "native"`），先给新建的 agent 和群成员用，最后切换默认 agent `main`，再删掉 pi-coding-agent 依赖。
 
 **不做**：
 
-- 自己实现 LLM provider 层。继续用 `@earendil-works/pi-ai`（已经是直接依赖），理由见下一节。
-- pi 的交互模式、print / json 模式、主题、快捷键、包管理器、提示模板、codemode、虚拟模型、缓存预热、OAuth 登录、HTML 导出、项目信任。
+- 自己实现厂商接入层。继续用 `@earendil-works/pi-ai` 和 pi 的 `ModelRuntime`，理由见下一节和“模型与厂商兼容”。
+- pi 的交互模式、print / json 模式、主题、快捷键、包管理器、提示模板、codemode、HTML 导出、项目信任。
+- 和厂商接入无关的 pi 模型功能：虚拟模型（由扩展注册的路由模型）、空闲时的缓存预热（pi 默认在空闲时发请求给提示词缓存保温）、分类模型和图像生成模型（pi 里只能从 codemode 调用）。
 - 会话树的分支操作（`/tree`、fork、clone、branch summary）。读取时兼容这些条目，但不提供写入入口。
 - MCP。第一版不做，工具来源留了接口（见“待决定的问题”）。
 - 让用户上传扩展代码（沿用 custom-agents-design.md 的安全决定）。所以也不需要 pi 那样能加载任意 TS 的扩展系统。
@@ -70,7 +79,8 @@ pi-coding-agent  AgentSession：系统提示词、内置工具、技能、扩展
 
 | pi 的能力 | pi 的做法 | 我们 | 理由 |
 |---|---|---|---|
-| provider、流式、模型目录 | pi-ai | **直接用** | 40 多个 provider 各有细节（思考块签名、缓存、跨模型切换时丢弃思考块、工具调用参数的流式 JSON 修复），自己重写成本最高、收益最低。我们只依赖它的一个流式函数，以后要换也只换一处 |
+| provider、流式、模型目录 | pi-ai | **直接用** | 40 多个 provider 各有细节（思考块签名、缓存、跨模型切换时丢弃思考块、工具调用参数的流式 JSON 修复），自己重写成本最高、收益最低 |
+| 模型配置和凭据 | pi-coding-agent 的 `ModelRuntime`：`auth.json`、`models.json`、OAuth 刷新、远程目录缓存 | **直接用**，放在模型网关进程里 | 这一层决定了“支持哪些厂商、怎样接入”。照抄会和 pi 慢慢走样；用同一份代码，兼容性一致是由构造保证的 |
 | agent loop | pi-agent-core `agent-loop.js`（约 700 行） | **自己写**，事件和语义对齐 | 这是要掌握的核心；对齐语义才能让浏览器和测试不变 |
 | 系统提示词 | 命名的 sections，存在会话的 system 消息里，变化时追加补丁 | **自己写**，同样的机制 | anywhere 的各段提示词本来就是 sections |
 | 内置工具 | read / write / edit / bash / grep / find / ls | **自己写**，参数名、截断上限、输出格式对齐 | 模型的习惯、`boundary.ts`、`tool-meta.ts`、`mock-llm.mjs` 都依赖参数名 |
@@ -87,13 +97,17 @@ pi 的三个包都是 MIT 许可。工具描述、提示词片段、压缩提示
 
 ```
 server.ts
-└─ AgentRegistry
+├─ ModelGatewayProcess ⇄ node build/runtime/gateway.mjs      全机一个，唯一持有凭据的进程
+│                          └─ pi 的 ModelRuntime（pi-ai 全部 provider、auth.json、models.json、
+│                             OAuth、远程目录缓存）+ llama.cpp provider + 代理和超时设置
+│                                ▲ Unix socket（每个运行时一个 token）
+└─ AgentRegistry                 │
    └─ AgentBridge ── AgentProcess（按 profile.engine 选择）
                      ├─ PiProcess        ⇄ pi --mode rpc + agent/extension.ts      迁移期保留
                      └─ RuntimeProcess   ⇄ node build/runtime/worker.mjs           新
                                             └─ AgentSession
                                                 ├─ loop.ts            agent loop
-                                                ├─ models.ts          pi-ai、auth.json、models.json
+                                                ├─ llm.ts             模型网关的客户端
                                                 ├─ prompt.ts          系统提示词 sections
                                                 ├─ skills.ts
                                                 ├─ tools/             read write edit bash grep find ls
@@ -102,7 +116,7 @@ server.ts
                                                 └─ modules/           permission desktop terminal workspaces group
 ```
 
-### 进程模型：仍然每个 agent 一个进程
+### 进程模型：每个 agent 一个进程，加一个共用的模型网关
 
 考虑过在服务器进程里跑（或用 `worker_threads`），没有采用：
 
@@ -113,6 +127,8 @@ server.ts
 
 运行时本身是一个库（`AgentSession` 类），`worker.ts` 只是把它接到 stdin/stdout 上。单元测试在测试进程里直接创建 `AgentSession`，不起子进程。
 
+模型调用不在 agent 进程里做，而是交给全机共用的模型网关进程，理由见“模型与厂商兼容”。
+
 ### 代码位置
 
 - `runtime/`：新的顶层目录，在运行时进程里执行。规则和 `agent/` 一样：不引入 Next / React，用相对路径 import，服务器和运行时共用的代码放在没有依赖的 `lib/agent/*` 里。
@@ -122,9 +138,9 @@ server.ts
 
 ### 启动和打包
 
-- 生产：`npm run build` 增加一步，用 esbuild（已经随 tsx 安装）把 `runtime/worker.ts` 打包成 `build/runtime/worker.mjs`，pi-ai 作为外部依赖不打进去。bridge 用 `process.execPath` 启动它。
+- 生产：`npm run build` 增加一步，用 esbuild（已经随 tsx 安装）把 `runtime/worker.ts` 和 `runtime/gateway.ts` 分别打包成 `build/runtime/worker.mjs`、`build/runtime/gateway.mjs`，开启摇树。服务器用 `process.execPath` 启动它们。
 - 开发：`node --import tsx runtime/worker.ts`，省掉打包步骤，内存多占约 60 MB。
-- 和现在的 `ANYWHERE_PI_CLI` 一样，`ANYWHERE_RUNTIME_ENTRY` 可以指定入口。
+- 和现在的 `ANYWHERE_PI_CLI` 一样，`ANYWHERE_RUNTIME_ENTRY`、`ANYWHERE_GATEWAY_ENTRY` 可以指定入口。
 
 ## 消息和事件
 
@@ -227,9 +243,9 @@ async function runLoop(ctx: LoopContext, pending: AgentMessage[], hooks: LoopHoo
 `streamAssistant`：
 
 1. `transformContext(messages)`：截图裁剪（见“上下文压缩和截图”）。
-2. `convertToLlm(messages)`，再交给 pi-ai 的 `streamSimple(model, context, { reasoning, sessionId, signal, … })`。
-3. 把 pi-ai 的流式事件转成我们的事件：`start` → `message_start`；`text_* / thinking_* / toolcall_*` → `message_update`；`done / error` → `message_end`。如果流在 `start` 之前就失败，补发 `message_start`。
-4. pi-ai 保证不抛异常：所有失败都编码成 `stopReason: "error" | "aborted"` 加 `errorMessage`。
+2. `convertToLlm(messages)`，再通过模型网关的 `llm.stream` 交给 pi 的 `ModelRuntime.streamSimple(model, context, options)`，`options` 和 pi 发的一样（见“请求参数”）。
+3. 把流式事件转成我们的事件：`start` → `message_start`；`text_* / thinking_* / toolcall_*` → `message_update`；`done / error` → `message_end`。如果流在 `start` 之前就失败，补发 `message_start`。网关只传增量，不传 `partial`，运行时自己把增量累加成正在生成的消息；`toolcall_end` 带解析好的参数，`done / error` 带完整的最终消息，以最终消息为准。
+4. pi-ai 保证不抛异常：所有失败都编码成 `stopReason: "error" | "aborted"` 加 `errorMessage`。网关断开时，运行时自己生成一条 `stopReason: "error"` 的回复（“model gateway unavailable”），按可重试错误处理。
 
 ### 工具执行
 
@@ -280,7 +296,7 @@ loop 本身不知道审批、桌面、群组，只提供这些钩子，由会话
    - 压缩检查（上一条回复的用量已经超过阈值时先压缩）；
    - 各模块的 `beforeRun`（例如群组更新自己的提示词段）；
    - 算出系统提示词的 sections，和会话里当前的比较，有变化时生成一条 system 补丁消息放在用户消息前面；
-   - 缩放用户附带的图片（超过 2000×2000 像素或 4.5 MB 时）。
+   - 按当前模型的 `inputLimits.images.resize` 缩放用户附带的图片（默认 2000×2000 像素、base64 后 4.5 MiB，见“兼容性对照”的“图片”一行）。
 5. **loop**。
 6. **运行后**，依次检查，满足任何一条就接着运行（`continue`），不结束这次运行：
    - 最后一条回复是可重试的错误 → 自动重试；
@@ -329,16 +345,106 @@ interface RunReport {
 
 群组用 `usage` 记账（被中止的运行也计入，和现在一致），用 `lastAssistantText` 作为成员的发言。
 
-## 模型和凭据（`runtime/models.ts`）
+## 模型与厂商兼容：模型网关（`runtime/gateway.ts`）
 
-- 内置 provider：pi-ai 的 `builtinModels()`。
-- 自定义 provider：读 `<piAgentDir>/models.json`，用和 `lib/agent/settings.ts` 相同的宽松解析（BOM、`//` 注释、尾逗号；解析函数移到没有依赖的 `lib/agent/models-file.ts`，两边共用），对每个 provider 用 pi-ai 的 `createProvider()` 注册，`api` 只接受 `CUSTOM_PROVIDER_APIS` 里的四种；最后应用 `modelOverrides`，和 pi 一样。
-- 凭据：先读 `<piAgentDir>/auth.json` 的 `{ type: "api_key", key }`，再找 provider 的环境变量（pi-ai 的映射表）。转义规则和 pi 相同（`$$` 表示 `$`），但**从不执行 `!` 开头的命令**，遇到时当作没有凭据并给出提示。OAuth 条目不支持（anywhere 的界面从不写它们）。
-- `get_available_models` 只列有凭据的模型，和现在一样；无需鉴权的本地端点继续用占位 key `anywhere-local-no-auth`。
-- 思考级别、缓存（`sessionId`、`cacheRetention`）、跨模型切换时丢弃思考块，都由 pi-ai 处理。
-- 审批的审查模型调用也走这里（`completeSimple`，`maxTokens: 300`）。
+### 原则：用 pi 的同一份代码，不重写
 
-`scripts/test-providers.ts` 现在用 pi-coding-agent 的 `ModelRuntime` 确认 pi 能读懂 `settings.ts` 写出的文件，改成用 `runtime/models.ts` 确认。
+pi 的厂商兼容分两层，两层都直接复用：
+
+- **pi-ai**：每个厂商的线路协议（`anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`、`google-vertex`、`bedrock-converse-stream`、`mistral-conversations`、`azure-openai-responses`、`openai-codex-responses`、`pi-messages`）、内置模型目录、各厂商自己的鉴权（环境变量、云平台凭据链、OAuth 登录和刷新）、跨厂商切换时的消息转换、可重试错误和上下文溢出的判断、用量和费用计算。
+- **pi-coding-agent 的 `ModelRuntime`**（包的公开导出，`scripts/test-providers.ts` 已经在用）：在 pi-ai 之上读 `auth.json` 和 `models.json`，组合出最终的 provider 和模型列表，带锁刷新 OAuth token，缓存远程模型目录。它实现了 pi-ai 的 `Models` 接口，pi 自己的每次模型调用都经过它（`sdk.js` 里的 `modelRuntime.streamSimple`）。
+
+模型网关就是一个跑着 `ModelRuntime` 的进程，配置目录仍然是 `<piAgentDir>`（`.anywhere/pi/`），和现在的 pi 进程读同一组文件。所以：
+
+- 兼容性和 pi 一致是**由构造保证**的，不靠逐条对照；升级 pi 包时一起升级。
+- 迁移期间 pi 进程和网关可以并存：网关接管设置页面以后，`auth.json` 的所有写入都经过 pi 的 `AuthStorage`，pi 进程和网关用同一个文件锁（现在 `lib/agent/settings.ts` 是不加锁直接写的）。网关在界面上完成的 OAuth 登录，现有的 pi agent 也立即能用。
+
+### 为什么是一个单独的网关进程
+
+- **内存**：`ModelRuntime` 打包后单独就要约 95 MB（见“实测内存”），每个 agent 加载一份就失去了换掉 pi 的意义。网关全机一个，agent 进程只加载 pi-ai 的主入口（约 50 MB）。按这两个实测值估算，每个 agent 约 50 MB，加上网关的 95 MB；pi 是每个 agent 100–111 MB（还会随会话变大）。两个及以上 agent 时更省；只有一个 agent 时反而多用约 35 MB。
+- **凭据隔离**：只有网关读 `auth.json`、执行 `!command`、拿云平台凭据和厂商环境变量。agent 进程的环境里去掉这些变量（名单由网关按各 provider 用到的环境变量名给出，再加上 `AWS_*`、`GOOGLE_APPLICATION_CREDENTIALS` 等云凭据变量），所以 agent 执行的命令也读不到。现在写在环境变量里的 Key 对 Agent 终端是可见的（见“问题”）。
+- **OAuth 刷新只在一处**：所有 agent 共用一个 token，在一个进程里加锁刷新，不会多个进程同时刷新。
+- **不影响网页服务**：网关要像 pi 一样设置进程级的 HTTP 客户端（代理、超时），放在 Next 服务器进程里会影响它自己的请求；网关崩溃也不会拖垮网页服务（服务器负责重启它）。
+- **统一计量**：每个请求都经过网关，用量按 agent 和群组记账；群组的轮次预算可以在网关直接拦下新请求，运行中途也能生效。
+
+考虑过的另外两种做法：每个运行时进程各自加载 `ModelRuntime`（内存不划算）；把 `ModelRuntime` 照搬进运行时（约 2500 行，会和 pi 走样，违背“兼容性一致”的目标）。
+
+### 兼容性对照
+
+| 方面 | pi 的做法 | 网关 |
+|---|---|---|
+| 内置厂商和模型 | pi-ai 的 `builtinProviders()` 和生成的模型目录：Anthropic、OpenAI、Google Gemini、Vertex AI、Azure OpenAI、Amazon Bedrock、Mistral、DeepSeek、xAI、Groq、Cerebras、OpenRouter、Vercel AI Gateway、Cloudflare AI Gateway / Workers AI、GitHub Copilot、OpenAI Codex、Fireworks、Together、Baseten、Hugging Face、NVIDIA NIM、智谱 ZAI、MiniMax、Moonshot、Kimi For Coding、通义千问 Token Plan、小米 MiMo、Ant Ling、Meta、OpenCode、Radius 等 | 同一份代码。pi-ai 升级加了新厂商，网关自动有，界面也自动列出（见“界面”） |
+| 远程模型目录 | 在内置目录上叠加 pi.dev 的新目录；OpenRouter 按 Key 只列可用模型（`/models/user`）；Radius 用自己的网关目录；结果缓存在 `<piAgentDir>/models-store.json`。RPC 模式只读缓存，不联网刷新 | 同一份代码、同一个缓存文件。另外在网关启动时和登录、改 Key 之后联网刷新一次（15 秒超时），所以比 pi 的 RPC 模式更及时；设了 `PI_OFFLINE` 时不联网，和 pi 一致 |
+| API Key | `auth.json` 的 `{ type: "api_key", key, env? }`；厂商环境变量；`models.json` 里的 `apiKey`。优先级：运行时 Key、`auth.json`、`models.json`、环境变量 | 同一份代码，同样的优先级 |
+| 附加配置 | 凭据里的 `env` 对象，优先于进程环境：Cloudflare 的 `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_GATEWAY_ID`，Azure 的 `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_RESOURCE_NAME` / `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` / `AZURE_OPENAI_API_VERSION` 等 | 同上；界面通过厂商自己的设置流程填写（见“界面”） |
+| 云平台凭据 | Bedrock：`AWS_PROFILE`、访问密钥、`AWS_BEARER_TOKEN_BEDROCK`、ECS 任务角色、IRSA；Vertex：API Key，或 gcloud ADC 加项目和区域，或服务账号文件；Anthropic：工作负载身份联合 | 同一份代码；这些环境变量和凭据文件只给网关进程 |
+| OAuth 订阅登录 | pi-ai 里各厂商自己的登录流程：Anthropic（Claude Pro/Max）、GitHub Copilot、OpenAI（ChatGPT 订阅）、OpenAI Codex（ChatGPT Plus/Pro）、OpenRouter、xAI、Kimi Code、Meta、Radius；token 存在 `auth.json`，过期前在文件锁下刷新 | 同一份代码；登录在网页上完成（见“界面”）。pi 在 RPC 模式下没有 `/login`，anywhere 现在只能用 API Key，这是新增的能力 |
+| `!command` 凭据 | `auth.json` 的 `key` 和 `models.json` 的 `apiKey` / 请求头可以写 `!命令`，由 pi 进程执行 | 同样支持，由网关执行。网页仍然拒绝写入 `!` 开头的值（和现在一样），只有手工编辑文件才能用 |
+| `models.json` | 完整的格式：自定义 provider（任一种 API）、只改 `baseUrl` 走代理、`headers`、`authHeader`、`compat` 的全部字段、`modelOverrides`、`inputLimits`、`promptCache`、`samplingParams` / `samplingParamsByThinkingLevel`、`thinkingLevelMap`、分档价格、`oauth: "radius"`；`$NAME` 插值；宽松解析 | 同一份代码（`ModelConfig`）。界面的简单表单只覆盖常见情况，另提供按 pi 的 `schemas/models.schema.json` 校验的 JSON 编辑；`ModelRuntime.getError()` 报告的组合错误显示在界面上 |
+| 本地模型 | Ollama、LM Studio、vLLM、SGLang 走 `models.json`；llama.cpp 路由由 pi 的内置扩展注册 provider（`LLAMA_BASE_URL`，默认 `http://127.0.0.1:8080`） | `models.json` 部分同一份代码。llama.cpp 的 provider 在 pi 的扩展里，没有公开导出，要移植 `extensions/llama/provider.js` 和列模型的客户端（约 300 行），用 `registerNativeProvider` 注册；`/llama` 的加载、卸载、下载模型界面不做 |
+| 请求参数 | 思考级别按模型截断（`clampThinkingLevel`）；`sessionId` = 会话 id（提示词缓存、会话亲和）；`transport: "auto"`；HTTP 空闲超时 300 秒；`maxRetryDelayMs` 60 秒；`thinkingBudgets`；请求标识 `identity` | 运行时把同样的值传给网关（见下一节） |
+| 网络 | 进程级的 undici `EnvHttpProxyAgent`：遵守 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`，只用 HTTP/1.1，连接 IPv4 / IPv6 各试 2 秒，头和正文超时 300 秒 | pi 的 `configureHttpDispatcher` 没有导出，在网关里按同样的参数写一份（约 30 行），启动时调用 |
+| 消息兼容 | 跨厂商切换时丢弃思考块、思考签名、中途的 system 消息和工具变化按模型的 `compat` 处理、工具 schema 适配、图片格式 | pi-ai，同一份代码 |
+| 图片 | 新图片进入会话前按模型的 `inputLimits.images.resize` 缩放（默认 2000×2000、base64 后 4.5 MiB、JPEG 质量 80），用 photon（WASM） | 运行时按同样的参数和同一个库（`@silvia-odwyer/photon-node`，pi 的依赖）实现；模型的 `inputLimits` 从网关取 |
+| 错误和重试 | pi-ai 判断可重试错误和上下文溢出；请求级重试在 pi-ai 里 | 同一份代码；会话层的自动重试见“会话层” |
+| 用量和费用 | pi-ai 按目录价格计算，含分档价格 | 同一份代码 |
+
+### 请求参数
+
+pi 每次调用模型时传给 `streamSimple` 的参数（`sdk.js` 的 `buildRequestOptions` 和 `Agent` 的配置），运行时原样传给网关，网关再原样交给 `ModelRuntime`：
+
+| 参数 | 值 |
+|---|---|
+| `reasoning` | 当前思考级别，先按模型截断；`off` 时不传 |
+| `sessionId` | 会话 id。摘要和审查请求用各自的 id，不影响会话的缓存 |
+| `transport` | `"auto"` |
+| `timeoutMs` | 300000（HTTP 空闲超时） |
+| `maxRetryDelayMs` | 60000 |
+| `thinkingBudgets`、`maxRetries`、`websocketConnectTimeoutMs`、`cacheRetention` | 不设，用 pi-ai 的默认值（和 pi 的默认设置相同） |
+| `identity` | 建议和 pi 相同：`{ userAgent: "detailed", version: <pi-coding-agent 的版本>, attribution: PI_ATTRIBUTION }`，`PI_TELEMETRY` 关闭时不带署名（见“待决定的问题”） |
+| `signal` | 运行时取消时发 `llm.cancel`，网关中止对应请求 |
+
+### 网关协议
+
+Unix socket `<stateDir>/run/gateway.sock`，所在目录权限 700（沙箱里整个状态目录本来就看不到）。连接后第一条消息是 token：每个运行时进程启动时由服务器生成一个随机 token，放在 `init` 配置里经 stdin 传入，不进环境变量也不落盘；网关用它认出是哪个 agent。服务器自己用一个管理 token 连接。帧格式和运行时协议相同（JSONL，只按 LF 分行）。
+
+| 请求 | 谁能发 | 说明 |
+|---|---|---|
+| `models.list { available? }` | 运行时、服务器 | 对话模型列表；`available` 时只列有凭据的（`getAvailable()`） |
+| `models.get { provider, id }` | 运行时、服务器 | 一个模型的完整元数据：`contextWindow`、`maxTokens`、`input`、`reasoning`、`thinkingLevelMap`、`inputLimits`、`cost` |
+| `llm.stream { requestId, model, context, options }` | 运行时 | 回 `llm.event`（增量事件）若干，最后 `llm.done { message }` |
+| `llm.complete { … }` | 运行时 | 不流式，回最终消息（压缩摘要、审查模型） |
+| `llm.cancel { requestId }` | 运行时 | 中止 |
+| `providers.list` | 服务器 | 每个厂商：id、名称、支持的登录方式（`apiKey` 的名称、是否有设置流程；`oauth` 的名称）、当前状态（`getProviderAuthStatus`：已配置与否、来源是 `auth.json`、环境变量还是 OAuth） |
+| `auth.login { providerId, type }` | 服务器 | 运行厂商自己的设置或登录流程（`ModelRuntime.login`），把其中的提示和通知转给界面，见下一节 |
+| `auth.logout { providerId }` | 服务器 | |
+| `catalog.refresh` | 服务器 | 联网刷新模型目录 |
+| `usage` 事件 | 网关 → 服务器 | 每个请求结束时报告 agent、群组、模型和用量 |
+| `budget.set { scope, limits }` | 服务器 | 群组轮次预算；超出后该范围内的新请求直接返回错误 |
+
+单元测试不起网关进程：运行时接受一个进程内的 `ModelGateway` 实现（用 pi-ai 的 `fauxProvider`），接口和 socket 客户端相同。
+
+### 界面：厂商设置和登录
+
+现在的设置界面只能填 API Key，厂商列表是从 pi-ai 抄过来的常量（`lib/agent/providers.ts` 的 `BUILTIN_PROVIDER_IDS`、`API_KEY_PROVIDERS`），pi 的 RPC 模式也没有 `/login`。改成由网关驱动：
+
+- **厂商列表**来自 `providers.list`，pi-ai 新增厂商后不用改界面。
+- **设置和登录**都用厂商自己的流程：`ModelRuntime.login(providerId, "api_key" | "oauth", interaction)`。流程通过 `interaction` 提出问题，界面按类型通用地渲染：
+
+  | pi-ai 的交互 | 界面 |
+  |---|---|
+  | 提示 `text` / `secret` | 输入框（`secret` 用密码框，值只经过服务器到网关，浏览器不保存） |
+  | 提示 `select` | 选项列表（例如 Bedrock 选“bearer token / AWS profile / 现有凭据链”，Vertex 选“API Key / ADC / 服务账号文件”） |
+  | 提示 `manual_code` | “粘贴回调网址或授权码”输入框 |
+  | 通知 `auth_url` | 一个在新标签页打开的链接 |
+  | 通知 `device_code` | 显示用户码和验证网址（GitHub Copilot） |
+  | 通知 `info` / `progress` | 说明文字和进度 |
+
+  这样 Cloudflare 的账号 id、Azure 的资源名、Vertex 的项目和区域这些附加配置，也由厂商的流程自己问，界面不用逐个厂商写表单。
+- **远程访问时的 OAuth**：OAuth 回调由 pi-ai 在服务器所在机器的 localhost 上接收。用户的浏览器不在这台机器上（例如经 SSH 隧道访问）时，回调到不了，就用 `manual_code` 把浏览器地址栏里的回调网址粘贴回来；pi 在无头机器上也是这样做的。
+- **协议**：`/agent` 上新增 `auth_login`（开始）、`auth_prompt` / `auth_event`（服务器到浏览器）、`auth_answer`、`auth_cancel`（浏览器到服务器），同样经过 `parseClientMessage` 的形状检查和 Origin 检查。
+- 现有的“自定义端点”表单保留，写入方式不变；高级用户另有 `models.json` 的 JSON 编辑。
+- `lib/agent/settings.ts` 里写 `auth.json` 的代码在网关接管后删除，所有凭据写入都经过 pi 的 `AuthStorage`（带文件锁）。`scripts/test-providers.ts` 保留：它本来就是用 `ModelRuntime` 检查我们写出的配置。
 
 ## 工具（`runtime/tools/`）
 
@@ -392,7 +498,7 @@ interface ToolContext {
 
 | 工具 | 参数 | 行为 |
 |---|---|---|
-| `read` | `path`、`offset?`（从 1 开始）、`limit?` | 截取开头；超出时附 “[Showing lines A-B of N. Use offset=K to continue.]”。按文件头识别图片（jpg、png、gif、webp、bmp），超过 2000×2000 或 4.5 MB 时用 ImageMagick 缩放，返回文字说明加图片块。路径展开规则（`~`、去掉开头的 `@`）和 `lib/workspace/paths.ts` 共用一个函数 |
+| `read` | `path`、`offset?`（从 1 开始）、`limit?` | 截取开头；超出时附 “[Showing lines A-B of N. Use offset=K to continue.]”。按文件头识别图片（jpg、png、gif、webp、bmp），按当前模型的缩放参数处理（和用户附带的图片相同），返回文字说明加图片块；模型不支持图片输入时只返回说明。路径展开规则（`~`、去掉开头的 `@`）和 `lib/workspace/paths.ts` 共用一个函数 |
 | `write` | `path`、`content` | 自动创建上级目录，覆盖写入 |
 | `edit` | `path`、`edits: [{ oldText, newText }]` | 先统一换行符、去掉 BOM；每处都在**原文**里匹配，先精确匹配，找不到再做模糊匹配（NFKC、行尾空白、引号和破折号）；找不到、出现多次、互相重叠、没有变化时报错；写回时保留原来的换行符和 BOM。`details` 带 `diff`（终端里的彩色 diff 用它）。`prepareArguments` 兼容顶层 `oldText` / `newText` 和字符串形式的 `edits` |
 | `bash` | `command`、`timeout?`（秒） | 见下节 |
@@ -660,14 +766,13 @@ stdin / stdout 上的 JSONL，只按 LF 分行（JSON 字符串里可能有 U+20
 | `abort` | — | — | 等完全停下才答复 |
 | `clear_queue` | — | — | |
 | `new_session` | — | 状态 | |
-| `set_model` | `provider`、`modelId` | 模型 | |
+| `set_model` | `provider`、`modelId` | 模型 | 运行时向网关取模型元数据，写 `model_change` 条目；思考级别按新模型截断 |
 | `set_thinking_level` | `level` | — | |
 | `compact` | `instructions?` | — | 手动压缩 |
 | `get_state` | — | `sessionFile`、`sessionId`、`model`、`thinkingLevel`、`status` | |
-| `get_available_models` | — | `models[]` | 只列有凭据的 |
 | `get_entries` | `since?` | `entries`、`leafId` | 同 pi，history 刷新用 |
 
-不再需要：`get_session_stats`、`get_last_assistant_text`（由运行报告代替）、`extension_ui_response`（由 `host_response` 代替）。
+不再需要：`get_session_stats`、`get_last_assistant_text`（由运行报告代替）、`extension_ui_response`（由 `host_response` 代替）、`get_available_models`（服务器直接问网关，不必经过某个 agent 进程）。
 
 ### 运行时向服务器的请求
 
@@ -699,7 +804,8 @@ type HostRequest =
 interface RuntimeConfig {
   protocol: 1;
   agent: { id: string; name: string; groupId?: string };
-  paths: { stateDir: string; piAgentDir: string; sessionDir: string; settingsFile: string;
+  gateway: { socket: string; token: string };   // 模型网关；token 只经 stdin 传入
+  paths: { stateDir: string; sessionDir: string; settingsFile: string;
            terminalDir: string; tmp: string; home: string };
   session: { mode: "continue" | "open" | "new"; file?: string };
   cwd: string;
@@ -719,17 +825,20 @@ interface RuntimeConfig {
 
 - 通过 `init` 命令传入，不写临时文件，也没有环境变量长度的问题。
 - `DISPLAY` 和 UTF-8 locale 仍然通过进程环境传（xdotool、ImageMagick、终端需要）；其余 `ANYWHERE_*` 变量运行时不读。
+- 运行时进程的环境去掉凭据变量（名单来自网关，见“为什么是一个单独的网关进程”），Agent 终端的 tmux 会话用运行时的环境启动，所以也没有。用户的命令确实需要某个变量时，在 profile 里显式列出放行（以后再做）。
 - `configure` 可以改：模型、思考级别、指令、工具、技能、上下文文件、群组上下文。只有改变进程环境或沙箱挂载的项（桌面、工作区、边界）仍要重启。`needsRestart` 相应缩小。
 
 ## 服务器端的改动
 
+- **`ModelGatewayProcess`**（`lib/agent/model-gateway.ts`）：服务器第一次需要模型时启动网关，等它就绪，崩溃后重启（运行中的模型请求以可重试错误结束，由运行时的自动重试接上）；给每个运行时生成 token；接收 `usage` 事件。服务器关闭时一起停止。
+- **模型列表和设置页面**：`get_available_models` 和厂商设置、登录都改由服务器问网关（见“界面：厂商设置和登录”），pi agent 和 native agent 共用。
 - **`AgentProcess` 接口**：`start()`、`request(command)`、`onEvent`、`onHostRequest`、`stop()`。
 - **`PiProcess` 先适配到这个接口**：在它内部把 `extension_ui_request` 的标题前缀解析成 `HostRequest`，把 `get_session_stats` 相减和 `get_last_assistant_text` 拼成 `RunReport`。这样 bridge 先变成只认一套接口，再接入运行时，两个引擎走同一条代码路径。
 - **`RuntimeProcess`**：启动 `build/runtime/worker.mjs`，等 `ready`，发 `init`。停止方式和现在一样：关 stdin，SIGTERM，3 秒后 SIGKILL。
 - **`AgentBridge`**：按 `profile.engine` 选择进程；群组投递改为 `inject`；审批卡片由 `HostRequest` 生成。transcript、history 刷新、图片投影不变。
 - **`AgentProfile`** 增加 `engine?: "pi" | "native"`，`normalizeProfile` 校验；新建 agent 的默认值由 `ANYWHERE_DEFAULT_ENGINE` 决定，阶段推进时改默认值。界面先不露出，只在高级设置里显示。
-- **内存估算**：`MEMORY_BUDGET.agent` 按引擎区分，native 的值在阶段 R2 实测后确定。
-- **界面文案**：设置页里提到 pi 的说明（“pi 默认的工作方式说明”“pi 的技能目录”）在 R4 改掉。
+- **内存估算**：`MEMORY_BUDGET.agent` 按引擎区分，native 的值在阶段 R3 实测后确定；`base` 加上网关的约 100 MiB。
+- **界面文案**：设置页里提到 pi 的说明（“pi 默认的工作方式说明”“pi 的技能目录”）在 R5 改掉。
 
 ## 测试
 
@@ -744,35 +853,44 @@ interface RuntimeConfig {
 | 提示词和技能 | 各段顺序；替换模式保留 anywhere 段；技能段格式和 `/skill:` 展开与 pi 逐字相同 |
 | 配置 | `buildRuntimeConfig` 对 `main` 的路径和默认值（对应 `test-agent-profile.ts` 对 `buildPiArgs` 的要求） |
 | 一致性 | `scripts/conformance-runtime.ts`：同一组 `PLAN:` 场景（`mock-llm.mjs`）分别用 pi 和运行时跑，把 `toUiEvent` 之后的事件和会话条目去掉 id、时间、耗时后比较；已知差异列在白名单里 |
+| 厂商请求一致 | `scripts/capture-llm.mjs` 记录收到的 HTTP 请求，并按 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种 API 各回一个最小的合法流。`models.json` 里给每种 API 配一个指向它的 provider，同一段带工具调用、图片、思考级别的对话分别经 pi 和“运行时 + 网关”发送，比较请求体和请求头（去掉 id、时间）。这一项确认思考参数、缓存和会话亲和字段、工具声明、system 消息的合并方式、图片缩放都和 pi 一样 |
+| 网关 | `providers.list` / `models.list` 和直接创建的 `ModelRuntime` 结果相同；只给网关的凭据变量不出现在运行时进程和 Agent 终端的环境里；用 `registerNativeProvider` 注册一个假的 OAuth provider，走一遍提示和通知的转发、取消；网关重启时进行中的请求以可重试错误结束 |
 
-`mock-llm.mjs` 不用改：运行时同样通过 pi-ai 的 `openai-completions` 请求它。
+`mock-llm.mjs` 不用改：网关同样通过 pi-ai 的 `openai-completions` 请求它。
 
 ## 实施阶段
 
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
 | R0 准备 | `runtime-protocol.ts`；`AgentProcess` 接口，`PiProcess` 适配成 `HostRequest` 和 `RunReport`；一致性测试框架，先录下 pi 的结果；技能目录的边界修正 | 现有测试全过；bridge 不再解析标题前缀 |
-| R1 内核 | loop、会话层、`models.ts`、会话文件、系统提示词、技能、read / write / edit / ls / grep / find、bash 直接后端；全部在测试进程里跑 | `test:runtime` 覆盖上表前五行 |
-| R2 进程 | `worker.ts`、打包、`RuntimeProcess`、`engine` 字段；tmux 终端后端；权限管线（边界、审批、审查模型）；自动重试；压缩；实测内存 | 用 `ANYWHERE_DEFAULT_ENGINE=native` 新建一个没有桌面的 agent，能完成 mock 场景和真实模型的任务 |
-| R3 模块 | 桌面工具和租约、工作区文件记录和 `check_write`、群组 `inject`、运行预算、截图裁剪、`configure` | 一致性测试除白名单外全部一致；新建 agent 和群成员默认用 native |
-| R4 切换 | `main` 改用 native（会话目录和格式不变，直接接续）；观察一段时间 | 之后删除 pi-coding-agent 依赖、`agent/`、`PiProcess`、`verify-pi-team.ts` 和标题前缀常量；`typebox` 加为直接依赖（现在是被 pi 间接带进来的） |
-| R5 改进 | 图片移出会话文件；MCP（如果需要）；按需再考虑其他 | — |
+| R1 网关 | `gateway.ts`（`ModelRuntime`、HTTP 代理和超时设置、llama.cpp provider）、`ModelGatewayProcess`、网关协议；设置页面改为网关驱动：厂商列表、API Key 和附加配置、OAuth 登录；`get_available_models` 改问网关 | 网页上能完成一个 OAuth 登录（例如 GitHub Copilot 的设备码）和一个带附加配置的 Key（例如 Cloudflare）；现有的 pi agent 直接用上这些凭据；网关列出的可用模型和 pi 的 `get_available_models` 相同 |
+| R2 内核 | loop、会话层、`llm.ts`、会话文件、系统提示词、技能、read / write / edit / ls / grep / find、bash 直接后端；用进程内的网关实现（`fauxProvider`）在测试进程里跑 | `test:runtime` 覆盖“测试”表的前五行 |
+| R3 进程 | `worker.ts`、打包、`RuntimeProcess`、`engine` 字段；运行时连接网关，环境去掉凭据变量；tmux 终端后端；权限管线（边界、审批、审查模型）；自动重试；压缩；图片缩放；实测内存 | 厂商请求一致性测试通过；用 `ANYWHERE_DEFAULT_ENGINE=native` 新建一个没有桌面的 agent，能完成 mock 场景和真实模型的任务 |
+| R4 模块 | 桌面工具和租约、工作区文件记录和 `check_write`、群组 `inject`、运行预算（含网关里的群组预算）、截图裁剪、`configure` | 一致性测试除白名单外全部一致；新建 agent 和群成员默认用 native |
+| R5 切换 | `main` 改用 native（会话目录和格式不变，直接接续）；观察一段时间 | 之后删除 `agent/`、`PiProcess`、`verify-pi-team.ts` 和标题前缀常量，不再启动 pi 进程；pi-coding-agent 只作为网关的库保留；`typebox` 加为直接依赖（现在是被 pi 间接带进来的） |
+| R6 改进 | 图片移出会话文件；MCP（如果需要）；按需再考虑其他 | — |
 
-粗略规模：loop 约 400 行，会话层约 600 行，工具约 1000 行（不含搬过来的桌面和终端代码），会话文件和压缩约 800 行，协议、进程和配置约 500 行，合计 3000 多行 TypeScript 加测试。
+R1 不依赖运行时本身，先做的好处是：OAuth 订阅登录、完整的厂商设置马上对现有的 pi agent 生效，网关也在真实使用中先跑稳。
+
+粗略规模：loop 约 400 行，会话层约 600 行，工具约 1000 行（不含搬过来的桌面和终端代码），会话文件和压缩约 800 行，协议、进程和配置约 500 行，网关约 700 行（含 llama.cpp provider 的移植），合计约 4000 行 TypeScript，另加测试和设置页面的改动。
 
 ## 风险
 
 - **模型表现变化**：模型的表现很大程度取决于提示词和工具描述。第一版的工具描述、提示词片段、压缩提示词照搬 pi（MIT），只换掉开场白，再按一致性测试和实际使用逐步调整。
 - **模糊匹配的边界情况**：pi 的 edit 模糊匹配有不少细节（匹配到时整行替换、保留原换行符）。只有编译后的代码可参考，需要自己补足测试用例。
-- **继续依赖 pi-ai**：provider 的变化仍然随 pi-ai 升级。我们只用它的流式函数、类型和模型目录，接口很窄；需要时可以换成自己的实现，只动 `models.ts`。
+- **继续依赖 pi-ai 和 pi 的 `ModelRuntime`**：这是为了厂商兼容和 pi 一致而有意保留的。`ModelRuntime` 虽然是公开导出，但 pi 的主要产品是命令行工具，这个接口可能随版本变化。对策：pi-ai 和 pi-coding-agent 一起钉版本、一起升级；只有 `gateway.ts` 用到它；每次升级跑厂商请求一致性测试和 `test-providers.ts`。万一以后不能用了，只需在网关里换实现，运行时和网关之间的协议不变。
+- **网关是单点**：网关崩溃时所有 agent 的模型请求都会失败。服务器负责重启它，进行中的请求按可重试错误由运行时自动重试；网关进程只做模型调用，不跑工具，出问题的面比 pi 进程小。
+- **pi 没有导出的部分要移植**：HTTP 代理和超时设置（约 30 行）、llama.cpp provider（约 300 行）。升级 pi 时对照它们的源码检查一遍，这两处写进升级清单。
 - **会话格式由我们维护**：以后 pi 改格式不再影响我们，但我们的改动要同时改 `history-store.ts`。格式的子集在本文“会话文件”一节写明，测试里交叉验证读写两边。
-- **过渡期两套引擎并存**：bridge 先统一到 `AgentProcess` 接口（R0），把差异关在两个进程类里；R4 之后尽快删掉 pi 那一套。
+- **过渡期两套引擎并存**：bridge 先统一到 `AgentProcess` 接口（R0），把差异关在两个进程类里；R5 之后尽快删掉 pi 那一套。
 
 ## 待决定的问题
 
 1. **名字**：目录叫 `runtime/`，引擎值叫 `native`，是否要起一个正式名字。
-2. **`<piAgentDir>` 里的用户文件**：pi 会读 `settings.json`、`AGENTS.md`、`SYSTEM.md`、`skills/`、`mcp.json`，运行时都不读。是否保留 `skills/`（界面文案现在写的是“pi 的技能目录和 ~/.agents/skills”）；切换 `main` 时是否检查这些文件并提示用户。
-3. **MCP**：profile 现在接受 `mcp__*` 工具模式，pi 也会加载 `<piAgentDir>/mcp.json`，但 anywhere 没有界面配置它。是否在 R5 做，还是明确不支持。
-4. **默认引擎的切换时间**：R3 之后新 agent 默认 native，还是等 R4 一起切。
+2. **`<piAgentDir>` 里的用户文件**：pi 会读 `settings.json`、`AGENTS.md`、`SYSTEM.md`、`skills/`、`mcp.json`，运行时都不读（`auth.json`、`models.json`、`models-store.json` 由网关照旧读）。`settings.json` 里和请求有关的项（`transport`、`httpIdleTimeoutMs`、`retry.provider`、`thinkingBudgets`）网关也不读，用的是 pi 的默认值；如果有人手工改过，是否要让网关读这几项。是否保留 `skills/`（界面文案现在写的是“pi 的技能目录和 ~/.agents/skills”）；切换 `main` 时是否检查这些文件并提示用户。
+3. **MCP**：profile 现在接受 `mcp__*` 工具模式，pi 也会加载 `<piAgentDir>/mcp.json`，但 anywhere 没有界面配置它。是否在 R6 做，还是明确不支持。
+4. **默认引擎的切换时间**：R4 之后新 agent 默认 native，还是等 R5 一起切。
 5. **提示词里是否加日期**：pi 不加。桌面任务（日程、文件按日期整理）可能需要；加了会让每天第一次请求的提示词缓存失效，但用补丁消息的话影响很小。
 6. **运行轮数上限**：pi 没有。是否给所有 agent 一个默认上限（例如每次运行 200 轮）防止失控，还是只在群组里用预算。
+7. **请求标识**：pi 默认发 `pi/<版本>` 的 User-Agent，并在 OpenRouter、NVIDIA NIM、OpenCode 的请求里带 pi 的署名头（`enableInstallTelemetry` 默认打开）；部分 OAuth 登录流程也默认以 pi 的名字登记（`LoginOptions.agentName`）。网关是沿用 pi 的标识（和现在的实际请求完全一样），还是换成 anywhere 自己的署名或不带署名。功能上没有区别，建议先沿用，保证请求一致。
+8. **从 agent 环境里去掉凭据变量**：这是行为变化。agent 写的脚本如果依赖 `OPENAI_API_KEY` 之类的变量，会读不到。是默认去掉、提供放行名单，还是默认保留、可以选择去掉。
