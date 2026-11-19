@@ -40,6 +40,19 @@ const depth = (target: string) => path.resolve(target).split(path.sep).filter(Bo
  * the agent has no boundary.
  */
 export function sandboxArgs(spec: SandboxSpec, { commandFile, cwd }: { commandFile: string; cwd: string }): string[] | null {
+  return bwrapArgs(spec, cwd, [{ path: commandFile, args: ["--ro-bind", commandFile, commandFile] }]);
+}
+
+/**
+ * bwrap arguments for a program given as argv (an MCP stdio server), up to and
+ * including "--": the same sandbox as commands, without a command file. Null
+ * when the agent has no boundary.
+ */
+export function sandboxCommandArgs(spec: SandboxSpec, cwd: string): string[] | null {
+  return bwrapArgs(spec, cwd, []);
+}
+
+function bwrapArgs(spec: SandboxSpec, cwd: string, extra: { path: string; args: string[] }[]): string[] | null {
   if (spec.mode === "off") return null;
   const strict = spec.mode === "strict";
   const mounts: { path: string; args: string[] }[] = [
@@ -52,7 +65,7 @@ export function sandboxArgs(spec: SandboxSpec, { commandFile, cwd }: { commandFi
     })),
     ...(strict ? [{ path: spec.homeDir, args: ["--bind", spec.homeDir, spec.homeDir] }] : []),
     ...(spec.readOnly ?? []).map((folder) => ({ path: folder, args: ["--ro-bind", folder, folder] })),
-    { path: commandFile, args: ["--ro-bind", commandFile, commandFile] },
+    ...extra,
   ];
   // Stable: at equal depth the order above holds (hide first, then mount back).
   const ordered = mounts.map((mount, index) => ({ ...mount, index }))

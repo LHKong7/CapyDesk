@@ -34,6 +34,10 @@ const isTarget = (value: unknown): value is string => isInstanceId(value);
 const isRequestId = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
 /** pi-ai's and models.json's provider ids (e.g. "anthropic", "llama.cpp", "qwen-token-plan-cn"). */
 const isProviderId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value);
+/** MCP server names (pi-mcp's rule: letters, digits, `_` and `-`). */
+const isMcpServerName = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+/** An mcp.json entry from the settings page: an object of reasonable size; the model gateway validates it. */
+const MAX_MCP_ENTRY_BYTES = 64 * 1024;
 
 /**
  * Validate the shape of a browser message before it reaches the registry.
@@ -167,6 +171,21 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "provider_logout":
       return isRequestId(data.requestId) && isProviderId(data.providerId)
         ? { type: "provider_logout", requestId: data.requestId as string, providerId: data.providerId }
+        : null;
+    case "list_mcp_servers":
+      return isRequestId(data.requestId) ? { type: "list_mcp_servers", requestId: data.requestId as string } : null;
+    case "save_mcp_server":
+      if (!isRequestId(data.requestId) || !isMcpServerName(data.name)) return null;
+      if (data.entry !== null && (!isObject(data.entry) || JSON.stringify(data.entry).length > MAX_MCP_ENTRY_BYTES)) return null;
+      return { type: "save_mcp_server", requestId: data.requestId as string, name: data.name, entry: data.entry as Record<string, unknown> | null };
+    case "mcp_login":
+      return isRequestId(data.requestId) && isRequestId(data.loginId) && isMcpServerName(data.server)
+        ? { type: "mcp_login", requestId: data.requestId as string, loginId: data.loginId as string, server: data.server }
+        : null;
+    case "mcp_logout":
+    case "test_mcp_server":
+      return isRequestId(data.requestId) && isMcpServerName(data.server)
+        ? { type: data.type, requestId: data.requestId as string, server: data.server }
         : null;
     case "watch_desktop":
       return data.desktopId === null || (typeof data.desktopId === "string" && isDesktopId(data.desktopId))

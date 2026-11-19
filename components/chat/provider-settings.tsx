@@ -25,11 +25,9 @@ export type ProviderAccess = Pick<AgentsConnection, "request" | "sendRaw" | "onL
 
 type AuthType = "api_key" | "oauth";
 
-/** A setup or sign-in flow running on the server, started in this tab. */
-interface ActiveLogin {
+/** A setup or sign-in flow running on the server (a provider's or an MCP server's), started in this tab. */
+export interface LoginProgress {
   id: string;
-  provider: ProviderInfo;
-  authType: AuthType;
   /** Questions waiting for an answer, oldest first. */
   prompts: { id: string; prompt: LoginPrompt }[];
   /** The latest events (at most 20). */
@@ -37,6 +35,11 @@ interface ActiveLogin {
   /** Events received so far, and how many there were at the last answer (-1: none yet). */
   seen: number;
   answeredAt: number;
+}
+
+interface ActiveLogin extends LoginProgress {
+  provider: ProviderInfo;
+  authType: AuthType;
 }
 
 /** The result of the last login or logout, shown above the list. */
@@ -66,7 +69,7 @@ function removable(provider: ProviderInfo): boolean {
   return (provider.configured && provider.source === "stored") || provider.oauthActive;
 }
 
-function applyLoginMessage(login: ActiveLogin, message: LoginMessage): ActiveLogin {
+export function applyLoginMessage<T extends LoginProgress>(login: T, message: LoginMessage): T {
   switch (message.type) {
     case "provider_login_prompt":
       if (login.prompts.some((item) => item.id === message.promptId)) return login;
@@ -203,7 +206,7 @@ export function ProviderSettings({ request, sendRaw, onLogin }: ProviderAccess) 
           setOutcome({
             name: provider.name,
             ok: true,
-            text: `${authType === "oauth" ? "已登录" : "已保存"}，Agent 会重新启动以载入模型。`,
+            text: `${authType === "oauth" ? "已登录" : "已保存"}，它的模型已经可以在模型列表里选用。`,
           });
         },
         (error: Error) => {
@@ -262,6 +265,8 @@ export function ProviderSettings({ request, sendRaw, onLogin }: ProviderAccess) 
     return (
       <LoginPanel
         login={login}
+        title={`${login.authType === "oauth" ? "订阅登录" : "设置 Key"} · ${login.provider.name}`}
+        subtitle={login.authType === "oauth" ? login.provider.oauth?.name : undefined}
         onAnswer={(promptId, value) => answer(login.id, promptId, value)}
         onCancel={cancelLogin}
       />
@@ -374,7 +379,7 @@ export function ProviderSettings({ request, sendRaw, onLogin }: ProviderAccess) 
                     </div>
                     {confirming && (
                       <p className="leading-relaxed text-red-200">
-                        {provider.oauthActive ? "会退出订阅登录" : "会删除保存的 Key"}，使用它的 Agent 会重新启动。
+                        {provider.oauthActive ? "会退出订阅登录" : "会删除保存的 Key"}，Agent 之后不能再用它的模型。
                       </p>
                     )}
                   </div>
@@ -388,7 +393,7 @@ export function ProviderSettings({ request, sendRaw, onLogin }: ProviderAccess) 
   );
 }
 
-function ActionButton({
+export function ActionButton({
   onClick,
   disabled,
   danger,
@@ -419,12 +424,16 @@ function ActionButton({
 }
 
 /** A running setup or sign-in: its links, codes and questions, and 取消. */
-function LoginPanel({
+export function LoginPanel({
   login,
+  title,
+  subtitle,
   onAnswer,
   onCancel,
 }: {
-  login: ActiveLogin;
+  login: LoginProgress;
+  title: string;
+  subtitle?: string;
   onAnswer: (promptId: string, value: string) => void;
   onCancel: () => void;
 }) {
@@ -451,12 +460,8 @@ function LoginPanel({
   return (
     <div className="space-y-3 rounded-md border border-sky-500/30 bg-sky-500/5 p-3 text-xs">
       <div className="min-w-0">
-        <p className="font-medium text-zinc-100">
-          {login.authType === "oauth" ? "订阅登录" : "设置 Key"} · {login.provider.name}
-        </p>
-        {login.authType === "oauth" && login.provider.oauth && (
-          <p className="mt-0.5 text-zinc-500">{login.provider.oauth.name}</p>
-        )}
+        <p className="break-words font-medium text-zinc-100">{title}</p>
+        {subtitle && <p className="mt-0.5 text-zinc-500">{subtitle}</p>}
       </div>
 
       {device && (

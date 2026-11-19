@@ -379,7 +379,7 @@ export class AgentBridge {
     this.revokeToken();
     this.onRunEnded?.();
     this.setMeta({ status: "stopped" });
-    this.log(`pi agent ${this.id} stopped to free memory`);
+    this.log(`agent ${this.id} (${this.engine}) stopped to free memory`);
     return true;
   }
 
@@ -449,7 +449,7 @@ export class AgentBridge {
       if (this.engine === "igor") {
         if (!this.gateway) throw new Error("模型网关不可用。");
         this.revokeToken();
-        const token = await this.gateway.issueToken(profile.id, this._group?.id);
+        const token = await this.gateway.issueToken(profile.id, this._group?.id, profile.mcp?.servers);
         this.gatewayToken = token;
         pi = new IgorProcess({
           cwd,
@@ -576,7 +576,7 @@ export class AgentBridge {
     this.pi = null;
     this.revokeToken();
     this.onRunEnded?.();
-    this.log(`pi agent exited (code ${code})`);
+    this.log(`agent ${this.id} (${this.engine}) exited (code ${code})`);
     this.setMeta({
       status: "error",
       error: `Agent 进程意外退出。${stderr ? `\n${stderr}` : ""}`,

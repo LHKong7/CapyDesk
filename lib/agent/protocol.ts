@@ -289,7 +289,8 @@ export type ClientMessage =
   | { type: "upload_skill"; requestId: string; filename: string; data: string }
   | WorkspaceRequest
   | GroupClientMessage
-  | ProviderClientMessage;
+  | ProviderClientMessage
+  | McpClientMessage;
 
 /**
  * Model providers, through the model gateway (pi's ModelRuntime). Requests
@@ -305,6 +306,87 @@ export type ProviderClientMessage =
   | { type: "provider_login_cancel"; loginId: string }
   /** Remove the stored credential. Reply `{ providers }`. */
   | { type: "provider_logout"; requestId: string; providerId: string };
+
+/**
+ * MCP servers in Igor's mcp.json, through the model gateway. Every request gets
+ * a `reply`. A sign-in's prompts and notices use the provider login messages
+ * (`provider_login_prompt`, …, answered with `provider_login_answer` and
+ * cancelled with `provider_login_cancel`): logins share one loginId space.
+ */
+export type McpClientMessage =
+  /** Reply `McpServerList`. */
+  | { type: "list_mcp_servers"; requestId: string }
+  /**
+   * Add or replace (`entry`) or remove (null) a server; other content of mcp.json
+   * is kept. Values shown masked (`MCP_MASKED_VALUE`) keep what is stored. Reply `McpServerList`.
+   */
+  | { type: "save_mcp_server"; requestId: string; name: string; entry: Record<string, unknown> | null }
+  /** OAuth sign-in to an HTTP server; the reply (`McpServerList`) comes when it is done. */
+  | { type: "mcp_login"; requestId: string; loginId: string; server: string }
+  /** Delete the stored OAuth credentials. Reply `McpServerList & { removed: boolean }`. */
+  | { type: "mcp_logout"; requestId: string; server: string }
+  /** Connect once and list the tools. Reply `McpTestResult`. */
+  | { type: "test_mcp_server"; requestId: string; server: string };
+
+/**
+ * How an MCP server's tools reach the model (pi's `exposure`): `direct` like
+ * built-in tools, `deferred` after `tool_search` finds them, `hidden` never.
+ * pi's default `codemode` has no code mode in Igor and works as `deferred`.
+ */
+export type McpExposure = "direct" | "deferred" | "codemode" | "hidden";
+/** Whether calls of an MCP tool go through the approval mode (`review`, the default) or never ask. */
+export type McpApproval = "never" | "review";
+
+/** Stored values the settings page does not get back (secrets in env, headers, oauth.clientSecret). */
+export const MCP_MASKED_VALUE = "••••••";
+
+/** An entry of Igor's mcp.json, as the settings page lists it (the model gateway's `mcp.list`). */
+export interface McpServerInfo {
+  name: string;
+  /** null: the entry is invalid (see `error`). */
+  transport: "stdio" | "http" | null;
+  enabled: boolean;
+  /** As configured; pi's default is `codemode`. */
+  exposure: McpExposure;
+  toolExposure?: Record<string, McpExposure>;
+  approval: McpApproval;
+  toolApproval?: Record<string, McpApproval>;
+  description?: string;
+  /** The command line, or the URL. */
+  summary: string;
+  /** The entry as written, with secret values masked; edit it and send it back with save_mcp_server. */
+  entry: Record<string, unknown>;
+  /** An HTTP server that signs in with OAuth (no Authorization header, no `auth.provider`). */
+  oauth: boolean;
+  /** OAuth credentials are stored for it. */
+  signedIn: boolean;
+  /** Uses the credentials of this model provider (`auth.provider`). */
+  authProvider?: string;
+  /** Why the entry is invalid. */
+  error?: string;
+}
+
+export interface McpServerList {
+  servers: McpServerInfo[];
+  /** Problems with the file itself (not valid JSON, …). */
+  errors: string[];
+  /** Where mcp.json is. */
+  path: string;
+}
+
+/** One connection attempt to a server from the settings page (`pi mcp list` for one server). */
+export interface McpTestResult {
+  ok: boolean;
+  tools: { name: string; description?: string; exposure: McpExposure; approval: McpApproval }[];
+  resources: boolean;
+  /** The first line of the server's instructions. */
+  instructions?: string;
+  error?: string;
+  /** It needs an OAuth sign-in. */
+  signIn?: boolean;
+  /** A stdio server was tested in a throwaway sandbox (false without bubblewrap, and for HTTP servers). */
+  sandboxed: boolean;
+}
 
 /** Agent Team groups. Requests with a requestId get a `reply`. */
 export type GroupClientMessage =

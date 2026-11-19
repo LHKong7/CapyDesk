@@ -20,7 +20,7 @@ import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
-import type { AgentSummary, DesktopWindowInfo, LaterChange } from "@/lib/agent/protocol";
+import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -142,6 +142,8 @@ export function Workspace() {
 
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
+  const { request } = hub;
+  const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
 
   const switcher = (
     <AgentSwitcher
@@ -312,6 +314,7 @@ export function Workspace() {
           onDelete={(deleteWorkspace) => {
             if (hub.sendRaw({ type: "delete_agent", agentId: profile.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) })) setDialog(null);
           }}
+          listMcpServers={listMcpServers}
           onClose={() => setDialog(null)}
         />
       )}
@@ -328,6 +331,7 @@ export function Workspace() {
               setMemberView(null);
             }
           }}
+          listMcpServers={listMcpServers}
           onClose={() => setDialog(null)}
         />
       )}

@@ -48,7 +48,7 @@ import {
   type AgentProfile,
 } from "./agent-config";
 import type { ActivityReply, ActivityRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
-import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
+import { AgentBridge, agentEngine, type AgentClient, type BridgeGroup } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
@@ -216,7 +216,8 @@ export class AgentRegistry implements AgentHub {
         this.lease.release(id);
         void this.snapshotRun(id);
       },
-      onCredentialsSaved: () => void this.gateway.credentialsChanged(),
+      onCredentialsSaved: () => this.credentialsSaved(),
+      gateway: this.gateway,
       prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
       ...(member
@@ -322,7 +323,7 @@ export class AgentRegistry implements AgentHub {
         }
         const instance = bridge;
         return {
-          deliver: (prompt) => instance.deliverGroup(prompt),
+          deliver: (prompt, budget) => instance.deliverGroup(prompt, budget),
           stop: () => {
             this.cancelWait(instance.id);
             return instance.stopWork();
@@ -656,6 +657,20 @@ export class AgentRegistry implements AgentHub {
       case "provider_login_cancel":
         if (client && this.logins.get(message.loginId) === client) this.gateway.cancelLogin(message.loginId);
         return;
+      case "list_mcp_servers":
+      case "save_mcp_server":
+      case "mcp_login":
+      case "mcp_logout":
+      case "test_mcp_server": {
+        if (!client) return;
+        try {
+          const data = await this.mcpRequest(message, client);
+          client.send({ type: "reply", requestId: message.requestId, data });
+        } catch (error) {
+          client.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -1074,7 +1089,75 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  /** Igor's MCP servers (mcp.json and their sign-ins), through the model gateway. */
+  private async mcpRequest(
+    message: Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>,
+    client: AgentClient,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "list_mcp_servers":
+        return this.gateway.mcpServers();
+      case "save_mcp_server": {
+        const list = await this.gateway.saveMcpServer(message.name, message.entry);
+        await this.mcpChanged(message.name);
+        return list;
+      }
+      case "mcp_login": {
+        // Same loginId space as provider logins: provider_login_answer and provider_login_cancel reach it.
+        if (this.logins.has(message.loginId)) throw new Error("这个登录已经在进行中。");
+        this.logins.set(message.loginId, client);
+        const { loginId } = message;
+        let list;
+        try {
+          list = await this.gateway.mcpLogin(loginId, message.server, {
+            prompt: (promptId, prompt) => client.send({ type: "provider_login_prompt", loginId, promptId, prompt }),
+            promptClosed: (promptId) => client.send({ type: "provider_login_prompt_closed", loginId, promptId }),
+            event: (event) => client.send({ type: "provider_login_event", loginId, event }),
+          });
+        } finally {
+          this.logins.delete(loginId);
+        }
+        await this.mcpChanged(message.server);
+        return list;
+      }
+      case "mcp_logout": {
+        const list = await this.gateway.mcpLogout(message.server);
+        await this.mcpChanged(message.server);
+        return list;
+      }
+      case "test_mcp_server":
+        return this.gateway.testMcpServer(message.server);
+    }
+  }
+
+  /**
+   * An MCP server's entry or sign-in changed: Igor agents that use it read
+   * mcp.json when they start, so they restart (right away when idle, else
+   * after the current run). An agent with an empty server list uses none.
+   */
+  private async mcpChanged(server: string) {
+    await Promise.all([...this.bridges.values()]
+      .filter((bridge) => bridge.engine === "igor")
+      .filter((bridge) => {
+        const servers = bridge.profile.mcp?.servers;
+        return !servers || servers.includes(server);
+      })
+      .map((bridge) => bridge.requestRestart().catch((error) => {
+        this.log(`agent ${bridge.id} could not restart for the MCP change: ${(error as Error).message}`);
+      })));
+  }
+
   /** Stored credentials changed: every agent picks up the new model list. */
+  /**
+   * An agent's chat saved an API key or a custom model. The gateway rereads
+   * auth.json and models.json; Igor agents refresh their model lists (pi
+   * agents read credentials when they start: the one that saved restarts).
+   */
+  private async credentialsSaved() {
+    await this.gateway.credentialsChanged();
+    if (agentEngine() === "igor") await this.credentialsChanged();
+  }
+
   private async credentialsChanged() {
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.credentialsChanged().catch((error) => {
       this.log(`agent ${bridge.id} could not pick up new credentials: ${(error as Error).message}`);

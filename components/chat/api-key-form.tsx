@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, Loader2 } from "lucide-react";
+import { KeyRound, Loader2, Plug } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -10,6 +10,7 @@ import {
   type CustomProviderInput,
 } from "@/lib/agent/providers";
 
+import { McpSettings } from "./mcp-settings";
 import { inputClass, ProviderSettings, type ProviderAccess } from "./provider-settings";
 
 const EMPTY_CUSTOM: CustomProviderConfig = {
@@ -31,14 +32,14 @@ export function ApiKeyForm({
   providers,
 }: {
   customProviders: CustomProviderConfig[];
-  /** Disables the custom endpoint form (saving it restarts the agent). */
+  /** Disables the custom endpoint form (saving it switches the agent's model). */
   busy: boolean;
   saving: boolean;
   onSaveCustom: (config: CustomProviderInput) => boolean;
-  /** The model gateway's providers and their sign-in flows. */
+  /** The model gateway's providers and their sign-in flows (and its MCP servers). */
   providers: ProviderAccess;
 }) {
-  const [mode, setMode] = useState<"builtin" | "custom">("builtin");
+  const [mode, setMode] = useState<"builtin" | "custom" | "mcp">("builtin");
   const [custom, setCustom] = useState<CustomProviderConfig>({ ...EMPTY_CUSTOM });
   const [customKey, setCustomKey] = useState("");
   const [savedChoice, setSavedChoice] = useState("");
@@ -60,16 +61,30 @@ export function ApiKeyForm({
 
   return (
     <div className="space-y-3 text-sm">
-      <div className="flex items-center gap-2 font-medium text-zinc-100">
-        <KeyRound className="size-4 text-sky-400" /> 配置模型服务
-      </div>
-      <p className="text-xs leading-relaxed text-zinc-400">
-        密钥和登录凭据仅保存在服务器，权限为 600，不会回传浏览器。操作桌面请选择支持图片输入的模型。
-      </p>
+      {mode === "mcp" ? (
+        <>
+          <div className="flex items-center gap-2 font-medium text-zinc-100">
+            <Plug className="size-4 text-sky-400" /> MCP 服务器
+          </div>
+          <p className="text-xs leading-relaxed text-zinc-400">
+            MCP 服务器给使用 Igor 运行时的 agent 提供更多工具，所有 agent 共用这份配置；每个 agent 用哪些，在它的设置里选。登录凭据只保存在服务器上。
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="flex items-center gap-2 font-medium text-zinc-100">
+            <KeyRound className="size-4 text-sky-400" /> 配置模型服务
+          </div>
+          <p className="text-xs leading-relaxed text-zinc-400">
+            密钥和登录凭据仅保存在服务器，权限为 600，不会回传浏览器。操作桌面请选择支持图片输入的模型。
+          </p>
+        </>
+      )}
       <div className="flex rounded-md bg-zinc-950 p-1" role="group" aria-label="服务类型">
         {([
           ["builtin", "内置服务商"],
           ["custom", "自定义接口"],
+          ["mcp", "MCP 服务器"],
         ] as const).map(([value, label]) => (
           <button
             key={value}
@@ -85,6 +100,8 @@ export function ApiKeyForm({
 
       {mode === "builtin" ? (
         <ProviderSettings {...providers} />
+      ) : mode === "mcp" ? (
+        <McpSettings {...providers} />
       ) : (
         <form
           className="space-y-3"
@@ -268,7 +285,7 @@ export function ApiKeyForm({
             className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-sky-500 px-3 py-2 text-sm font-medium text-zinc-950 hover:bg-sky-400 disabled:opacity-50"
           >
             {saving && <Loader2 className="size-4 animate-spin" />}
-            保存并重启 Agent
+            保存并使用
           </button>
         </form>
       )}

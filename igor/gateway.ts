@@ -6,10 +6,11 @@
  * every vendor exactly as pi does, and it is the only process that reads
  * stored credentials.
  *
- *   server ⇄ stdio (JSONL)            admin: tokens, provider list, logins, catalog
- *   Igor   ⇄ Unix socket (JSONL)      models.list / models.get / llm.stream / llm.complete
+ *   server ⇄ stdio (JSONL)            admin: tokens, provider list, logins, catalog, mcp.*
+ *   Igor   ⇄ Unix socket (JSONL)      models.list / models.get / llm.stream / llm.complete,
+ *                                     mcp.config / mcp.authorize (igor/gateway/mcp.ts)
  *
- * Usage: node gateway.mjs --socket <path> --igor-dir <dir> [--version <anywhere version>]
+ * Usage: node gateway.mjs --socket <path> --igor-dir <dir> [--state-dir <dir>] [--version <anywhere version>]
  */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -21,6 +22,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { configureHttpDispatcher, DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "./gateway/http";
 import { createLlamaProvider } from "./gateway/llama/provider.js";
+import { McpService } from "./gateway/mcp";
 import { readJsonl, response, writeJsonl, type Json } from "./jsonl";
 import { slimEvent } from "./llm";
 import { readIgorSettings } from "./settings";
@@ -36,7 +38,7 @@ function parseArgs(argv: string[]): Record<string, string> {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const igorDir = path.resolve(args["igor-dir"] ?? path.join(process.cwd(), ".anywhere", "pi"));
+const igorDir = path.resolve(args["igor-dir"] ?? path.join(process.cwd(), ".anywhere", "igor"));
 const socketPath = args.socket;
 const version = args.version ?? "0.0.0";
 if (!socketPath) {
@@ -62,6 +64,7 @@ const idleTimeout = settings().httpIdleTimeoutMs ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS
 configureHttpDispatcher(idleTimeout);
 
 let runtime: Runtime;
+let mcp: McpService;
 
 /** Refresh the remote catalogs (pi.dev, OpenRouter, Radius, llama.cpp); best effort, 15 s. */
 async function refreshCatalog(providers?: string[], force = false) {
@@ -124,6 +127,8 @@ function modelRef(model: Model<string>) {
 interface Caller {
   agentId: string;
   groupId?: string;
+  /** The MCP servers this agent may use (its profile's choice); undefined: every enabled one. */
+  mcpServers?: string[];
   active: Map<string, AbortController>;
   write: (record: Json) => boolean;
 }
@@ -174,7 +179,7 @@ async function llmRequest(caller: Caller, record: Json) {
 
 // --- the socket for Igor processes -----------------------------------------------
 
-const tokens = new Map<string, { agentId: string; groupId?: string }>();
+const tokens = new Map<string, Omit<Caller, "active" | "write">>();
 
 function serveSocket(): Promise<void> {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
@@ -223,9 +228,11 @@ function serveSocket(): Promise<void> {
   });
 }
 
-/** Requests both Igor and the server may send. */
-async function handleShared(_caller: Caller | null, record: Json): Promise<unknown> {
+/** Requests both Igor and the server may send; `caller` is null for the server. */
+async function handleShared(caller: Caller | null, record: Json): Promise<unknown> {
   if (record.type === "models.list" || record.type === "models.get") return modelsRequest(record);
+  // Igor may ask for its MCP configuration and tokens; the server for the settings page's requests too.
+  if (typeof record.type === "string" && record.type.startsWith("mcp.")) return mcp.request(record, caller === null, caller?.mcpServers);
   throw new Error(`unknown request ${String(record.type)}`);
 }
 
@@ -255,10 +262,12 @@ function providerList() {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-async function login(record: Json) {
-  const loginId = String(record.loginId);
-  const providerId = String(record.providerId);
-  const type = record.authType === "oauth" ? "oauth" : "api_key";
+/**
+ * A login's channel to the browser: prompts (answered with auth.answer) and
+ * notices go to the server by loginId; auth.cancel aborts `signal`. Provider
+ * and MCP sign-ins share it.
+ */
+function openLogin(loginId: string) {
   const state: Login = { controller: new AbortController(), prompts: new Map() };
   logins.set(loginId, state);
   const interaction = {
@@ -277,21 +286,45 @@ async function login(record: Json) {
     }),
     notify: (event: Json) => send({ type: "auth_event", loginId, event }),
   };
+  const close = () => {
+    for (const prompt of state.prompts.values()) prompt.reject(new Error("aborted"));
+    logins.delete(loginId);
+  };
+  return { interaction, close };
+}
+
+async function login(record: Json) {
+  const providerId = String(record.providerId);
+  const type = record.authType === "oauth" ? "oauth" : "api_key";
+  const { interaction, close } = openLogin(String(record.loginId));
   try {
     await runtime.login(providerId, type, interaction as never, { agentName: "Igor", getDeviceId: deviceId });
     await runtime.settleCredentialWrites();
     void refreshCatalog([providerId]);
     return { providerId };
   } finally {
-    for (const prompt of state.prompts.values()) prompt.reject(new Error("aborted"));
-    logins.delete(loginId);
+    close();
+  }
+}
+
+/** An MCP server's OAuth sign-in, relayed like a provider login. */
+async function mcpLogin(record: Json) {
+  const { interaction, close } = openLogin(String(record.loginId));
+  try {
+    return await mcp.login(String(record.server), interaction as never);
+  } finally {
+    close();
   }
 }
 
 async function adminRequest(record: Json): Promise<unknown> {
   switch (record.type) {
     case "register_token":
-      tokens.set(String(record.token), { agentId: String(record.agentId), ...(typeof record.groupId === "string" ? { groupId: record.groupId } : {}) });
+      tokens.set(String(record.token), {
+        agentId: String(record.agentId),
+        ...(typeof record.groupId === "string" ? { groupId: record.groupId } : {}),
+        ...(Array.isArray(record.mcpServers) ? { mcpServers: record.mcpServers.map(String) } : {}),
+      });
       return {};
     case "revoke_token":
       tokens.delete(String(record.token));
@@ -300,6 +333,8 @@ async function adminRequest(record: Json): Promise<unknown> {
       return { providers: providerList() };
     case "auth.login":
       return login(record);
+    case "mcp.login":
+      return mcpLogin(record);
     case "auth.answer": {
       const prompt = logins.get(String(record.loginId))?.prompts.get(String(record.promptId));
       if (prompt) {
@@ -338,6 +373,20 @@ async function main() {
   });
   // pi registers llama.cpp from a built-in extension; register the same provider here.
   runtime.registerNativeProvider(createLlamaProvider().provider as Provider);
+  mcp = new McpService({
+    igorDir,
+    ...(args["state-dir"] ? { stateDir: path.resolve(args["state-dir"]) } : {}),
+    version,
+    log,
+    // `auth.provider` servers send a model provider's credential (refreshed by the runtime when it is OAuth).
+    providerToken: async (provider) => {
+      try {
+        return ((await runtime.getAuth(provider))?.auth as { apiKey?: string } | undefined)?.apiKey;
+      } catch {
+        return undefined;
+      }
+    },
+  });
 
   readJsonl(process.stdin, (record) => {
     void adminRequest(record)

@@ -26,9 +26,10 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
   | Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "group_new_topic" | "load_group_history" }>
   | Extract<ClientMessage, { type: "list_providers" | "provider_login" | "provider_logout" }>
+  | Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>
   | WorkspaceRequest;
 
-/** What a provider login started in this tab asks or tells (lib/agent/protocol.ts). */
+/** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
 export type LoginMessage = Extract<ServerMessage, { type: "provider_login_prompt" | "provider_login_prompt_closed" | "provider_login_event" }>;
 
 /** The group open in this tab. */

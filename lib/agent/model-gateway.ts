@@ -1,7 +1,8 @@
 /**
  * The server's side of Igor's model gateway (igor/gateway.ts): starts it on
  * first use, restarts it after a crash, hands out a token per Igor process,
- * and relays provider logins between the browser and the gateway. Server-only.
+ * relays provider and MCP sign-ins between the browser and the gateway, and
+ * asks it for the MCP settings page (igor/gateway/mcp.ts). Server-only.
  */
 import { randomBytes, createHash } from "node:crypto";
 import fs from "node:fs";
@@ -11,6 +12,7 @@ import path from "node:path";
 import { JsonlProcess } from "./agent-process";
 import { gatewayEntry } from "./igor-entry";
 import type { HostReply, LoginEvent, LoginPrompt, ProviderInfo } from "./igor-protocol";
+import type { McpServerList, McpTestResult } from "./protocol";
 
 export type { LoginEvent, LoginPrompt, ProviderInfo };
 
@@ -54,6 +56,13 @@ class GatewayChild extends JsonlProcess {
 }
 
 /** A Unix socket path must stay under ~100 bytes; long state directories use a private temp folder. */
+/** What the gateway knows about the Igor process holding a token (re-sent after a gateway restart). */
+interface TokenIdentity {
+  agentId: string;
+  groupId?: string;
+  mcpServers?: string[];
+}
+
 function socketPath(stateDir: string): string {
   const preferred = path.join(stateDir, "run", "gateway.sock");
   if (Buffer.byteLength(preferred) < 100) return preferred;
@@ -66,7 +75,7 @@ export class ModelGateway {
   private starting: Promise<GatewayChild> | null = null;
   private stopping = false;
   /** Every token handed out, re-registered after a restart. */
-  private readonly tokens = new Map<string, { agentId: string; groupId?: string }>();
+  private readonly tokens = new Map<string, TokenIdentity>();
   private readonly logins = new Map<string, LoginHandlers>();
   readonly socket: string;
 
@@ -102,7 +111,10 @@ export class ModelGateway {
     const child = new GatewayChild({
       entry,
       nodeArgs,
-      args: ["--socket", this.socket, "--igor-dir", this.options.igorDir, "--version", this.options.version ?? "0.0.0"],
+      args: [
+        "--socket", this.socket, "--igor-dir", this.options.igorDir, "--state-dir", this.options.stateDir,
+        "--version", this.options.version ?? "0.0.0",
+      ],
       cwd: process.cwd(),
       env: { ...process.env, NODE_ENV: undefined },
       label: "the model gateway",
@@ -154,10 +166,14 @@ export class ModelGateway {
     return child.send<T>(command, timeoutMs);
   }
 
-  /** A token for one Igor process; it identifies the agent to the gateway. */
-  async issueToken(agentId: string, groupId?: string): Promise<string> {
+  /**
+   * A token for one Igor process; it identifies the agent to the gateway and
+   * limits which MCP servers' configuration and tokens it may ask for
+   * (`mcpServers`, the profile's choice; undefined: every enabled one).
+   */
+  async issueToken(agentId: string, groupId?: string, mcpServers?: string[]): Promise<string> {
     const token = randomBytes(24).toString("base64url");
-    const identity = { agentId, ...(groupId ? { groupId } : {}) };
+    const identity: TokenIdentity = { agentId, ...(groupId ? { groupId } : {}), ...(mcpServers ? { mcpServers: [...mcpServers] } : {}) };
     this.tokens.set(token, identity);
     await this.request({ type: "register_token", token, ...identity });
     return token;
@@ -198,6 +214,38 @@ export class ModelGateway {
 
   cancelLogin(loginId: string) {
     void this.request({ type: "auth.cancel", loginId }).catch(() => {});
+  }
+
+  /** The entries of Igor's mcp.json, secrets masked. */
+  mcpServers(): Promise<McpServerList> {
+    return this.request<McpServerList>({ type: "mcp.list" });
+  }
+
+  /** Add or replace (`entry`) or remove (null) an MCP server in mcp.json, keeping the rest of the file. */
+  saveMcpServer(name: string, entry: Record<string, unknown> | null): Promise<McpServerList> {
+    return this.request<McpServerList>({ type: "mcp.save", name, entry });
+  }
+
+  /**
+   * An MCP server's OAuth sign-in, relayed like a provider login (same
+   * handlers, same loginId space for answer and cancelLogin).
+   */
+  async mcpLogin(loginId: string, server: string, handlers: LoginHandlers): Promise<McpServerList> {
+    this.logins.set(loginId, handlers);
+    try {
+      return await this.request<McpServerList>({ type: "mcp.login", loginId, server }, 15 * 60_000);
+    } finally {
+      this.logins.delete(loginId);
+    }
+  }
+
+  mcpLogout(server: string): Promise<McpServerList & { removed: boolean }> {
+    return this.request<McpServerList & { removed: boolean }>({ type: "mcp.logout", server });
+  }
+
+  /** Connect to one MCP server once and list its tools (it may take the server's timeout and retries). */
+  testMcpServer(server: string): Promise<McpTestResult> {
+    return this.request<McpTestResult>({ type: "mcp.test", server }, 3 * 60_000);
   }
 
   async logout(providerId: string): Promise<ProviderInfo[]> {
