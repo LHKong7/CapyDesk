@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, FolderTree, Monitor, Settings2 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
@@ -112,6 +112,34 @@ export function Workspace() {
     return panelOf(summary?.workspaces ?? [], hub.workspaces, hub.versions);
   }, [groupSummary, showingMember, summary, hub.workspaces, hub.versions]);
 
+  // File names in group messages open in the file panel: relative ones in the group workspace.
+  const [reveal, setReveal] = useState<{ workspaceId: string; path: string } | null>(null);
+  const clearReveal = useCallback(() => setReveal(null), []);
+  const groupFile = useMemo(() => {
+    const roots = panelWorkspaces.flatMap((item) => {
+      const workspace = hub.workspaces.find((candidate) => candidate.id === item.id);
+      return workspace ? [{ id: workspace.id, path: workspace.path.replace(/\/+$/, ""), primary: item.primary }] : [];
+    });
+    const primary = roots.find((root) => root.primary) ?? roots[0];
+    return (input: string): { workspaceId: string; path: string } | null => {
+      if (input.startsWith("/")) {
+        const match = roots.filter((root) => input.startsWith(`${root.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
+        return match ? { workspaceId: match.id, path: input.slice(match.path.length + 1) } : null;
+      }
+      const relative = input.replace(/^(\.\/)+/, "");
+      if (!primary || input.startsWith("~") || relative.split("/").includes("..")) return null;
+      return { workspaceId: primary.id, path: relative };
+    };
+  }, [panelWorkspaces, hub.workspaces]);
+  const canOpenGroupFile = useCallback((path: string) => groupFile(path) !== null, [groupFile]);
+  const openGroupFile = useCallback((path: string) => {
+    const target = groupFile(path);
+    if (!target) return;
+    setReveal(target);
+    setRightTab("files");
+    setMobileView("desktop");
+  }, [groupFile]);
+
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
 
@@ -155,6 +183,8 @@ export function Workspace() {
         onOpenMember={openMember}
         onLoadEarlier={hub.loadEarlierGroupMessages}
         onShowDesktop={() => setMobileView("desktop")}
+        canOpenFile={canOpenGroupFile}
+        onOpenFile={openGroupFile}
         title={switcher}
         headerActions={inbox}
       />
@@ -251,6 +281,8 @@ export function Workspace() {
               agents={own}
               ticks={hub.fileTicks}
               onShowChat={() => setMobileView("chat")}
+              reveal={reveal}
+              onRevealed={clearReveal}
             />
           </div>
         )}

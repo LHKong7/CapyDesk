@@ -72,6 +72,8 @@ export function FilePanel({
   onShowChat,
   agents = [],
   ticks = {},
+  reveal,
+  onRevealed,
 }: {
   workspaces: PanelWorkspace[];
   request: AgentsConnection["request"];
@@ -83,6 +85,10 @@ export function FilePanel({
   /** Extra buttons in the panel's header (e.g. file history). */
   toolbar?: (workspaceId: string, selected: string | null) => ReactNode;
   onShowChat?: () => void;
+  /** A file to show (e.g. named in a group message): its workspace is opened, its folders unfolded. */
+  reveal?: { workspaceId: string; path: string } | null;
+  /** The file in `reveal` is shown (or can't be: not one of these workspaces). */
+  onRevealed?: () => void;
 }) {
   const [current, setCurrent] = useState<string | null>(workspaces[0]?.id ?? null);
   const workspace = workspaces.find((item) => item.id === current) ?? workspaces[0];
@@ -139,6 +145,24 @@ export function FilePanel({
       if (generation.current === mine) setContent({ path: target, error: (error as Error).message });
     }
   }, [request, workspaceId]);
+
+  // A file named elsewhere: switch to its workspace first; once there, unfold its folders and show it.
+  useEffect(() => {
+    if (!reveal) return;
+    if (reveal.workspaceId !== workspaceId) {
+      if (workspaces.some((item) => item.id === reveal.workspaceId)) setCurrent(reveal.workspaceId);
+      else onRevealed?.();
+      return;
+    }
+    const parts = reveal.path.split("/").filter(Boolean);
+    const folders = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
+    setExpanded((previous) => new Set([...previous, "", ...folders]));
+    for (const dir of folders) void load(dir);
+    setVersions(null);
+    setSelected({ path: parts.join("/"), type: "file" });
+    void open(parts.join("/"));
+    onRevealed?.();
+  }, [reveal, workspaceId, workspaces, load, open, onRevealed]);
 
   const refresh = () => {
     for (const dir of expanded) void load(dir);

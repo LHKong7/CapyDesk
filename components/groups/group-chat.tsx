@@ -46,6 +46,8 @@ export function GroupChat({
   onOpenMember,
   onLoadEarlier,
   onShowDesktop,
+  canOpenFile,
+  onOpenFile,
   title,
   headerActions,
 }: {
@@ -62,6 +64,9 @@ export function GroupChat({
   onOpenMember: (agentId: string) => void;
   onLoadEarlier: () => Promise<void>;
   onShowDesktop?: () => void;
+  /** File paths in members' messages that open in the file panel (the group's workspaces). */
+  canOpenFile?: (path: string) => boolean;
+  onOpenFile?: (path: string) => void;
   /** Shown instead of the group name on narrow screens (e.g. the agent and group switcher). */
   title?: ReactNode;
   headerActions?: ReactNode;
@@ -198,7 +203,7 @@ export function GroupChat({
           const total = messages[i + 1]?.round !== message.round ? roundUsage.get(message.round) : undefined;
           return (
             <div key={message.seq} className="space-y-4">
-              <GroupMessageView message={message} agent={byId.get(message.from)} onOpenMember={onOpenMember} />
+              <GroupMessageView message={message} agent={byId.get(message.from)} onOpenMember={onOpenMember} canOpenFile={canOpenFile} onOpenFile={onOpenFile} />
               {total && total.replies > 1 && (
                 <p className="text-center text-[10px] text-zinc-600">本轮 {total.replies} 次回答，共 {usageText(total)}</p>
               )}
@@ -234,10 +239,12 @@ export function GroupChat({
   );
 }
 
-function GroupMessageView({ message, agent, onOpenMember }: {
+function GroupMessageView({ message, agent, onOpenMember, canOpenFile, onOpenFile }: {
   message: GroupMessage;
   agent?: AgentSummary;
   onOpenMember: (agentId: string) => void;
+  canOpenFile?: (path: string) => boolean;
+  onOpenFile?: (path: string) => void;
 }) {
   if (message.from === "system" && message.topic) {
     return (
@@ -283,7 +290,7 @@ function GroupMessageView({ message, agent, onOpenMember }: {
           <span className="text-zinc-600">{time(message.at)}</span>
           {message.usage && <span className="text-zinc-600" title="这次回答用的 tokens 和费用">{usageText(message.usage)}</span>}
         </div>
-        <div className="text-sm text-zinc-200"><Markdown text={message.text} /></div>
+        <div className="text-sm text-zinc-200"><Markdown text={message.text} canOpenFile={canOpenFile} onOpenFile={onOpenFile} /></div>
         {images}
         {message.instance && agent && (
           <button type="button" onClick={() => onOpenMember(message.from)} className="inline-flex items-center gap-1 text-xs text-sky-300 hover:text-sky-200">
