@@ -1044,3 +1044,15 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
   - `!command` 的值异步执行（pi 是阻塞的），一个慢命令不会卡住所有 agent 的模型流。网页上不能写入新的 `!command` 值，和 API Key 的规则一样；字面的密钥类值回到浏览器时显示为 `••••••`，保存时保留原值。
   - 工具全部隐藏的服务器不连接；资源工具取它能到达的服务器里最宽的暴露方式（pi 的规则），除非这些服务器都免审批，否则要审批；`tool_search` 不需要审批。用 `tool_search` 声明过的工具在重启后仍然声明（pi 不会）。
   - 还没做：每个 agent 的连接状态和 stderr 末尾随 `meta` 推给界面；registry 的内存估算单独计入 MCP 子进程；审批卡片显示服务器的 `readOnlyHint` / `destructiveHint`。
+
+### 一致性测试
+
+“测试”表里的两项一致性测试已经实现，pi 的结果录成测试数据，删除 pi 之后照样能比较（录制时用 `--record`，需要 pi）：
+
+- **厂商请求**（`scripts/test-igor-requests.ts`、`scripts/capture-llm.mjs`，数据在 `scripts/fixtures/igor-requests/`）：Chat Completions、Responses、Anthropic Messages、Gemini 和一个类似 OpenRouter 的目标，请求体和请求头与 pi 相同；只遮掉系统提示词和工具说明的文字（工具名、顺序、schema 结构、`strict` 照样比较）。另外确认 User-Agent 是 Igor 的、没有署名头。没有白名单。
+- **事件和会话**（`scripts/test-igor-conformance.ts`，数据在 `scripts/fixtures/igor-conformance/`）：七个 `PLAN:` 场景（文字回答、写后读、编辑、bash、出错的工具、并行调用、用户审批），比较 `toUiEvent` 之后的事件、原始事件、会话条目、history 页、最后的回答和留下的文件。白名单：grep / find / ls 只在 Igor 的完整工具集里；pi 的系统提示词有介绍 pi 文档的一段；bash 结果的 `details` 形状不同（界面和模型都不读）；`agent_settled` 只有 Igor 有。
+
+它们找出并修好的差异：User-Agent 的格式（`node/v22.x`）；用户附带图片的说明文字（原始尺寸、格式转换）和放不下的图片；回复上记录请求的思考级别；read、bash、edit、write 声明 `constrainedSampling`。
+
+还没覆盖的小差异：关掉图片自动缩放时，pi 仍会把 BMP 等格式转成 PNG，Igor 不处理；排队中的消息里的图片，pi 在送出时缩放，Igor 在排队时缩放。
+
