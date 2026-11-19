@@ -40,7 +40,7 @@ export interface PanelWorkspace {
 /** Extra details the panel shows next to an entry (e.g. who changed it last). */
 export type EntryDecoration = (workspaceId: string, path: string, entry: FileEntry) => ReactNode;
 
-type Listing = { entries: FileEntry[]; truncated: boolean } | { error: string } | "loading";
+type Listing = { entries: FileEntry[]; truncated: boolean; hidden?: number } | { error: string } | "loading";
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 const parentOf = (target: string) => target.split("/").slice(0, -1).join("/");
@@ -116,7 +116,7 @@ export function FilePanel({
     try {
       const listing = await request<DirListing>({ type: "list_dir", workspaceId, path: dir });
       if (generation.current !== mine) return;
-      setListings((previous) => new Map(previous).set(dir, { entries: listing.entries, truncated: listing.truncated }));
+      setListings((previous) => new Map(previous).set(dir, { entries: listing.entries, truncated: listing.truncated, hidden: listing.hidden }));
     } catch (error) {
       if (generation.current !== mine) return;
       setListings((previous) => new Map(previous).set(dir, { error: (error as Error).message }));
@@ -253,7 +253,7 @@ export function FilePanel({
       return <div className="py-1 text-xs text-red-300" style={{ paddingLeft: depth * 14 + 8 }}>{listing.error}</div>;
     }
     if (!listing.entries.length) {
-      return <div className="py-1 text-xs text-zinc-600" style={{ paddingLeft: depth * 14 + 8 }}>（空）</div>;
+      return <div className="py-1 text-xs text-zinc-600" style={{ paddingLeft: depth * 14 + 8 }}>（空{listing.hidden ? `，已隐藏 ${listing.hidden} 个配置或密钥文件` : ""}）</div>;
     }
     return (
       <>
@@ -334,6 +334,11 @@ export function FilePanel({
           );
         })}
         {listing.truncated && <div className="py-1 text-xs text-zinc-600" style={{ paddingLeft: depth * 14 + 8 }}>只显示前 2000 项。</div>}
+        {listing.hidden ? (
+          <div className="py-1 text-[11px] text-zinc-600" style={{ paddingLeft: depth * 14 + 8 }} title="以点开头的文件和存放密钥的文件夹（.ssh、.aws 等）不在文件面板里显示">
+            已隐藏 {listing.hidden} 个配置或密钥文件
+          </div>
+        ) : null}
       </>
     );
   };

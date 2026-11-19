@@ -266,3 +266,34 @@ test("registry: new agents get a workspace; old working directories are adopted;
     /已不存在/,
   );
 });
+
+test("file panel: credentials stay hidden; the home workspace hides its dotfiles", (t) => {
+  const { stateDir, home } = setup(t);
+  for (const dir of [".ssh", path.join("repo", ".aws"), ".config"]) fs.mkdirSync(path.join(home, dir), { recursive: true });
+  fs.writeFileSync(path.join(home, ".ssh", "id_ed25519"), "PRIVATE");
+  fs.writeFileSync(path.join(home, ".bashrc"), "rc");
+  fs.writeFileSync(path.join(home, "repo", ".gitignore"), "node_modules");
+  fs.writeFileSync(path.join(home, "repo", ".aws", "credentials"), "KEY");
+  fs.symlinkSync(path.join(home, ".ssh"), path.join(home, "repo", "keys"));
+  const trashDir = path.join(stateDir, "trash");
+  const homeScope: FileScope = { root: home, stateDir, trashDir, hideDotfiles: true };
+  const repoScope: FileScope = { root: path.join(home, "repo"), stateDir, trashDir };
+
+  // Home: no dotfiles at all, and no way to create or open one.
+  const listing = listDir(homeScope, "");
+  assert.ok(!listing.entries.some((entry) => entry.name.startsWith(".")));
+  assert.equal(listing.hidden, 3);
+  for (const action of [
+    () => readFile(homeScope, ".ssh/id_ed25519"),
+    () => readFile(homeScope, ".bashrc"),
+    () => makeDir(homeScope, "", ".ssh"),
+    () => uploadFile(homeScope, ".ssh", "authorized_keys", Buffer.from("x").toString("base64")),
+    () => readFile(homeScope, "repo/keys/id_ed25519"),
+  ]) assert.throws(action, /不能在文件面板/);
+
+  // Another workspace keeps its dotfiles, but never credential folders, also not through a symlink.
+  assert.deepEqual(listDir(repoScope, "").entries.map((entry) => entry.name).sort(), [".gitignore", "keys"]);
+  assert.equal(readFile(repoScope, ".gitignore").kind, "text");
+  assert.throws(() => readFile(repoScope, ".aws/credentials"), /不能在文件面板/);
+  assert.throws(() => listDir(repoScope, "keys"), /不能在文件面板|不在这个工作区/);
+});

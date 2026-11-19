@@ -36,6 +36,8 @@ export interface DirListing {
   path: string;
   entries: FileEntry[];
   truncated: boolean;
+  /** Entries left out on purpose (dotfiles in the home workspace, credential folders). */
+  hidden?: number;
 }
 
 export type FileContent =
@@ -51,7 +53,22 @@ export interface FileScope {
   stateDir: string;
   /** Where deleted files go. */
   trashDir: string;
+  /** Hide everything whose name starts with "." (the home workspace: dotfiles hold configs and keys). */
+  hideDotfiles?: boolean;
 }
+
+/** Where credentials usually live: never shown in the file panel, in any workspace. */
+const SENSITIVE = new Set([
+  ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".git-credentials",
+  ".password-store", ".pgpass", ".npmrc", ".pypirc", ".vault-token",
+]);
+
+/** Whether a path (segments relative to the root) is off limits for the file panel. */
+function hidden(scope: FileScope, segments: string[]): boolean {
+  return segments.some((segment) => SENSITIVE.has(segment) || (scope.hideDotfiles === true && segment.startsWith(".")));
+}
+
+const OFF_LIMITS = "这个位置不能在文件面板里访问。";
 
 function segmentsOf(relative: unknown): string[] {
   const segments = workspaceRelativePath(relative);
@@ -62,10 +79,11 @@ function segmentsOf(relative: unknown): string[] {
 /** The real path for `relative`, refusing the state directory (unless the whole workspace lives there). */
 function locate(scope: FileScope, relative: unknown): { real: string; segments: string[] } {
   const segments = segmentsOf(relative);
+  if (hidden(scope, segments)) throw new Error(OFF_LIMITS);
   const real = resolveInside(scope.root, segments);
-  if (!isWithin(scope.stateDir, scope.root) && isWithin(scope.stateDir, real)) {
-    throw new Error("这个位置不能在文件面板里访问。");
-  }
+  if (!isWithin(scope.stateDir, scope.root) && isWithin(scope.stateDir, real)) throw new Error(OFF_LIMITS);
+  // Also where it really is: a symlink inside the workspace may point at ~/.ssh.
+  if (hidden(scope, path.relative(scope.root, real).split(path.sep).filter(Boolean))) throw new Error(OFF_LIMITS);
   return { real, segments };
 }
 
@@ -78,11 +96,10 @@ const display = (segments: string[]) => segments.join("/");
 function entryOf(scope: FileScope, relative: unknown): { path: string; segments: string[] } {
   const segments = segmentsOf(relative);
   if (!segments.length) throw new Error("不能对工作区的根目录这样做。");
+  if (hidden(scope, segments)) throw new Error(OFF_LIMITS);
   const parent = locate(scope, display(segments.slice(0, -1))).real;
   const full = path.join(parent, segments.at(-1)!);
-  if (!isWithin(scope.stateDir, scope.root) && isWithin(scope.stateDir, full)) {
-    throw new Error("这个位置不能在文件面板里访问。");
-  }
+  if (!isWithin(scope.stateDir, scope.root) && isWithin(scope.stateDir, full)) throw new Error(OFF_LIMITS);
   return { path: full, segments };
 }
 
@@ -97,9 +114,14 @@ export function listDir(scope: FileScope, relative: unknown): DirListing {
   }
   const hideState = !isWithin(scope.stateDir, scope.root);
   const entries: FileEntry[] = [];
+  let hiddenCount = 0;
   for (const item of items) {
     const full = path.join(real, item.name);
     if (hideState && isWithin(scope.stateDir, full)) continue;
+    if (hidden(scope, [item.name])) {
+      hiddenCount++;
+      continue;
+    }
     let stat: fs.Stats | null = null;
     try {
       stat = fs.lstatSync(full);
@@ -112,7 +134,12 @@ export function listDir(scope: FileScope, relative: unknown): DirListing {
   // NOTES.md first, then folders, then files.
   const rank = (entry: FileEntry) => (segments.length === 0 && entry.name === NOTES_FILE ? 0 : entry.type === "dir" ? 1 : 2);
   entries.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  return { path: display(segments), entries: entries.slice(0, MAX_ENTRIES), truncated: entries.length > MAX_ENTRIES };
+  return {
+    path: display(segments),
+    entries: entries.slice(0, MAX_ENTRIES),
+    truncated: entries.length > MAX_ENTRIES,
+    ...(hiddenCount ? { hidden: hiddenCount } : {}),
+  };
 }
 
 function looksBinary(buffer: Buffer): boolean {

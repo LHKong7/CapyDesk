@@ -804,6 +804,8 @@ export class AgentRegistry implements AgentHub {
       root: this.workspaces.root(id),
       stateDir: this.workspaces.realState,
       trashDir: path.join(this.workspaces.recordDir(id), "trash"),
+      // The home workspace is the user's whole home directory: its dotfiles stay out of the browser.
+      hideDotfiles: this.workspaces.get(id)?.builtin === true,
     };
   }
 
