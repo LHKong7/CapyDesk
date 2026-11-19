@@ -24,7 +24,7 @@ anywhere 只用到 pi 的 RPC 模式。pi 的交互式终端界面（TUI）、�
 | 依赖没有文档的行为 | `get_entries` 当作落盘屏障（只因为 pi 用同步 `appendFileSync`）；审批卡片的参数来自 `tool_execution_start`，依赖它早于 `tool_call` 钩子的对话框；`history-store.ts` 和 `ui-event.ts` 直接解析 pi 1.5.2 的磁盘格式和 RPC 事件 | `history-store.ts`、`bridge.ts` |
 | 升级 pi 有风险 | 版本钉在 1.5.x；每次升级都要重跑 `scripts/verify-pi-team.ts` 并重新核对两处解析 | `CLAUDE.md` |
 | 用户的 pi 配置会被顺带加载 | `<piAgentDir>` 里的 `settings.json`、`AGENTS.md`、`SYSTEM.md`、`skills/`、`mcp.json` 都会生效，anywhere 并不知道 | pi 的资源加载 |
-| 凭据暴露给 agent | bridge 把服务器的完整环境传给 pi，Agent 终端的 tmux 会话又用 pi 的完整环境启动，所以写在环境变量里的厂商 API Key（`ANTHROPIC_API_KEY` 等）在 agent 执行的命令里都能读到；pi 进程本身也读得到 `auth.json` | `bridge.ts`、`agent/terminal.ts` |
+| 存储的凭据在 agent 进程里 | pi 进程自己读 `auth.json`，里面的 API Key 和 OAuth token 都在这个跑工具的进程的内存里 | pi 的 `AuthStorage` |
 | 想改的行为改不了 | 截图一直留在上下文里（agent-design.md 的已知限制）；bash 工具只能换 `BashOperations` 后端，输出格式和截断由 pi 决定；`--session` 重启时 pi 用会话头里的 `cwd`，不用启动时的工作目录（未在运行中验证）；有 `--session-dir` 时 `--continue` 只找会话头 `cwd` 等于当前工作目录的会话，主工作区一变，重启服务器后就接不上原来的会话 | — |
 | 内存 | 见下节 | — |
 
@@ -50,11 +50,11 @@ pi 还会把整个会话的条目留在内存里，包括截图的 base64，所�
 ## 目标
 
 - **自己掌握核心**：agent loop、工具、技能、会话文件、上下文压缩、系统提示词都是我们自己的代码，行为可以按 anywhere 的需要改。
-- **厂商兼容和 pi 完全一致**：pi 支持的每个厂商、每种接入方式（API Key、环境变量、云平台凭据、OAuth 订阅登录、`models.json` 自定义端点、本地模型），Igor 都支持，而且发给厂商的请求相同。做法是直接用 pi 的同一份代码（pi-ai 和 pi 的 `ModelRuntime`），不重写。
+- **厂商兼容和 pi 完全一致**：pi 支持的每个厂商、每种接入方式（API Key、环境变量、云平台凭据、OAuth 订阅登录、`models.json` 自定义端点、本地模型），Igor 都支持，而且发给厂商的请求相同，只有客户端标识换成 Igor 自己的。做法是直接用 pi 的同一份代码（pi-ai 和 pi 的 `ModelRuntime`），不重写。
 - **对其余部分透明**：浏览器、`transcript.ts`、`ui-event.ts`、`history-store.ts`、会话文件格式、`auth.json` / `models.json` 不变或只做小改。用 pi 时留下的会话可以直接接着用。
 - **正式的双向协议**：审批、桌面租约、群消息、文件记录都是有类型的请求，不再借对话框标题传 JSON。一次运行结束时直接报告用量和最后的回答。
 - **更轻**：每个 agent 的空闲进程目标是 60 MB 以内，模型网关全机一个（约 95 MB）；内存里只留当前上下文，不留整个会话。
-- **凭据不进 agent 进程**：API Key、OAuth token、云平台凭据只在模型网关里，agent 进程和它执行的命令都拿不到。
+- **存储的凭据不进 agent 进程**：`auth.json` 里的 API Key、模型厂商和 MCP 的 OAuth token 只在模型网关里。进程的环境变量照旧完整地传给 agent 和它的终端（包括写在环境变量里的厂商 Key），agent 写的脚本可以照常使用。
 - **可测试**：agent loop 用脚本化的模型做单元测试；同一组场景在 pi 和 Igor 上各跑一遍，比较事件序列和会话文件（一致性测试）。
 - **开发完成后一次切换**：开发期间 pi 照常工作，Igor 只在设了 `ANYWHERE_ENGINE=igor` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 Igor，同时删除 pi agent：pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
 - **读取原来 pi 目录里的用户文件**：`.anywhere/pi/` 改名为 `.anywhere/igor/`，其中的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 等由 Igor 按 pi 的规则读取（见“Igor 目录”）。
@@ -159,7 +159,7 @@ server.ts
 | 文件 | 谁读 | 怎么用 |
 |---|---|---|
 | `auth.json`、`models.json`、`models-store.json` | 模型网关 | 见“模型与厂商兼容” |
-| `settings.json` | 网关和 Igor 进程 | 只读和 Igor 有关的键，键名和含义与 pi 相同：`compaction.*`、`retry.*`（含 `retry.provider.*`）、`transport`、`httpIdleTimeoutMs`、`websocketConnectTimeoutMs`、`thinkingBudgets`、`steeringMode`、`followUpMode`、`images.autoResize`、`images.blockImages`、`enableInstallTelemetry`。agent 的 profile 里有对应设置时以 profile 为准；其他键忽略 |
+| `settings.json` | 网关和 Igor 进程 | 只读和 Igor 有关的键，键名和含义与 pi 相同：`compaction.*`、`retry.*`（含 `retry.provider.*`）、`transport`、`httpIdleTimeoutMs`、`websocketConnectTimeoutMs`、`thinkingBudgets`、`steeringMode`、`followUpMode`、`images.autoResize`、`images.blockImages`。agent 的 profile 里有对应设置时以 profile 为准；其他键忽略 |
 | `AGENTS.md`（及 `AGENTS.override.md`、`CLAUDE.md` 等同名规则） | Igor 进程 | `contextFiles` 打开时作为第一个上下文文件，排在工作目录各层的文件之前，和 pi 的顺序相同 |
 | `SYSTEM.md` | Igor 进程 | 代替开场白（`preamble`），并去掉 `tools`、`rules` 段；agent 的指令是“替换”模式时以指令为准 |
 | `APPEND_SYSTEM.md` | Igor 进程 | 追加到 `addendum` 段；agent 的指令是“追加”模式时以指令为准 |
@@ -391,7 +391,7 @@ pi 的厂商兼容分两层，两层都直接复用：
 ### 为什么是一个单独的网关进程
 
 - **内存**：`ModelRuntime` 打包后单独就要约 95 MB（见“实测内存”），每个 agent 加载一份就失去了换掉 pi 的意义。网关全机一个，agent 进程只加载 pi-ai 的主入口（约 50 MB）。按这两个实测值估算，每个 agent 约 50 MB，加上网关的 95 MB；pi 是每个 agent 100–111 MB（还会随会话变大）。两个及以上 agent 时更省；只有一个 agent 时反而多用约 35 MB。
-- **凭据隔离**：只有网关读 `auth.json`、执行 `!command`、拿云平台凭据和厂商环境变量。agent 进程的环境里去掉这些变量（名单由网关按各 provider 用到的环境变量名给出，再加上 `AWS_*`、`GOOGLE_APPLICATION_CREDENTIALS` 等云凭据变量），所以 agent 执行的命令也读不到。现在写在环境变量里的 Key 对 Agent 终端是可见的（见“问题”）。
+- **存储的凭据只在网关里**：只有网关读 `auth.json`、执行 `!command`、持有模型厂商和 MCP 的 OAuth token；agent 进程不读这些文件。进程的环境变量不受影响：按已确定的决定，服务器的完整环境照旧传给 Igor 进程和 Agent 终端，写在环境变量里的厂商 Key 和云凭据变量在 agent 里仍然可用，和现在一样。
 - **OAuth 刷新只在一处**：所有 agent 共用一个 token，在一个进程里加锁刷新，不会多个进程同时刷新。
 - **不影响网页服务**：网关要像 pi 一样设置进程级的 HTTP 客户端（代理、超时），放在 Next 服务器进程里会影响它自己的请求；网关崩溃也不会拖垮网页服务（服务器负责重启它）。
 - **统一计量**：每个请求都经过网关，用量按 agent 和群组记账；群组的轮次预算可以在网关直接拦下新请求，运行中途也能生效。
@@ -406,12 +406,13 @@ pi 的厂商兼容分两层，两层都直接复用：
 | 远程模型目录 | 在内置目录上叠加 pi.dev 的新目录；OpenRouter 按 Key 只列可用模型（`/models/user`）；Radius 用自己的网关目录；结果缓存在 `models-store.json`。RPC 模式只读缓存，不联网刷新；设了 `PI_OFFLINE` 时完全不联网 | 同一份代码、同一个缓存文件。另外在网关启动时和登录、改 Key 之后联网刷新一次（15 秒超时），所以比 pi 的 RPC 模式更及时；设了 `IGOR_OFFLINE` 时不联网（网关把它转成 `ModelRuntime` 认的 `PI_OFFLINE`） |
 | API Key | `auth.json` 的 `{ type: "api_key", key, env? }`；厂商环境变量；`models.json` 里的 `apiKey`。优先级：运行时 Key、`auth.json`、`models.json`、环境变量 | 同一份代码，同样的优先级 |
 | 附加配置 | 凭据里的 `env` 对象，优先于进程环境：Cloudflare 的 `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_GATEWAY_ID`，Azure 的 `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_RESOURCE_NAME` / `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` / `AZURE_OPENAI_API_VERSION` 等 | 同上；界面通过厂商自己的设置流程填写（见“界面”） |
-| 云平台凭据 | Bedrock：`AWS_PROFILE`、访问密钥、`AWS_BEARER_TOKEN_BEDROCK`、ECS 任务角色、IRSA；Vertex：API Key，或 gcloud ADC 加项目和区域，或服务账号文件；Anthropic：工作负载身份联合 | 同一份代码；这些环境变量和凭据文件只给网关进程 |
+| 云平台凭据 | Bedrock：`AWS_PROFILE`、访问密钥、`AWS_BEARER_TOKEN_BEDROCK`、ECS 任务角色、IRSA；Vertex：API Key，或 gcloud ADC 加项目和区域，或服务账号文件；Anthropic：工作负载身份联合 | 同一份代码，网关用它们调用模型；这些环境变量照旧也传给 agent 进程 |
 | OAuth 订阅登录 | pi-ai 里各厂商自己的登录流程：Anthropic（Claude Pro/Max）、GitHub Copilot、OpenAI（ChatGPT 订阅）、OpenAI Codex（ChatGPT Plus/Pro）、OpenRouter、xAI、Kimi Code、Meta、Radius；token 存在 `auth.json`，过期前在文件锁下刷新 | 同一份代码；登录在网页上完成（见“界面”）。pi 在 RPC 模式下没有 `/login`，anywhere 现在只能用 API Key，这是新增的能力 |
 | `!command` 凭据 | `auth.json` 的 `key` 和 `models.json` 的 `apiKey` / 请求头可以写 `!命令`，由 pi 进程执行 | 同样支持，由网关执行。网页仍然拒绝写入 `!` 开头的值（和现在一样），只有手工编辑文件才能用 |
 | `models.json` | 完整的格式：自定义 provider（任一种 API）、只改 `baseUrl` 走代理、`headers`、`authHeader`、`compat` 的全部字段、`modelOverrides`、`inputLimits`、`promptCache`、`samplingParams` / `samplingParamsByThinkingLevel`、`thinkingLevelMap`、分档价格、`oauth: "radius"`；`$NAME` 插值；宽松解析 | 同一份代码（`ModelConfig`）。界面的简单表单只覆盖常见情况，另提供按 pi 的 `schemas/models.schema.json` 校验的 JSON 编辑；`ModelRuntime.getError()` 报告的组合错误显示在界面上 |
 | 本地模型 | Ollama、LM Studio、vLLM、SGLang 走 `models.json`；llama.cpp 路由由 pi 的内置扩展注册 provider（`LLAMA_BASE_URL`，默认 `http://127.0.0.1:8080`） | `models.json` 部分同一份代码。llama.cpp 的 provider 在 pi 的扩展里，没有公开导出，要移植 `extensions/llama/provider.js` 和列模型的客户端（约 300 行），用 `registerNativeProvider` 注册；`/llama` 的加载、卸载、下载模型界面不做 |
-| 请求参数 | 思考级别按模型截断（`clampThinkingLevel`）；`sessionId` = 会话 id（提示词缓存、会话亲和）；`transport: "auto"`；HTTP 空闲超时 300 秒；`maxRetryDelayMs` 60 秒；`thinkingBudgets`；请求标识 `identity` | 运行时把同样的值传给网关（见下一节） |
+| 请求参数 | 思考级别按模型截断（`clampThinkingLevel`）；`sessionId` = 会话 id（提示词缓存、会话亲和）；`transport: "auto"`；HTTP 空闲超时 300 秒；`maxRetryDelayMs` 60 秒；`thinkingBudgets` | 运行时把同样的值传给网关（见下一节） |
+| 客户端标识 | User-Agent `pi/<版本> (<平台>; <运行环境>; <架构>)`；`enableInstallTelemetry` 打开时（默认）在 OpenRouter、NVIDIA NIM、OpenCode 的请求里带 pi 的署名头；OAuth 登录以 pi 的名字登记（`LoginOptions.agentName`）；MCP 的 OAuth 用 pi.dev 上的客户端文档 | **不沿用 pi 的**，用 Igor 自己的，见“请求参数”和“MCP”。GitHub Copilot、Anthropic OAuth 这类要求固定客户端标识的厂商，pi-ai 照样发它们要求的标识，不受影响 |
 | 网络 | 进程级的 undici `EnvHttpProxyAgent`：遵守 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`，只用 HTTP/1.1，连接 IPv4 / IPv6 各试 2 秒，头和正文超时 300 秒 | pi 的 `configureHttpDispatcher` 没有导出，在网关里按同样的参数写一份（约 30 行），启动时调用 |
 | 消息兼容 | 跨厂商切换时丢弃思考块、思考签名、中途的 system 消息和工具变化按模型的 `compat` 处理、工具 schema 适配、图片格式 | pi-ai，同一份代码 |
 | 图片 | 新图片进入会话前按模型的 `inputLimits.images.resize` 缩放（默认 2000×2000、base64 后 4.5 MiB、JPEG 质量 80），用 photon（WASM） | 运行时按同样的参数和同一个库（`@silvia-odwyer/photon-node`，pi 的依赖）实现；模型的 `inputLimits` 从网关取 |
@@ -420,7 +421,7 @@ pi 的厂商兼容分两层，两层都直接复用：
 
 ### 请求参数
 
-pi 每次调用模型时传给 `streamSimple` 的参数（`sdk.js` 的 `buildRequestOptions` 和 `Agent` 的配置），运行时原样传给网关，网关再原样交给 `ModelRuntime`。和 pi 一样，可调的几项取自 `<igorDir>/settings.json`（见“Igor 目录”），没有设置时用 pi 的默认值：
+pi 每次调用模型时传给 `streamSimple` 的参数（`sdk.js` 的 `buildRequestOptions` 和 `Agent` 的配置），除了客户端标识，运行时都原样传给网关，网关再原样交给 `ModelRuntime`。和 pi 一样，可调的几项取自 `<igorDir>/settings.json`（见“Igor 目录”），没有设置时用 pi 的默认值：
 
 | 参数 | 值 |
 |---|---|
@@ -431,7 +432,9 @@ pi 每次调用模型时传给 `streamSimple` 的参数（`sdk.js` 的 `buildReq
 | `maxRetryDelayMs` | `retry.provider.maxRetryDelayMs`，默认 60000 |
 | `maxRetries`、`websocketConnectTimeoutMs`、`thinkingBudgets` | 对应的设置，没有时不传（pi-ai 的默认值） |
 | `cacheRetention` | 不传（pi-ai 的默认值），和 pi 相同 |
-| `identity` | 建议和 pi 相同：`{ userAgent: "detailed", version: <pi-coding-agent 的版本>, attribution: PI_ATTRIBUTION }`，`enableInstallTelemetry` 关闭时不带署名（见“待决定的问题”） |
+| `identity` | Igor 自己的：`{ userAgent: { custom: "Igor/<anywhere 的版本> (<平台>; <运行环境>; <架构>)" }, attribution: null }`。User-Agent 的格式照 pi-ai 的 `detailed`，只把名字和版本换成 Igor 的；Bedrock 上它接在 AWS SDK 的 User-Agent 后面。不带署名头：署名需要一个公开网址（OpenRouter 用它当 `HTTP-Referer`），Igor 没有，所以不发 |
+
+厂商的 OAuth 登录（`ModelRuntime.login`）传 `LoginOptions.agentName: "Igor"`；需要安装标识的流程（`getDeviceId`，例如 OpenAI）用 Igor 第一次需要时生成、存在 `<igorDir>/device-id` 里的随机 id，以后一直用它。
 | `signal` | 运行时取消时发 `llm.cancel`，网关中止对应请求 |
 
 ### 网关协议
@@ -928,7 +931,7 @@ interface IgorConfig {
 
 - 通过 `init` 命令传入，不写临时文件，也没有环境变量长度的问题。
 - `DISPLAY` 和 UTF-8 locale 仍然通过进程环境传（xdotool、ImageMagick、终端需要）；其余 `ANYWHERE_*` 变量运行时不读。
-- 运行时进程的环境去掉凭据变量（名单来自网关，见“为什么是一个单独的网关进程”），Agent 终端的 tmux 会话用运行时的环境启动，所以也没有。用户的命令确实需要某个变量时，在 profile 里显式列出放行（以后再做）。
+- Igor 进程的环境和现在给 pi 的相同：服务器的完整环境（去掉 `NODE_ENV`，加上 `DISPLAY` 和 UTF-8 locale），Agent 终端的 tmux 会话也用它启动。按已确定的决定，写在环境变量里的厂商 Key 和云凭据变量不去掉，agent 写的脚本可以照常使用；只有 `auth.json` 和 OAuth token 不进 Igor 进程（它们只在网关里）。
 - `configure` 可以改：模型、思考级别、指令、工具、技能、上下文文件、群组上下文、MCP 服务器选择、轮数上限。只有改变进程环境或沙箱挂载的项（桌面、工作区、边界）仍要重启。`needsRestart` 相应缩小。
 
 ## 服务器端的改动
@@ -957,8 +960,8 @@ interface IgorConfig {
 | 提示词和技能 | 各段顺序；替换模式保留 anywhere 段；技能段格式和 `/skill:` 展开与 pi 逐字相同 |
 | 配置 | `buildIgorConfig` 对 `main` 的路径和默认值（对应 `test-agent-profile.ts` 对 `buildPiArgs` 的要求） |
 | 一致性 | `scripts/conformance-igor.ts`：同一组 `PLAN:` 场景（`mock-llm.mjs`）分别用 pi 和 Igor 跑，把 `toUiEvent` 之后的事件和会话条目去掉 id、时间、耗时后比较；已知差异列在白名单里。pi 的结果在 R0 录下来存为测试数据，删除 pi 之后仍然拿它比较 |
-| 厂商请求一致 | `scripts/capture-llm.mjs` 记录收到的 HTTP 请求，并按 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种 API 各回一个最小的合法流。`models.json` 里给每种 API 配一个指向它的 provider，同一段带工具调用、图片、思考级别的对话分别经 pi 和“运行时 + 网关”发送，比较请求体和请求头（去掉 id、时间）。这一项确认思考参数、缓存和会话亲和字段、工具声明、system 消息的合并方式、图片缩放都和 pi 一样 |
-| 网关 | `providers.list` / `models.list` 和直接创建的 `ModelRuntime` 结果相同；只给网关的凭据变量不出现在运行时进程和 Agent 终端的环境里；用 `registerNativeProvider` 注册一个假的 OAuth provider，走一遍提示和通知的转发、取消；网关重启时进行中的请求以可重试错误结束 |
+| 厂商请求一致 | `scripts/capture-llm.mjs` 记录收到的 HTTP 请求，并按 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种 API 各回一个最小的合法流。`models.json` 里给每种 API 配一个指向它的 provider，同一段带工具调用、图片、思考级别的对话分别经 pi 和“运行时 + 网关”发送，比较请求体和请求头（去掉 id、时间，以及 User-Agent 和署名头）。这一项确认思考参数、缓存和会话亲和字段、工具声明、system 消息的合并方式、图片缩放都和 pi 一样；另外检查 User-Agent 是 Igor 的、没有署名头 |
+| 网关 | `providers.list` / `models.list` 和直接创建的 `ModelRuntime` 结果相同；`auth.json` 和 OAuth token 不进入 Igor 进程，而 Igor 进程和 Agent 终端的环境变量和现在给 pi 的相同；用 `registerNativeProvider` 注册一个假的 OAuth provider，走一遍提示和通知的转发、取消；网关重启时进行中的请求以可重试错误结束 |
 | Igor 目录 | `pi/` 改名为 `igor/` 并留下符号链接；`settings.json` 里各键的读取和 profile 优先；`AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md` 进入提示词的位置和优先级；`skills/` 在 `installedSkills` 下加载 |
 | MCP | 用 pi-mcp 的内存传输（`@earendil-works/pi-mcp/testing`）测：配置校验和跳过坏条目；工具命名和冲突；四种 `exposure`（`codemode` 当 `deferred`）和 `toolExposure`；`tool_search` 加入声明后在分支上保留；资源工具；20 KB 截断和完整内容的文件；免审批设置；profile 的服务器选择和 `mcp__` 筛选规则。再用一个小的 stdio 服务器脚本测：在 bwrap 里启动、`roots`、延迟启动、空闲停止、进程组被杀干净。OAuth 用一个假的授权服务器测两段式登录和粘贴回调网址，以及 `mcp-auth.json` 和 pi 的格式兼容 |
 
@@ -971,7 +974,7 @@ interface IgorConfig {
 | R0 准备 | `igor-protocol.ts`；`AgentProcess` 接口，`PiProcess` 适配成 `HostRequest` 和 `RunReport`；一致性测试框架，先录下 pi 的结果；技能目录的边界修正 | 现有测试全过；bridge 不再解析标题前缀 |
 | R1 网关 | `gateway.ts`（`ModelRuntime`、HTTP 代理和超时设置、llama.cpp provider）、`ModelGatewayProcess`、网关协议；设置页面改为网关驱动：厂商列表、API Key 和附加配置、OAuth 登录；`get_available_models` 改问网关 | 网页上能完成一个 OAuth 登录（例如 GitHub Copilot 的设备码）和一个带附加配置的 Key（例如 Cloudflare）；现有的 pi agent 直接用上这些凭据；网关列出的可用模型和 pi 的 `get_available_models` 相同 |
 | R2 内核 | loop、会话层、`llm.ts`、会话文件、系统提示词（含 Igor 目录里的 `AGENTS.md` / `SYSTEM.md` / `APPEND_SYSTEM.md`）、技能、read / write / edit / ls / grep / find、bash 直接后端、轮数上限；用进程内的网关实现（`fauxProvider`）在测试进程里跑 | `test:igor` 覆盖“测试”表的前五行 |
-| R3 进程 | `worker.ts`、打包、`IgorProcess`、`ANYWHERE_ENGINE` 开关；运行时连接网关，环境去掉凭据变量；tmux 终端后端；权限管线（边界、审批、审查模型）；自动重试；压缩；图片缩放；`settings.json` 的读取；实测内存 | 厂商请求一致性测试通过；在 `ANYWHERE_ENGINE=igor` 的服务器上，一个没有桌面的 agent 能完成 mock 场景和真实模型的任务 |
+| R3 进程 | `worker.ts`、打包、`IgorProcess`、`ANYWHERE_ENGINE` 开关；运行时连接网关；tmux 终端后端；权限管线（边界、审批、审查模型）；自动重试；压缩；图片缩放；`settings.json` 的读取；实测内存 | 厂商请求一致性测试通过；在 `ANYWHERE_ENGINE=igor` 的服务器上，一个没有桌面的 agent 能完成 mock 场景和真实模型的任务 |
 | R4 模块 | 桌面工具和租约、工作区文件记录和 `check_write`、群组 `inject`、运行预算（含网关里的群组预算）、截图裁剪、`configure`；agent 设置里的轮数上限 | 一致性测试除白名单外全部一致；在 `ANYWHERE_ENGINE=igor` 下，桌面、群组、工作区、审批的完整流程都能走通 |
 | R5 MCP | `modules/mcp.ts`（配置、连接、沙箱里的 stdio 服务器、四种暴露方式、`tool_search`、资源工具、截断、审批）；网关的 `mcp.*` 请求和 OAuth 登录；“MCP 服务器”设置页和 agent 的服务器选择 | 用 `mcp.json` 配一个 stdio 服务器（在沙箱里运行）和一个要 OAuth 的 HTTP 服务器，`direct`、`deferred`（含 `codemode`）、`hidden` 和资源工具都能用；在 pi 里登录过的服务器不用重新登录 |
 | R6 切换，删除 pi agent | 一个版本里同时完成：所有 agent（包括 `main` 和群成员）改用 Igor；`pi/` 改名为 `igor/`；删除 `agent/`、`PiProcess` 和 `pi-process.ts`、`buildPiArgs`、`ANYWHERE_PI_CLI`、`ANYWHERE_ENGINE`、标题前缀常量、`verify-pi-team.ts`，`test-agent-profile.ts` 里钉 pi 参数的部分换成钉 `IgorConfig`；界面文案和文档里的 pi 改成 Igor；`typebox` 加为直接依赖（现在是被 pi 间接带进来的） | 全部测试通过；已有的会话（`main`、其他 agent、群成员）切换后直接接续；代码里不再有启动 pi 进程的路径。pi-ai、pi-coding-agent（`ModelRuntime`）、pi-mcp 作为库保留 |
@@ -992,6 +995,7 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 - **开发期间两套引擎并存**：bridge 先统一到 `AgentProcess` 接口（R0），把差异关在两个进程类里；切换时只删 `PiProcess`。
 - **一次切换没有灰度**：所有 agent 在同一个版本里换引擎。对策：R3 起在 `ANYWHERE_ENGINE=igor` 的服务器上长期试用；切换前一致性测试和厂商请求一致性测试必须全部通过；改名时留一个 `pi → igor` 的符号链接，需要回退到旧版本时，旧版本仍能找到配置和会话（会话格式本来就相同），之后的版本再删掉这个链接。
 - **MCP 的编排是重写的**：协议层由 pi-mcp 负责，但配置合并、暴露方式、`tool_search`、资源工具这一层是照 pi 的行为重写的，可能有细节不同。对策：按 pi 的 `docs/mcp.md` 逐条写测试；有差别的地方（`codemode` 当 `deferred`、OAuth 客户端标识、延迟启动和空闲停止）在本文写明。
+- **订阅服务可能只认已知的客户端**：客户端标识换成了 Igor 的（见“请求参数”），有的 OAuth 订阅服务也许会拒绝不认识的客户端名。对策：R1 里对每个 OAuth 厂商（Claude Pro/Max、ChatGPT、Codex、Copilot、OpenRouter、xAI、Kimi Code、Meta、Radius）用 Igor 的标识各走一遍登录和一次请求，结果记在本文；被拒绝的厂商再单独讨论。GitHub Copilot 和 Anthropic OAuth 由 pi-ai 发它们要求的固定标识，不受影响。
 - **MCP 服务器的内存**：stdio 服务器每个 agent 各起一份，agent 多时可能比 Igor 进程本身还占内存。缓解办法见“MCP”的“内存”一节；registry 把它们算进 agent 的内存估算，机器满时照样排队或停掉空闲 agent。
 
 ## 已确定的决定
@@ -1001,9 +1005,9 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 3. **做 MCP**：放在 R5，见“MCP”。
 4. **开发完成后一次切换**：开发期间 pi 照常工作；全部阶段完成后所有 agent 一起切到 Igor，同时删除 pi agent（R6）。pi-ai、pi-coding-agent 的 `ModelRuntime` 和 pi-mcp 作为库保留，为了厂商兼容一致。
 5. **每次运行的轮数上限**：默认不限，是 agent 的参数，用户在 agent 设置里自己填（`profile.limits.maxTurnsPerRun`）。
+6. **客户端标识不沿用 pi 的**：User-Agent 是 `Igor/<版本> (…)`，不带署名头，厂商 OAuth 登录以 Igor 的名字登记，MCP 的 OAuth 用 Igor 的名字动态注册（见“请求参数”和“MCP”）。
+7. **不从 agent 的环境里去掉凭据变量**：服务器的完整环境照旧传给 Igor 进程和 Agent 终端，和现在一样；存储的凭据（`auth.json`、OAuth token）只在网关里。
 
 ## 待决定的问题
 
 1. **提示词里是否加日期**：pi 不加。桌面任务（日程、文件按日期整理）可能需要；加了会让每天第一次请求的提示词缓存失效，但用补丁消息的话影响很小。
-2. **请求标识**：pi 默认发 `pi/<版本>` 的 User-Agent，并在 OpenRouter、NVIDIA NIM、OpenCode 的请求里带 pi 的署名头（`enableInstallTelemetry` 默认打开）；部分厂商的 OAuth 登录也默认以 pi 的名字登记（`LoginOptions.agentName`）。网关是沿用 pi 的标识（和现在的实际请求完全一样），还是改成 Igor 的（`identity.userAgent` 自定义为 `Igor/<版本>`、署名 Igor、`agentName: "Igor"`）。功能上没有区别；有的订阅服务可能只认识已知的客户端，所以建议先沿用，确认没有问题后再改。MCP 的 OAuth 已经定为用 Igor 的名字动态注册（见“MCP”）。
-3. **从 agent 环境里去掉凭据变量**：这是行为变化。agent 写的脚本如果依赖 `OPENAI_API_KEY` 之类的变量，会读不到。是默认去掉、提供放行名单，还是默认保留、可以选择去掉。
