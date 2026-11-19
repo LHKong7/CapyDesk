@@ -37,7 +37,7 @@ import {
   PROFILE_LIMITS,
   type AgentProfile,
 } from "./agent-config";
-import type { DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import type { ActivityReply, ActivityRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
@@ -63,6 +63,7 @@ import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
 import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
 import { WorkspaceManager } from "../workspace/manager";
+import { actorName, WorkspaceActivity, type ChangeActor } from "../workspace/activity";
 import { sandboxAvailable } from "../workspace/sandbox";
 import {
   HOME_WORKSPACE_ID,
@@ -121,6 +122,8 @@ export class AgentRegistry implements AgentHub {
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   /** The workspaces agents work in. */
   readonly workspaces: WorkspaceManager;
+  /** Who changed what in each workspace. */
+  readonly activity: WorkspaceActivity;
   /** Agent Team groups and their members' instances. */
   readonly groups: GroupManager;
   private readonly media: HistoryMedia;
@@ -150,6 +153,7 @@ export class AgentRegistry implements AgentHub {
       roots: options.workspaceRoots,
       homePath: options.homePath,
     });
+    this.activity = new WorkspaceActivity((id) => this.workspaces.recordDir(id));
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
       this.add(this.upgrade(profile));
@@ -786,23 +790,43 @@ export class AgentRegistry implements AgentHub {
           throw new Error(`这个工作区正被 ${names.join("、")} 使用，请先在设置里换掉它。`);
         }
         const trashed = this.workspaces.delete(message.workspaceId);
+        this.activity.forget(message.workspaceId);
         this.broadcastWorkspaces();
         return { trashed };
       }
       case "browse_roots":
         return this.workspaces.browse(message.path);
-      case "list_dir":
-        return listDir(this.fileScope(message.workspaceId), message.path);
+      case "list_dir": {
+        const listing = listDir(this.fileScope(message.workspaceId), message.path);
+        const changes = this.activity.inFolder(message.workspaceId, listing.path);
+        return {
+          ...listing,
+          entries: listing.entries.map((entry) => {
+            const change = changes.get(entry.name);
+            return change ? { ...entry, change: { by: change.by, at: change.at, tool: change.tool } } : entry;
+          }),
+        };
+      }
       case "read_file":
         return readFile(this.fileScope(message.workspaceId), message.path);
-      case "upload_file":
-        return { path: uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite) };
-      case "make_dir":
-        return { path: makeDir(this.fileScope(message.workspaceId), message.path, message.name) };
-      case "move_path":
-        return { path: movePath(this.fileScope(message.workspaceId), message.from, message.to) };
+      case "upload_file": {
+        const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite);
+        this.userChanged(message.workspaceId, [saved], "upload");
+        return { path: saved };
+      }
+      case "make_dir": {
+        const made = makeDir(this.fileScope(message.workspaceId), message.path, message.name);
+        this.userChanged(message.workspaceId, [made], "mkdir");
+        return { path: made };
+      }
+      case "move_path": {
+        const moved = movePath(this.fileScope(message.workspaceId), message.from, message.to);
+        this.userChanged(message.workspaceId, [String(message.from), moved], "move");
+        return { path: moved };
+      }
       case "delete_path":
         deletePath(this.fileScope(message.workspaceId), message.path);
+        this.userChanged(message.workspaceId, [String(message.path)], "delete");
         return {};
     }
   }
@@ -893,6 +917,10 @@ export class AgentRegistry implements AgentHub {
       case "saw":
       case "opened":
         return this.desktopRequest(agentId, request);
+      case "file_read":
+      case "files_changed":
+      case "check_write":
+        return this.activityRequest(agentId, request);
       case "group_sync":
       case "group_context": {
         // Only a member instance's own group: the pi process that asks identifies it.
@@ -904,6 +932,78 @@ export class AgentRegistry implements AgentHub {
       }
       default:
         return { ok: false, error: "unknown request" };
+    }
+  }
+
+  /** Who an agent (or member instance) is in change records. */
+  private actor(agentId: string): ChangeActor {
+    const bridge = this.bridges.get(agentId);
+    if (!bridge) return { kind: "agent", id: agentId, name: agentId };
+    return bridge.group
+      ? { kind: "agent", id: bridge.group.agentId, name: bridge.profile.name, group: bridge.group.name }
+      : { kind: "agent", id: bridge.id, name: bridge.profile.name };
+  }
+
+  /** The workspace and relative path of an absolute path, if it lies in one. */
+  private locate(target: unknown) {
+    if (typeof target !== "string" || !target.startsWith("/") || target.length > 4096) return null;
+    try {
+      return this.workspaces.locate(target);
+    } catch {
+      return null;
+    }
+  }
+
+  /** An agent's extension reports reads and changes, or asks whether it may overwrite a file. */
+  private activityRequest(agentId: string, request: ActivityRequest): ActivityReply {
+    const actor = this.actor(agentId);
+    switch (request.op) {
+      case "file_read": {
+        const found = this.locate(request.path);
+        if (found) this.activity.noteRead(agentId, found.workspace.id, found.relative);
+        return { ok: true };
+      }
+      case "files_changed": {
+        if (!Array.isArray(request.paths)) return { ok: false, error: "paths" };
+        const tool = typeof request.tool === "string" ? request.tool.slice(0, 40) : "unknown";
+        const byWorkspace = new Map<string, string[]>();
+        for (const target of request.paths.slice(0, 500)) {
+          const found = this.locate(target);
+          if (!found || !found.relative) continue;
+          byWorkspace.set(found.workspace.id, [...(byWorkspace.get(found.workspace.id) ?? []), found.relative]);
+        }
+        for (const [workspaceId, paths] of byWorkspace) {
+          this.activity.record(workspaceId, paths, actor, tool);
+          // The agent knows what it just wrote.
+          for (const file of paths) this.activity.noteRead(agentId, workspaceId, file);
+          this.broadcast({ type: "files_changed", workspaceId, paths });
+        }
+        return { ok: true };
+      }
+      case "check_write": {
+        const found = this.locate(request.path);
+        if (!found) return { ok: true };
+        const last = this.activity.checkWrite(agentId, actor, found.workspace.id, found.relative);
+        return last ? { ok: true, stale: { by: actorName(last.by), at: last.at } } : { ok: true };
+      }
+      default:
+        return { ok: false, error: "unknown request" };
+    }
+  }
+
+  /** The user changed files in the file panel: record it and refresh other panels. */
+  private userChanged(workspaceId: string, paths: string[], tool: string) {
+    this.activity.record(workspaceId, paths, { kind: "user" }, tool);
+    this.broadcast({ type: "files_changed", workspaceId, paths });
+  }
+
+  private broadcast(message: ServerMessage) {
+    for (const client of this.clients.keys()) {
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
     }
   }
 

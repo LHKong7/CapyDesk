@@ -345,6 +345,8 @@ export type ServerMessage =
   | { type: "skills"; skills: SkillSummary[] }
   /** Every workspace, sent on connect and whenever one changes. */
   | { type: "workspaces"; workspaces: WorkspaceSummary[]; sandbox: boolean }
+  /** Files changed in a workspace (by an agent or in a file panel), so open file panels refresh. */
+  | { type: "files_changed"; workspaceId: string; paths: string[] }
   /** Every group's summary, sent on connect and whenever one changes. */
   | { type: "groups"; groups: GroupSummary[] }
   /** The latest messages of the group this tab opened. */

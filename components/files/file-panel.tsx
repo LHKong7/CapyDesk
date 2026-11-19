@@ -18,8 +18,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 
+import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { Markdown } from "@/components/chat/markdown";
 import type { AgentsConnection } from "@/components/use-agents";
+import type { AgentSummary } from "@/lib/agent/protocol";
+import type { ChangeActor } from "@/lib/workspace/activity";
 import type { DirListing, FileContent, FileEntry } from "@/lib/workspace/files";
 import { NOTES_FILE, WORKSPACE_LIMITS, type WorkspaceAccess } from "@/lib/workspace/workspace-config";
 
@@ -71,10 +74,16 @@ export function FilePanel({
   decorate,
   toolbar,
   onShowChat,
+  agents = [],
+  ticks = {},
 }: {
   workspaces: PanelWorkspace[];
   request: AgentsConnection["request"];
   decorate?: EntryDecoration;
+  /** To show who changed a file last. */
+  agents?: AgentSummary[];
+  /** Changes per workspace (from the server): the panel refreshes when its workspace's count moves. */
+  ticks?: Record<string, number>;
   /** Extra buttons in the panel's header (e.g. file history). */
   toolbar?: (workspaceId: string, selected: string | null) => ReactNode;
   onShowChat?: () => void;
@@ -136,6 +145,16 @@ export function FilePanel({
     for (const dir of expanded) void load(dir);
     if (selected?.type === "file") void open(selected.path);
   };
+
+  // Someone changed files in this workspace: refresh what is shown (once things calm down).
+  const tick = workspaceId ? ticks[workspaceId] ?? 0 : 0;
+  const latest = useRef({ refresh });
+  latest.current.refresh = refresh;
+  useEffect(() => {
+    if (!tick) return;
+    const timer = setTimeout(() => latest.current.refresh(), 400);
+    return () => clearTimeout(timer);
+  }, [tick]);
 
   const run = async (task: () => Promise<string | void>, reload: string[]) => {
     setBusy(true);
@@ -293,6 +312,7 @@ export function FilePanel({
                   )}
                 </button>
                 {decorate?.(workspace.id, entryPath, entry)}
+                {entry.change && <ChangedBy change={entry.change} agents={agents} />}
                 {entry.type === "file" && <span className="shrink-0 text-[11px] text-zinc-600 max-sm:hidden">{formatSize(entry.size)}</span>}
                 <span className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                   <RowButton label="重命名" onClick={() => setRenaming({ path: entryPath, name: entry.name })}><Pencil className="size-3" /></RowButton>
@@ -378,6 +398,23 @@ export function FilePanel({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Who changed an entry last, and when: an avatar and a short age. */
+function ChangedBy({ change, agents }: { change: { by: ChangeActor; at: number; tool: string }; agents: AgentSummary[] }) {
+  const { by } = change;
+  const agent = by.kind === "agent" ? agents.find((item) => item.id === by.id) : undefined;
+  const name = by.kind === "user" ? "你" : `${by.name}${by.group ? ` · 群「${by.group}」` : ""}`;
+  return (
+    <span className="flex shrink-0 items-center gap-1 text-[11px] text-zinc-500" title={`${name} ${formatAge(change.at)}（${change.tool}）`}>
+      {by.kind === "user" ? (
+        <span className="inline-flex size-4 items-center justify-center rounded-full bg-zinc-700 text-[9px] text-zinc-200">你</span>
+      ) : (
+        <AgentAvatar name={by.name} avatar={agent?.avatar ?? { color: "#71717a" }} size="sm" className="!size-4 text-[9px]" />
+      )}
+      <span className="max-sm:hidden">{formatAge(change.at)}</span>
+    </span>
   );
 }
 

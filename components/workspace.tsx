@@ -12,6 +12,7 @@ import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { SkillLibraryDialog } from "@/components/agents/skill-library";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
+import { PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
 import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
@@ -106,6 +107,9 @@ export function Workspace() {
     return panelOf(summary?.workspaces ?? [], hub.workspaces);
   }, [groupSummary, showingMember, summary, hub.workspaces]);
 
+  // Tool cards name files by workspace: "工作区名 / 相对路径".
+  const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
+
   const switcher = (
     <AgentSwitcher
       agents={agents}
@@ -152,6 +156,7 @@ export function Workspace() {
   } else {
     const member = summary?.group;
     chat = (
+      <PathLabelContext.Provider value={pathLabel}>
       <ChatPanel
         agent={agent}
         onShowDesktop={() => setMobileView("desktop")}
@@ -178,6 +183,7 @@ export function Workspace() {
           </>
         }
       />
+      </PathLabelContext.Provider>
     );
   }
 
@@ -228,6 +234,8 @@ export function Workspace() {
               key={inGroup && !showingMember ? `group:${hub.group?.id}` : selectedId}
               workspaces={panelWorkspaces}
               request={hub.request}
+              agents={own}
+              ticks={hub.fileTicks}
               onShowChat={() => setMobileView("chat")}
             />
           </div>
@@ -349,6 +357,27 @@ function uniqueDesktops(agents: AgentSummary[]): AgentSummary[] {
 }
 
 const SHARED_DESKTOP = "main";
+
+/** "工作区名 / 相对路径" for a tool's path argument: relative paths start in the primary workspace. */
+function workspacePathLabel(grants: AgentSummary["workspaces"], all: WorkspaceSummary[]) {
+  const roots = grants.flatMap((grant) => {
+    const workspace = all.find((item) => item.id === grant.id);
+    return workspace ? [{ name: workspace.name, path: workspace.path.replace(/\/+$/, ""), primary: grant.primary }] : [];
+  });
+  const primary = roots.find((root) => root.primary);
+  return (input: string) => {
+    if (!input.startsWith("/") && !input.startsWith("~")) {
+      const relative = input.replace(/^\.\/+/, "");
+      return primary && !relative.startsWith("..") ? `${primary.name} / ${relative}` : input;
+    }
+    const match = roots
+      .filter((root) => input === root.path || input.startsWith(`${root.path}/`))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    if (!match) return input;
+    const relative = input.slice(match.path.length + 1);
+    return relative ? `${match.name} / ${relative}` : match.name;
+  };
+}
 
 /** Workspaces as the file panel offers them: each once, the widest access wins, the first primary one first. */
 function panelOf(grants: AgentSummary["workspaces"], all: WorkspaceSummary[]): PanelWorkspace[] {

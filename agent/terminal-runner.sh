@@ -11,6 +11,7 @@
 #   <id>.cwd   working directory
 #   <id>.note  text to print instead of running anything
 #   <id>.sandbox  bwrap arguments (NUL-separated): run the command in that sandbox
+#   <id>.watch    folders (one per line) to look in for files the command changed -> <id>.changed
 
 jobdir="$1"
 title="${2:-Agent Terminal}"   # one Agent Terminal per agent, e.g. "Agent Terminal · 研究员"
@@ -47,6 +48,7 @@ while true; do
   shown_cmd=$(cat "$jobdir/$id.show" 2>/dev/null || cat "$jobdir/$id.cmd")
   printf '\n\033[1;36m%s\033[0m \033[1;32m$\033[0m %s\n' "$shown_cwd" "$shown_cmd"
 
+  [ -f "$jobdir/$id.watch" ] && touch "$jobdir/$id.mark"
   # 3<&-: jobs (and anything they leave running) must not hold the queue open.
   if [ -f "$jobdir/$id.sandbox" ]; then
     # Only the command runs in the sandbox; this runner stays outside to show and record output.
@@ -57,6 +59,15 @@ while true; do
   fi
   code=${PIPESTATUS[0]}
   [ "$code" -eq 0 ] || printf '\033[31m[exit %s]\033[0m\n' "$code"
+
+  # The files the command changed in the watched folders: at most 200, within a few seconds.
+  if [ -f "$jobdir/$id.watch" ]; then
+    mapfile -t watch < "$jobdir/$id.watch"
+    timeout 5 find "${watch[@]}" \( -name .git -o -name node_modules -o -name .venv -o -name __pycache__ -o -name .cache \) -prune \
+      -o -type f -newer "$jobdir/$id.mark" -print 2>/dev/null | head -n 200 > "$jobdir/$id.changed.tmp"
+    mv "$jobdir/$id.changed.tmp" "$jobdir/$id.changed"
+    rm -f -- "${jobdir:?}/${id:?}.mark"
+  fi
 
   echo "$code" > "$jobdir/$id.exit.tmp" && mv "$jobdir/$id.exit.tmp" "$jobdir/$id.exit"
 done

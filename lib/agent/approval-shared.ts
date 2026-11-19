@@ -51,8 +51,21 @@ export interface GroupDeliveryDetails {
   seqs: number[];
 }
 
-export type ServerRequest = DesktopRequest | GroupRequest;
-export type ServerReply = DesktopReply | GroupReply;
+/** What the extension reports about files (lib/workspace/activity.ts). Paths are absolute. */
+export type ActivityRequest =
+  /** The agent read a file. */
+  | { op: "file_read"; path: string }
+  /** The agent changed files: with a file tool, or with a shell command ("bash"). */
+  | { op: "files_changed"; paths: string[]; tool: string }
+  /** May the agent overwrite this file, or did someone change it since the agent read it? */
+  | { op: "check_write"; path: string };
+
+export type ActivityReply =
+  | { ok: true; stale?: { by: string; at: number } }
+  | { ok: false; error: string };
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply;
 
 export const GROUP_OPS = ["group_sync", "group_context"] as const;
 

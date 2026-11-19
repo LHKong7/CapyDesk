@@ -32,6 +32,10 @@ import { AgentTerminal } from "./terminal";
 import { registerDesktopTools } from "./tools";
 import { boundaryMode, boundaryRules, launchWorkspaces, sandboxed, sandboxSpec, workspaceGuide } from "./workspaces";
 import { sandboxArgs } from "../lib/workspace/sandbox";
+import type { ActivityReply, ActivityRequest } from "../lib/agent/approval-shared";
+import { realpathDeep, resolveToolPath } from "../lib/workspace/paths";
+import { HOME_WORKSPACE_ID } from "../lib/workspace/workspace-config";
+import { askServer } from "./server-channel";
 import { registerGroup } from "./group";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -83,8 +87,20 @@ export default function anywhere(pi: ExtensionAPI) {
   const sandbox = sandboxed() ? sandboxSpec(rules) : null;
   // The context of the bash call that may open the terminal window, to ask for a desktop turn first.
   let bashCtx: ExtensionContext | undefined;
+  /** Tell the server about reads and changes (who changed what, read-before-write). Best effort. */
+  const report = (ctx: ExtensionContext | undefined, request: ActivityRequest) =>
+    askServer<ActivityReply>(ctx, request, { ok: true }).catch(() => ({ ok: true }) as ActivityReply);
+  const absolute = (input: unknown, cwd: string) =>
+    typeof input === "string" && input ? realpathDeep(resolveToolPath(input, cwd)) : null;
+  // Files a command changes are looked for in the writable workspaces (not in the whole home directory).
+  const launched = launchWorkspaces();
+  const watched = rules.workspaces
+    .filter((workspace, index) => workspace.access === "write" && launched[index]?.id !== HOME_WORKSPACE_ID)
+    .map((workspace) => workspace.path);
   const terminal = new AgentTerminal(paths.terminalDir, path.join(here, "terminal-runner.sh"), {
     sandbox: sandbox ? (job) => sandboxArgs(sandbox, job) : undefined,
+    watch: watched.length ? watched : undefined,
+    onChanged: (files) => void report(bashCtx, { op: "files_changed", paths: files, tool: "bash" }),
     socket: paths.tmuxSocket,
     title: terminalTitle(agentId, process.env.ANYWHERE_AGENT_NAME),
     window: hasDesktop,
@@ -113,7 +129,17 @@ export default function anywhere(pi: ExtensionAPI) {
   if (hasDesktop) registerDesktopTools(pi, stateDir);
   // Blocked actions never reach the desktop; note them in the Agent Terminal
   // so someone watching only the desktop still sees what the agent tried.
-  registerApprovals(pi, { rules, sandbox: sandbox !== null }, ({ toolName, input, by, reason }) => {
+  // Overwriting a file someone else changed since this agent read it is refused: read it again first.
+  const guard = async (toolName: string, input: Record<string, unknown>, ctx: ExtensionContext) => {
+    if (toolName !== "write") return null;
+    const target = absolute(input.path, ctx.cwd);
+    if (!target) return null;
+    const reply = await report(ctx, { op: "check_write", path: target });
+    return reply.ok && reply.stale
+      ? `${reply.stale.by} 在你上次读取之后改过这个文件，请先重新读取。(${String(input.path)} was changed by ${reply.stale.by} after you last read it; read it again before overwriting it.)`
+      : null;
+  };
+  registerApprovals(pi, { rules, sandbox: sandbox !== null, guard }, ({ toolName, input, by, reason }) => {
     const { label, summary } = describeTool(toolName, input);
     const what = toolName === "bash" ? `$ ${String(input.command ?? "")}` : `${label} ${summary}`;
     const who = by === "user" ? "用户拒绝" : by === "boundary" ? "超出工作区" : "自审拒绝";
@@ -122,17 +148,22 @@ export default function anywhere(pi: ExtensionAPI) {
       .catch(() => {});
   });
 
-  // Echo file activity into the Agent Terminal so it is visible on the desktop.
-  pi.on("tool_result", (event) => {
+  // Echo file activity into the Agent Terminal so it is visible on the desktop,
+  // and tell the server who read and changed what.
+  pi.on("tool_result", (event, ctx) => {
     const input = event.input as { path?: string };
     const file = input.path ?? "";
     let note: string | null = null;
+    const target = event.isError ? null : absolute(file, ctx.cwd);
     if (isEditToolResult(event) && !event.isError) {
       note = `\x1b[1;33m[edit]\x1b[0m ${file}\n${colorDiff(event.details?.diff ?? "")}`;
+      if (target) void report(ctx, { op: "files_changed", paths: [target], tool: "edit" });
     } else if (isWriteToolResult(event) && !event.isError) {
       note = `\x1b[1;33m[write]\x1b[0m ${file}`;
+      if (target) void report(ctx, { op: "files_changed", paths: [target], tool: "write" });
     } else if (isReadToolResult(event)) {
       note = `\x1b[2m[read] ${file}\x1b[0m`;
+      if (target) void report(ctx, { op: "file_read", path: target });
     }
     if (note) terminal.note(note).catch(() => {});
   });

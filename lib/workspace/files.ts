@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import type { ChangeActor } from "./activity";
 import { isWithin, resolveInside } from "./paths";
 import { moveAcross, stamp } from "./manager";
 import { isEntryName, NOTES_FILE, workspaceRelativePath, WORKSPACE_LIMITS } from "./workspace-config";
@@ -26,6 +27,8 @@ export interface FileEntry {
   type: "file" | "dir" | "link" | "other";
   size: number;
   mtime: number;
+  /** The newest recorded change (for a folder: of anything inside), from the workspace's activity. */
+  change?: { by: ChangeActor; at: number; tool: string };
 }
 
 export interface DirListing {

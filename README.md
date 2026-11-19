@@ -153,6 +153,12 @@ the settings show that commands aren't sandboxed. Apps opened on the desktop
 are never sandboxed, so with a boundary every `open_app` asks first; for real
 isolation still run anywhere as a dedicated user, in a container or a VM.
 
+The file panel shows who changed each file last (an agent, a group member, or
+you) and refreshes when agents change files; tool cards name files as
+"workspace / path". When two agents work on the same file, an agent that wants
+to overwrite a file someone else changed since it last read it is told to read
+it again first.
+
 **群组** (groups) let several agents work together. Create a group in the
 left column, pick its members and a host, and chat: a message that mentions
 `@名称` goes to those members, anything else to the host; members can hand

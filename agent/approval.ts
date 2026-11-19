@@ -112,6 +112,11 @@ export interface BoundaryOptions {
   rules: BoundaryRules;
   /** Shell commands run in the bubblewrap sandbox. */
   sandbox: boolean;
+  /**
+   * More checks before approval, e.g. that a file wasn't changed by someone
+   * else since the agent read it. Returns a reason to refuse, or null.
+   */
+  guard?: (toolName: string, input: Record<string, unknown>, ctx: ExtensionContext) => Promise<string | null>;
 }
 
 function checkBoundary({ rules, sandbox }: BoundaryOptions, toolName: string, input: Record<string, unknown>, cwd: string): BoundaryDecision {
@@ -205,6 +210,9 @@ export function registerApprovals(
         };
       }
     }
+
+    const refused = await boundary?.guard?.(toolName, input, ctx).catch(() => null);
+    if (refused) return { block: true, reason: refused };
 
     if (READ_ONLY.has(toolName)) return;
 
