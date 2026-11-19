@@ -9,6 +9,7 @@ import { DialogCard, type DialogResponse } from "@/components/chat/dialog-card";
 import type { AgentSummary } from "@/lib/agent/protocol";
 
 import { AgentAvatar } from "./agent-avatar";
+import { agentLabel } from "./agent-rail";
 
 /**
  * Approvals and questions from agents other than the one in the chat, so they
@@ -73,7 +74,7 @@ export function ApprovalInbox({
                 <section key={agent.id} className="space-y-2">
                   <div className="flex items-center gap-2">
                     <AgentAvatar name={agent.name} avatar={agent.avatar} size="sm" />
-                    <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{agent.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{agentLabel(agent)}</span>
                     <button
                       type="button"
                       onClick={() => {

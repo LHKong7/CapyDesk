@@ -11,6 +11,8 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-config";
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
+import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-config";
+import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -118,6 +120,8 @@ export interface AgentMeta {
   pendingRestart?: boolean;
   /** Tokens and cost of the current conversation (pi's session stats), updated after each run. */
   usage?: AgentUsage;
+  /** The latest run's changes, recorded as version snapshots ("撤销这一轮的修改"). */
+  lastRun?: { at: number; changes: { workspaceId: string; workspaceName: string; commit: string; files: string[] }[] };
 }
 
 export interface AgentUsage {
@@ -160,6 +164,12 @@ export interface AgentSummary {
   step: AgentStep | null;
   /** Its turn on the shared desktop: acting now, or its place in line (1 = next). */
   lease?: { holding: boolean; waiting?: number };
+  /** A member instance: the agent `agentId` working in group `id`. */
+  group?: { id: string; name: string; agentId: string };
+  /** The workspaces it works with (the primary one first). */
+  workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
+  /** How strictly it is kept to its workspaces. */
+  boundary: BoundaryMode;
 }
 
 /** An application window on a shared desktop, in desktop pixels, with the agents it belongs to. */
@@ -263,7 +273,8 @@ export type ClientMessage =
   | { type: "create_agent"; requestId: string; profile: AgentProfileInput }
   | { type: "update_agent"; agentId: string; profile: AgentProfileInput }
   | { type: "duplicate_agent"; requestId: string; agentId: string }
-  | { type: "delete_agent"; agentId: string }
+  /** `deleteWorkspace`: also delete the workspace created for the agent, if nothing else uses it. */
+  | { type: "delete_agent"; agentId: string; deleteWorkspace?: boolean }
   /** Take over a desktop (default: the shared one): pauses every agent working on it. */
   | { type: "take_over"; desktopId?: string }
   | { type: "hand_back"; note?: string; desktopId?: string }
@@ -274,7 +285,72 @@ export type ClientMessage =
   | { type: "save_skill"; requestId: string; skill: SkillInput; previousName?: string }
   | { type: "delete_skill"; requestId: string; name: string }
   /** A .zip with one skill or a single SKILL.md, base64-encoded. */
-  | { type: "upload_skill"; requestId: string; filename: string; data: string };
+  | { type: "upload_skill"; requestId: string; filename: string; data: string }
+  | WorkspaceRequest
+  | GroupClientMessage;
+
+/** Agent Team groups. Requests with a requestId get a `reply`. */
+export type GroupClientMessage =
+  /**
+   * `newMembers`: agents to create with the group (e.g. from a template);
+   * `group.members` and `group.host` name them "+0", "+1", … Replies
+   * `{ groupId, agentIds? }`. With replyMode "host" and several members the
+   * host must be chosen.
+   */
+  | { type: "create_group"; requestId: string; group: GroupInput; newMembers?: AgentProfileInput[] }
+  | { type: "update_group"; requestId: string; groupId: string; group: GroupInput }
+  /** `deleteWorkspace`: also delete the group workspace if it was created with the group and nothing else uses it. */
+  | { type: "delete_group"; requestId: string; groupId: string; deleteWorkspace?: boolean }
+  /** Receive this group's messages (null: stop). */
+  | { type: "subscribe_group"; groupId: string | null }
+  /** The user posts to the group; "@名称" is resolved on the server. */
+  | { type: "group_post"; groupId: string; text: string; images?: ImageContent[] }
+  /** Stop every member's work in the group. */
+  | { type: "group_stop"; groupId: string }
+  /** "新话题": reset every member's group conversation; later messages only. */
+  | { type: "group_new_topic"; requestId: string; groupId: string }
+  /** Messages before `before` (a seq), for scrolling back. */
+  | { type: "load_group_history"; requestId: string; groupId: string; before: number };
+
+/** Workspace and file panel requests; each gets a `reply` with the same requestId. */
+export type WorkspaceRequest =
+  | { type: "create_workspace"; requestId: string; name: string; description?: string }
+  | { type: "attach_workspace"; requestId: string; path: string; name?: string; description?: string }
+  /** `keepDays`: drop versions older than this (0: keep all); a change prunes right away. */
+  | { type: "update_workspace"; requestId: string; workspaceId: string; name?: string; description?: string; snapshots?: boolean; keepDays?: number }
+  | { type: "delete_workspace"; requestId: string; workspaceId: string }
+  /** Directories under which folders can be attached (no path), or the subfolders of one. */
+  | { type: "browse_roots"; requestId: string; path?: string }
+  /** Paths are relative to the workspace root ("" is the root). */
+  | { type: "list_dir"; requestId: string; workspaceId: string; path: string }
+  | { type: "read_file"; requestId: string; workspaceId: string; path: string }
+  /** One file into folder `path`, base64-encoded. */
+  | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean }
+  | { type: "make_dir"; requestId: string; workspaceId: string; path: string; name: string }
+  | { type: "move_path"; requestId: string; workspaceId: string; from: string; to: string }
+  | { type: "delete_path"; requestId: string; workspaceId: string; path: string }
+  /** Version snapshots: of the workspace (no path) or one file, newest first. */
+  | { type: "file_history"; requestId: string; workspaceId: string; path?: string }
+  | { type: "read_version"; requestId: string; workspaceId: string; path: string; commit: string }
+  | { type: "restore_file"; requestId: string; workspaceId: string; path: string; commit: string }
+  /** Put the files a version (an agent's run) changed back as they were before it. */
+  | { type: "undo_run"; requestId: string; workspaceId: string; commit: string }
+  /** Before undoing: the version's files that were changed after it (reply `{ later: LaterChange[] }`). */
+  | { type: "undo_check"; requestId: string; workspaceId: string; commit: string };
+
+/** A file changed after a version: undoing the version would undo these changes too. */
+export interface LaterChange {
+  path: string;
+  /** Who changed it ("你" for the user), newest first. */
+  by: string[];
+  at: number;
+}
+
+export const WORKSPACE_REQUEST_TYPES = [
+  "create_workspace", "attach_workspace", "update_workspace", "delete_workspace", "browse_roots",
+  "list_dir", "read_file", "upload_file", "make_dir", "move_path", "delete_path",
+  "file_history", "read_version", "restore_file", "undo_run", "undo_check",
+] as const satisfies readonly WorkspaceRequest["type"][];
 
 // --- server -> browser -------------------------------------------------------
 
@@ -298,6 +374,16 @@ export type ServerMessage =
   | { type: "desktop_windows"; desktopId: string; windows: DesktopWindowInfo[] }
   /** The skill library, sent on connect and whenever it changes. */
   | { type: "skills"; skills: SkillSummary[] }
+  /** Every workspace, sent on connect and whenever one changes. */
+  | { type: "workspaces"; workspaces: WorkspaceSummary[]; sandbox: boolean; versions: boolean }
+  /** Files changed in a workspace (by an agent or in a file panel), so open file panels refresh. */
+  | { type: "files_changed"; workspaceId: string; paths: string[] }
+  /** Every group's summary, sent on connect and whenever one changes. */
+  | { type: "groups"; groups: GroupSummary[] }
+  /** The latest messages of the group this tab opened. */
+  | { type: "group_snapshot"; groupId: string; messages: GroupMessage[]; hasEarlier: boolean }
+  /** A new message in the group this tab opened. */
+  | { type: "group_message"; groupId: string; message: GroupMessage }
   /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
   | { type: "reply"; requestId: string; error?: string; data?: unknown };
 

@@ -1,54 +1,93 @@
 "use client";
 
-import { Monitor, Settings2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowLeft, FolderTree, Monitor, Settings2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
-import { agentActivity, AgentRail } from "@/components/agents/agent-rail";
+import { agentActivity, agentLabel, AgentRail } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { SkillLibraryDialog } from "@/components/agents/skill-library";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
+import { PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
+import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
+import { GroupChat } from "@/components/groups/group-chat";
+import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
-import type { AgentSummary, DesktopWindowInfo } from "@/lib/agent/protocol";
+import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
+import type { AgentSummary, DesktopWindowInfo, LaterChange } from "@/lib/agent/protocol";
+import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
+import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
-/** Agents on the left (wide screens), the selected agent's chat, and the live desktop on the right. */
+/** Agents and groups on the left (wide screens), the selected chat, and the live desktop or files on the right. */
 export function Workspace() {
   const hub = useAgents();
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "create" | "skills" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "create" | "skills" | "workspaces" | "group" | "create-group" | null>(null);
+  const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
-  const dedicated = (agents ?? []).filter((item) => item.desktop.mode === "dedicated");
+  /** In a group: the member whose work is open ("查看工作过程"), shown instead of the group chat. */
+  const [memberView, setMemberView] = useState<string | null>(null);
+  const groupSummary = hub.group ? hub.groups.find((item) => item.id === hub.group!.id) ?? null : null;
+  const inGroup = Boolean(hub.group);
+  const showingMember = inGroup && memberView !== null && memberView === selectedId;
+  const unread = useUnread(hub.groups, hub.group && !showingMember ? hub.group : null);
+
+  const dedicated = uniqueDesktops((agents ?? []).filter((item) => item.desktop.mode === "dedicated"));
   // The desktop view follows the selected agent to the desktop it works on: when
   // another agent is selected, or its desktop setting becomes known or changes.
-  const selectedMode = agents?.find((item) => item.id === selectedId)?.desktop.mode;
+  const selectedSummary = agents?.find((item) => item.id === selectedId);
+  const selectedMode = selectedSummary?.desktop.mode;
   const followKey = `${selectedId}:${selectedMode ?? ""}`;
   const [followed, setFollowed] = useState(followKey);
   if (followed !== followKey) {
     setFollowed(followKey);
-    if (selectedMode === "dedicated") setDesktopTab(selectedId);
+    if (selectedMode === "dedicated" && selectedSummary?.desktop.id) setDesktopTab(selectedSummary.desktop.id);
     else if (selectedMode === "shared") setDesktopTab(SHARED_DESKTOP);
   }
-  const shownDesktop = desktopTab === SHARED_DESKTOP || dedicated.some((item) => item.id === desktopTab) ? desktopTab : SHARED_DESKTOP;
+  const shownDesktop = desktopTab === SHARED_DESKTOP || dedicated.some((item) => item.desktop.id === desktopTab) ? desktopTab : SHARED_DESKTOP;
 
   const desktopView = useMemo(() => desktopViewOf(shownDesktop, agents ?? [], hub.windows), [shownDesktop, agents, hub.windows]);
   const desktopTarget = shownDesktop === SHARED_DESKTOP ? {} : { desktopId: shownDesktop };
+
+  const selectAgent = (id: string) => {
+    const member = agents?.find((item) => item.id === id)?.group;
+    if (member) {
+      // A member instance (from the inbox or the desktop): open it inside its group.
+      hub.openGroup(member.id);
+      setMemberView(id);
+    } else {
+      hub.openGroup(null);
+      setMemberView(null);
+    }
+    select(id);
+    setMobileView("chat");
+  };
+  const openGroup = (id: string) => {
+    hub.openGroup(id);
+    setMemberView(null);
+    setMobileView("chat");
+  };
+  const openMember = (agentId: string) => {
+    if (!hub.group) return;
+    const id = memberInstanceId(hub.group.id, agentId);
+    setMemberView(id);
+    select(id);
+  };
+
   const desktopAgent: DesktopAgentProps | undefined = agents
     ? {
         ...desktopView,
         userControl: Boolean(state?.userControl) || desktopView.userControl,
-        onSelectAgent: (id) => {
-          select(id);
-          setMobileView("chat");
-        },
+        onSelectAgent: selectAgent,
         onTakeOver: () => hub.sendRaw({ type: "take_over", ...desktopTarget }),
         onHandBack: () => hub.sendRaw({ type: "hand_back", ...desktopTarget }),
       }
@@ -56,6 +95,139 @@ export function Workspace() {
 
   const profile = state?.profile;
   const summary = agents?.find((item) => item.id === selectedId);
+  // The agent (or a member of the open group) is kept to its workspaces, which the sandbox can't enforce here.
+  const bounded = inGroup && !showingMember
+    ? (agents ?? []).some((item) => item.group?.id === hub.group?.id && item.boundary !== "off")
+    : summary?.boundary !== undefined && summary.boundary !== "off";
+  const own = (agents ?? []).filter((item) => !item.group);
+  const panelWorkspaces = useMemo(() => {
+    if (groupSummary && !showingMember) {
+      // The group's own workspaces: the group workspace (NOTES.md first) and the others.
+      const grants = [
+        ...(groupSummary.workspace ? [{ id: groupSummary.workspace, access: "write" as const, primary: true }] : []),
+        ...(groupSummary.extraWorkspaces ?? []),
+      ];
+      return panelOf(grants, hub.workspaces, hub.versions);
+    }
+    return panelOf(summary?.workspaces ?? [], hub.workspaces, hub.versions);
+  }, [groupSummary, showingMember, summary, hub.workspaces, hub.versions]);
+
+  // File names in group messages open in the file panel: relative ones in the group workspace.
+  const [reveal, setReveal] = useState<{ workspaceId: string; path: string } | null>(null);
+  const clearReveal = useCallback(() => setReveal(null), []);
+  const groupFile = useMemo(() => {
+    const roots = panelWorkspaces.flatMap((item) => {
+      const workspace = hub.workspaces.find((candidate) => candidate.id === item.id);
+      return workspace ? [{ id: workspace.id, path: workspace.path.replace(/\/+$/, ""), primary: item.primary }] : [];
+    });
+    const primary = roots.find((root) => root.primary) ?? roots[0];
+    return (input: string): { workspaceId: string; path: string } | null => {
+      if (input.startsWith("/")) {
+        const match = roots.filter((root) => input.startsWith(`${root.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
+        return match ? { workspaceId: match.id, path: input.slice(match.path.length + 1) } : null;
+      }
+      const relative = input.replace(/^(\.\/)+/, "");
+      if (!primary || input.startsWith("~") || relative.split("/").includes("..")) return null;
+      return { workspaceId: primary.id, path: relative };
+    };
+  }, [panelWorkspaces, hub.workspaces]);
+  const canOpenGroupFile = useCallback((path: string) => groupFile(path) !== null, [groupFile]);
+  const openGroupFile = useCallback((path: string) => {
+    const target = groupFile(path);
+    if (!target) return;
+    setReveal(target);
+    setRightTab("files");
+    setMobileView("desktop");
+  }, [groupFile]);
+
+  // Tool cards name files by workspace: "工作区名 / 相对路径".
+  const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
+
+  const switcher = (
+    <AgentSwitcher
+      agents={agents}
+      selectedId={selectedId}
+      onSelect={selectAgent}
+      onCreate={() => setDialog("create")}
+      onOpenSkills={() => setDialog("skills")}
+      onOpenWorkspaces={() => setDialog("workspaces")}
+      groups={hub.groups}
+      selectedGroup={inGroup && !showingMember ? groupSummary : null}
+      onSelectGroup={openGroup}
+      onCreateGroup={() => setDialog("create-group")}
+    />
+  );
+  const inbox = (
+    <ApprovalInbox
+      agents={agents}
+      excludeId={inGroup && !showingMember ? "" : selectedId}
+      onRespond={(agentId, id, response) => hub.sendRaw({ type: "ui_response", agentId, id, ...response })}
+      onOpen={selectAgent}
+    />
+  );
+
+  let chat: ReactNode;
+  if (inGroup && !showingMember) {
+    chat = groupSummary ? (
+      <GroupChat
+        group={groupSummary}
+        view={hub.group}
+        agents={agents ?? []}
+        connected={agent.connected}
+        onPost={hub.postToGroup}
+        onStop={() => hub.sendRaw({ type: "group_stop", groupId: groupSummary.id })}
+        onNewTopic={async () => {
+          await hub.request({ type: "group_new_topic", groupId: groupSummary.id });
+        }}
+        onOpenSettings={() => setDialog("group")}
+        onOpenMember={openMember}
+        onLoadEarlier={hub.loadEarlierGroupMessages}
+        onShowDesktop={() => setMobileView("desktop")}
+        canOpenFile={canOpenGroupFile}
+        onOpenFile={openGroupFile}
+        title={switcher}
+        headerActions={inbox}
+      />
+    ) : (
+      <div className="flex h-full items-center justify-center text-sm text-zinc-500">这个群组已不存在。</div>
+    );
+  } else {
+    const member = summary?.group;
+    chat = (
+      <PathLabelContext.Provider value={pathLabel}>
+      <ChatPanel
+        agent={agent}
+        onCheckUndo={async (workspaceId, commit) => (await hub.request<{ later: LaterChange[] }>({ type: "undo_check", workspaceId, commit })).later}
+        onUndoRun={hub.versions ? async (workspaceId, commit) => {
+          await hub.request({ type: "undo_run", workspaceId, commit });
+        } : undefined}
+        onShowDesktop={() => setMobileView("desktop")}
+        title={member ? (
+          <span className="flex min-w-0 items-center gap-1.5">
+            <IconButton title="返回群聊" onClick={() => setMemberView(null)}>
+              <ArrowLeft className="size-4" />
+            </IconButton>
+            {summary && <AgentAvatar name={summary.name} avatar={summary.avatar} size="sm" />}
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-semibold leading-tight">{summary?.name}</span>
+              <span className="block truncate text-[11px] leading-tight text-zinc-500">群「{member.name}」</span>
+            </span>
+          </span>
+        ) : switcher}
+        headerActions={
+          <>
+            {inbox}
+            {!member && (
+              <IconButton title="Agent 设置" onClick={() => setDialog("settings")} disabled={!profile}>
+                <Settings2 className="size-4" />
+              </IconButton>
+            )}
+          </>
+        }
+      />
+      </PathLabelContext.Provider>
+    );
+  }
 
   return (
     <div className="flex h-dvh overflow-hidden bg-zinc-950 text-zinc-100">
@@ -64,76 +236,80 @@ export function Workspace() {
           agents={agents}
           selectedId={selectedId}
           resources={hub.resources}
-          onSelect={select}
+          onSelect={selectAgent}
           onCreate={() => setDialog("create")}
           onOpenSkills={() => setDialog("skills")}
+          onOpenWorkspaces={() => setDialog("workspaces")}
+          groups={hub.groups}
+          selectedGroupId={hub.group?.id ?? null}
+          unread={unread}
+          onSelectGroup={openGroup}
+          onCreateGroup={() => setDialog("create-group")}
         />
       </div>
       <aside
-        className={`h-full w-full shrink-0 border-r border-white/10 md:w-[420px] ${
-          mobileView === "chat" ? "block" : "hidden"
-        } ${chatOpen ? "md:block" : "md:hidden"}`}
+        className={`h-full w-full shrink-0 flex-col border-r border-white/10 md:w-[420px] ${
+          mobileView === "chat" ? "flex" : "hidden"
+        } ${chatOpen ? "md:flex" : "md:hidden"}`}
       >
-        <ChatPanel
-          agent={agent}
-          onShowDesktop={() => setMobileView("desktop")}
-          title={
-            <AgentSwitcher
-              agents={agents}
-              selectedId={selectedId}
-              onSelect={select}
-              onCreate={() => setDialog("create")}
-              onOpenSkills={() => setDialog("skills")}
-            />
-          }
-          headerActions={
-            <>
-              <ApprovalInbox
-                agents={agents}
-                excludeId={selectedId}
-                onRespond={(agentId, id, response) => hub.sendRaw({ type: "ui_response", agentId, id, ...response })}
-                onOpen={select}
-              />
-              <IconButton title="Agent 设置" onClick={() => setDialog("settings")} disabled={!profile}>
-                <Settings2 className="size-4" />
-              </IconButton>
-            </>
-          }
-        />
+        {!hub.sandbox && bounded && <SandboxBanner group={inGroup && !showingMember} />}
+        <div className="min-h-0 flex-1">{chat}</div>
       </aside>
-      <section className={`h-full min-w-0 flex-1 ${mobileView === "desktop" ? "block" : "hidden"} md:block`}>
-        <DesktopApp
-          key={shownDesktop}
-          desktopId={shownDesktop}
-          tabs={
-            dedicated.length > 0 ? (
-              <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
-            ) : undefined
-          }
-          agent={desktopAgent}
-          chatOpen={chatOpen}
-          onToggleChat={() => setChatOpen(!chatOpen)}
-          onShowChat={() => setMobileView("chat")}
-        />
+      <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex`}>
+        <RightTabs current={rightTab} onPick={setRightTab} />
+        <div className={`min-h-0 flex-1 ${rightTab === "desktop" ? "" : "hidden"}`}>
+          <DesktopApp
+            key={shownDesktop}
+            desktopId={shownDesktop}
+            tabs={
+              dedicated.length > 0 ? (
+                <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
+              ) : undefined
+            }
+            agent={desktopAgent}
+            chatOpen={chatOpen}
+            onToggleChat={() => setChatOpen(!chatOpen)}
+            onShowChat={() => setMobileView("chat")}
+          />
+        </div>
+        {rightTab === "files" && (
+          <div className="min-h-0 flex-1">
+            <FilePanel
+              key={inGroup && !showingMember ? `group:${hub.group?.id}` : selectedId}
+              workspaces={panelWorkspaces}
+              request={hub.request}
+              agents={own}
+              ticks={hub.fileTicks}
+              onShowChat={() => setMobileView("chat")}
+              reveal={reveal}
+              onRevealed={clearReveal}
+            />
+          </div>
+        )}
       </section>
 
-      {dialog === "settings" && profile && (
+      {dialog === "settings" && profile && !summary?.group && (
         <AgentSettingsDialog
           key={profile.id}
           profile={profile}
           pendingRestart={Boolean(summary?.pendingRestart)}
           skills={hub.skills}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
+          workspaces={hub.workspaces}
+          sandbox={hub.sandbox}
           usage={summary?.usage}
           onOpenSkills={() => setDialog("skills")}
+          onOpenWorkspaces={() => setDialog("workspaces")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
           }}
           onDuplicate={() => {
             if (hub.duplicateAgent(profile.id)) setDialog(null);
           }}
-          onDelete={() => {
-            if (hub.sendRaw({ type: "delete_agent", agentId: profile.id })) setDialog(null);
+          ownWorkspace={hub.workspaces.find((item) => item.createdFor?.id === profile.id
+            && item.usedBy.every((user) => user.kind === "agent" && user.id === profile.id))?.name}
+          onDelete={(deleteWorkspace) => {
+            if (hub.sendRaw({ type: "delete_agent", agentId: profile.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) })) setDialog(null);
           }}
           onClose={() => setDialog(null)}
         />
@@ -142,20 +318,221 @@ export function Workspace() {
         <CreateAgentDialog
           skills={hub.skills}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
+          workspaces={hub.workspaces}
+          sandbox={hub.sandbox}
           onCreate={(input) => {
-            if (hub.createAgent(input)) setDialog(null);
+            if (hub.createAgent(input)) {
+              setDialog(null);
+              hub.openGroup(null);
+              setMemberView(null);
+            }
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "create-group" && (
+        <GroupSettingsDialog
+          creating
+          initial={defaultGroupInput()}
+          agents={own}
+          workspaces={hub.workspaces}
+          skills={hub.skills}
+          sandbox={hub.sandbox}
+          onSave={async (group, newMembers) => {
+            const { groupId } = await hub.request<{ groupId: string }>({ type: "create_group", group, ...(newMembers.length ? { newMembers } : {}) });
+            setDialog(null);
+            openGroup(groupId);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "group" && groupSummary && (
+        <GroupSettingsDialog
+          key={groupSummary.id}
+          initial={groupInputOf(groupSummary)}
+          agents={own}
+          workspaces={hub.workspaces}
+          skills={hub.skills}
+          sandbox={hub.sandbox}
+          canDeleteWorkspace={Boolean(groupSummary.workspaceCreated && hub.workspaces.find((item) => item.id === groupSummary.workspace)?.usedBy
+            .every((user) => user.kind === "group" && user.id === groupSummary.id))}
+          onSave={async (group) => {
+            await hub.request({ type: "update_group", groupId: groupSummary.id, group });
+            setDialog(null);
+          }}
+          usage={<GroupUsage agents={(agents ?? []).filter((item) => item.group?.id === groupSummary.id)} />}
+          onDelete={async (deleteWorkspace) => {
+            await hub.request({ type: "delete_group", groupId: groupSummary.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) });
+            setDialog(null);
+            hub.openGroup(null);
+            setMemberView(null);
           }}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog === "skills" && (
-        <SkillLibraryDialog skills={hub.skills} agents={agents} request={hub.request} onClose={() => setDialog(null)} />
+        <SkillLibraryDialog skills={hub.skills} agents={own} request={hub.request} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "workspaces" && (
+        <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} showSnapshots={hub.versions} onClose={() => setDialog(null)} />
       )}
     </div>
   );
 }
 
+/** bubblewrap can't run on this server: shell commands of bounded agents aren't confined. */
+function SandboxBanner({ group }: { group: boolean }) {
+  return (
+    <details className="shrink-0 border-b border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-100">
+      <summary className="cursor-pointer">
+        沙箱不可用：{group ? "成员的" : "这个 agent 的"}终端命令不受工作区限制，能读到 API Key 和其他 agent 的会话。文件工具的边界仍然有效。
+      </summary>
+      <div className="mt-1.5 space-y-1 text-amber-100/80">
+        <p>终端命令靠 bubblewrap（bwrap）隔离。在服务器上运行 <code>npm run desktop:doctor</code> 查看原因：</p>
+        <ul className="list-disc space-y-0.5 pl-4">
+          <li>没有安装：<code>sudo apt-get install bubblewrap</code></li>
+          <li>在 Docker 里：容器需要 <code>--security-opt seccomp=unconfined</code>（有 AppArmor 时再加 <code>--security-opt apparmor=unconfined</code>）</li>
+          <li>Ubuntu 23.10 以后的主机默认限制用户命名空间，见 README 的“Sandbox”一节</li>
+        </ul>
+        <p>改好后重启 anywhere 服务。严格模式下，没有沙箱时每条命令都需要你批准。</p>
+      </div>
+    </details>
+  );
+}
+
+const SEEN_KEY = "anywhere:group-seen";
+
+/**
+ * Unread messages per group, for this browser: messages after the last one
+ * seen while the group was open. A group seen for the first time counts as read.
+ */
+function useUnread(groups: GroupSummary[], open: { id: string; messages: { seq: number }[]; loaded: boolean } | null) {
+  const [seen, setSeen] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "{}");
+    } catch {
+      return {};
+    }
+  });
+  // Adjusted during render: new groups count as read, the open one as read up to its last message.
+  const openLast = open?.loaded ? open.messages.at(-1)?.seq ?? 0 : null;
+  let next: Record<string, number> | null = null;
+  for (const group of groups) {
+    const known = seen[group.id];
+    const value = group.id === open?.id && openLast !== null ? Math.max(openLast, known ?? 0) : known ?? group.lastSeq;
+    if (value !== known) (next ??= { ...seen })[group.id] = value;
+  }
+  if (next) setSeen(next);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+    } catch {
+      /* a convenience only */
+    }
+  }, [seen]);
+  return Object.fromEntries(groups.map((group) => [group.id, Math.max(0, group.lastSeq - (seen[group.id] ?? group.lastSeq))]));
+}
+
+/** Tokens and cost of all members' work in a group. */
+function GroupUsage({ agents }: { agents: AgentSummary[] }) {
+  const tokens = agents.reduce((sum, agent) => sum + (agent.usage?.tokens ?? 0), 0);
+  const cost = agents.reduce((sum, agent) => sum + (agent.usage?.cost ?? 0), 0);
+  if (!tokens && !cost) return null;
+  const shown = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  const money = cost > 0 ? ` · US$${cost.toFixed(cost < 1 ? 3 : 2)}` : "";
+  return (
+    <p className="text-xs text-zinc-500">
+      成员在群里的用量合计：{shown} tokens{money}（各成员当前会话，每轮结束后更新）
+    </p>
+  );
+}
+
+/** A group's editable settings, from its summary. */
+function groupInputOf(group: GroupSummary): GroupInput {
+  return {
+    name: group.name,
+    ...(group.goal ? { goal: group.goal } : {}),
+    members: group.members,
+    host: group.host,
+    replyMode: group.replyMode,
+    limits: group.limits,
+    ...(group.boundary ? { boundary: group.boundary } : {}),
+    ...(group.workspace ? { workspace: group.workspace } : {}),
+    ...(group.extraWorkspaces ? { extraWorkspaces: group.extraWorkspaces } : {}),
+    ...(group.memberWorkspaces ? { memberWorkspaces: true } : {}),
+    ...(group.skills ? { skills: group.skills } : {}),
+  };
+}
+
+/** One tab per dedicated desktop (an agent and its member instances share one). */
+function uniqueDesktops(agents: AgentSummary[]): AgentSummary[] {
+  const seen = new Set<string>();
+  return agents
+    .filter((agent) => !agent.group)
+    .filter((agent) => agent.desktop.id && !seen.has(agent.desktop.id) && seen.add(agent.desktop.id));
+}
+
 const SHARED_DESKTOP = "main";
+
+/** "工作区名 / 相对路径" for a tool's path argument: relative paths start in the primary workspace. */
+function workspacePathLabel(grants: AgentSummary["workspaces"], all: WorkspaceSummary[]) {
+  const roots = grants.flatMap((grant) => {
+    const workspace = all.find((item) => item.id === grant.id);
+    return workspace ? [{ name: workspace.name, path: workspace.path.replace(/\/+$/, ""), primary: grant.primary }] : [];
+  });
+  const primary = roots.find((root) => root.primary);
+  return (input: string) => {
+    if (!input.startsWith("/") && !input.startsWith("~")) {
+      const relative = input.replace(/^\.\/+/, "");
+      return primary && !relative.startsWith("..") ? `${primary.name} / ${relative}` : input;
+    }
+    const match = roots
+      .filter((root) => input === root.path || input.startsWith(`${root.path}/`))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    if (!match) return input;
+    const relative = input.slice(match.path.length + 1);
+    return relative ? `${match.name} / ${relative}` : match.name;
+  };
+}
+
+/** Workspaces as the file panel offers them: each once, the widest access wins, the first primary one first. */
+function panelOf(grants: AgentSummary["workspaces"], all: WorkspaceSummary[], versions: boolean): PanelWorkspace[] {
+  const result = new Map<string, PanelWorkspace>();
+  for (const grant of grants) {
+    const workspace = all.find((item) => item.id === grant.id);
+    if (!workspace) continue;
+    const existing = result.get(grant.id);
+    if (existing) {
+      if (grant.access === "write") existing.access = "write";
+      continue;
+    }
+    result.set(grant.id, {
+      id: workspace.id,
+      name: workspace.name,
+      access: grant.access,
+      primary: grant.primary && !result.size ? true : undefined,
+      snapshots: versions && workspace.snapshots,
+    });
+  }
+  return [...result.values()];
+}
+
+/** Desktop or files, on the right. */
+function RightTabs({ current, onPick, extra }: { current: "desktop" | "files"; onPick: (tab: "desktop" | "files") => void; extra?: ReactNode }) {
+  const tab = (active: boolean) =>
+    `flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs ${active ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`;
+  return (
+    <div role="tablist" aria-label="右侧视图" className="flex h-9 shrink-0 items-center gap-1 border-b border-white/10 bg-zinc-900 px-2">
+      <button type="button" role="tab" aria-selected={current === "desktop"} onClick={() => onPick("desktop")} className={tab(current === "desktop")}>
+        <Monitor className="size-3.5" /> 桌面
+      </button>
+      <button type="button" role="tab" aria-selected={current === "files"} onClick={() => onPick("files")} className={tab(current === "files")}>
+        <FolderTree className="size-3.5" /> 文件
+      </button>
+      {extra}
+    </div>
+  );
+}
 
 /** One tab per desktop: the shared one and each dedicated desktop. */
 function DesktopTabs({ current, dedicated, onPick }: {
@@ -171,7 +548,7 @@ function DesktopTabs({ current, dedicated, onPick }: {
         <Monitor className="size-3.5" /> 共享桌面
       </button>
       {dedicated.map((agent) => (
-        <button key={agent.id} type="button" role="tab" aria-selected={current === agent.id} onClick={() => onPick(agent.id)} className={tab(current === agent.id)}>
+        <button key={agent.id} type="button" role="tab" aria-selected={current === agent.desktop.id} onClick={() => onPick(agent.desktop.id!)} className={tab(current === agent.desktop.id)}>
           <AgentAvatar name={agent.name} avatar={agent.avatar} size="sm" className="!size-4 text-[9px]" />
           {agent.name}
         </button>
@@ -188,7 +565,7 @@ function desktopViewOf(desktopId: string, agents: AgentSummary[], windows: Deskt
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const tag = (id: string | undefined) => {
     const agent = id ? byId.get(id) : undefined;
-    return agent && { name: agent.name, emoji: agent.avatar.emoji, color: agent.avatar.color };
+    return agent && { name: agentLabel(agent), emoji: agent.avatar.emoji, color: agent.avatar.color };
   };
 
   const marks: OverlayMark[] = shared.flatMap((agent) => {
@@ -197,7 +574,7 @@ function desktopViewOf(desktopId: string, agents: AgentSummary[], windows: Deskt
     const running = agent.status === "running" && step.status === "running";
     return [{
       id: step.toolCallId,
-      agentName: agent.name,
+      agentName: agentLabel(agent),
       emoji: agent.avatar.emoji,
       color: agent.avatar.color,
       toolName: step.toolName,
@@ -221,7 +598,7 @@ function desktopViewOf(desktopId: string, agents: AgentSummary[], windows: Deskt
     .filter((agent) => agent.status === "running" || agent.requests.length > 0 || agent.lease?.holding || agent.lease?.waiting)
     .map((agent) => ({
       id: agent.id,
-      name: agent.name,
+      name: agentLabel(agent),
       avatar: agent.avatar,
       activity: agentActivity(agent),
       state: agent.requests.length ? "request" : agent.lease?.holding ? "acting" : agent.lease?.waiting ? "waiting" : "busy",

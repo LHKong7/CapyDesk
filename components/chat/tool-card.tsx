@@ -22,7 +22,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 
 import type { ChatMessage, ContentBlock, ToolRun } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
@@ -60,6 +60,14 @@ function formatDuration(ms: number | undefined) {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
+/**
+ * How tool cards show a file tool's path, e.g. "工作区名 / 相对路径". Given
+ * by the page for the agent in the chat; without it the path is shown as is.
+ */
+export const PathLabelContext = createContext<((path: string) => string) | null>(null);
+
+const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep"]);
+
 export function ToolCard({
   call,
   run,
@@ -79,7 +87,11 @@ export function ToolCard({
   const [zoomed, setZoomed] = useState<string | null>(null);
 
   const args = (call.arguments ?? {}) as Record<string, unknown>;
-  const { label, summary } = describeTool(call.name, args);
+  const pathLabel = useContext(PathLabelContext);
+  const shown = pathLabel && FILE_TOOLS.has(call.name) && typeof args.path === "string" && args.path
+    ? { ...args, path: pathLabel(args.path) }
+    : args;
+  const { label, summary } = describeTool(call.name, shown);
   let status: ToolStatus = result
     ? result.isError
       ? "error"

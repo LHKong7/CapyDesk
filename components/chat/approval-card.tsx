@@ -23,7 +23,9 @@ export function ApprovalCard({
 }) {
   const approval = request.approval!;
   const { label, summary } = describeTool(approval.toolName, approval.args);
-  const [allow, allowSession, deny] = request.options ?? [];
+  // Boundary approvals ("越界写入") offer only allow and deny: each such action is asked separately.
+  const options = request.options ?? [];
+  const [allow, allowSession, deny] = options.length === 2 ? [options[0], undefined, options[1]] : options;
   const command = approval.toolName === "bash" ? String(approval.args.command ?? "") : null;
   const detail =
     command ??

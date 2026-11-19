@@ -101,3 +101,13 @@ export function memoryLimits(
 export function hasRoomFor(budget: number, available = availableMemory()): boolean {
   return available === null || available >= budget + MEMORY_BUDGET.margin;
 }
+
+/** The machine has no room for another agent right now (it may later): too many running, or too little memory. */
+export class CapacityError extends Error {
+  override name = "CapacityError";
+}
+
+/** Waiting for room to start an agent was cancelled (e.g. its group was stopped). */
+export class AdmitCancelled extends Error {
+  override name = "AdmitCancelled";
+}

@@ -18,6 +18,7 @@ import {
   type DesktopStatus,
   type ProcessName,
 } from "../lib/desktop/manager";
+import { sandboxAvailable } from "../lib/workspace/sandbox";
 
 const HELP = `anywhere — headless Ubuntu desktop rendered on the CPU
 
@@ -138,6 +139,10 @@ async function main() {
       for (const dep of deps) {
         const icon = dep.path ? "✔" : dep.kind === "required" ? "✘" : "·";
         console.log(`${icon} ${dep.name.padEnd(16)} ${dep.purpose}${dep.path ? `  (${dep.path})` : ""}`);
+      }
+      // bubblewrap may be installed but unable to run (containers often forbid user namespaces).
+      if (deps.some((dep) => dep.name === "bwrap" && dep.path) && !sandboxAvailable()) {
+        console.log("! bwrap is installed but can't create a sandbox here (user namespaces not allowed);\n  shell commands of agents kept to their workspaces run unsandboxed. See README → Sandbox.");
       }
       const ok =
         deps.every((dep) => dep.kind !== "required" || dep.path) &&

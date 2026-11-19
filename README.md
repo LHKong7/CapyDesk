@@ -120,7 +120,7 @@ from a template (desktop assistant, web researcher, developer, read-only
 advisor, blank). Each agent has its own conversations, model, approval mode
 and settings: instructions appended to (or replacing) the system prompt,
 tools, whether it uses the shared desktop, a dedicated desktop of its own or
-none, skills, thinking level and working directory. Agents run side by side; those on the shared desktop take
+none, skills, thinking level and workspaces. Agents run side by side; those on the shared desktop take
 turns with the mouse and keyboard, and the desktop view marks which agent is
 doing what. Approvals from agents you aren't looking at collect in the inbox
 in the chat header.
@@ -130,6 +130,94 @@ write one in the editor or upload a `.zip` with a skill folder (or a single
 `SKILL.md`), then tick it in an agent's settings. How many agents can run at
 once follows the machine's memory (3 on a 2 GiB server); set
 `ANYWHERE_MAX_RUNNING_AGENTS` to override.
+
+**工作区** (workspaces) are the folders agents work in. A new agent gets a
+folder of its own under `.anywhere/workspaces/`; you can also attach an
+existing directory (a git checkout, say) under your home directory, give an
+agent extra workspaces read-only or writable, and share one workspace between
+agents. The **文件** tab next to the desktop browses the selected agent's
+workspaces: view text, Markdown and images, drag files in to upload, create
+folders, rename and delete (into the workspace's trash). The default agent
+keeps working in `ANYWHERE_AGENT_CWD` (your home directory) as before.
+
+Each agent has a **边界** (boundary). New agents use 越界写需确认: writing
+outside their writable workspaces needs your approval every time (even in
+完全放行 mode), anywhere's own state directory (API keys, other agents'
+sessions) is off limits, and shell commands run in a
+[bubblewrap](https://github.com/containers/bubblewrap) sandbox where only the
+workspaces can be written. 严格 also refuses reading anything outside the
+workspaces and hides the home directory from commands. 不限制 (the default
+agent, and agents from before workspaces) checks nothing. In a group every
+member works under at least 越界写需确认, since other members' messages can
+carry text injected from web pages or files; the group settings can choose
+another mode or keep each agent's own. Without a usable
+`bwrap` (`npm run desktop:doctor` tells you), the file checks still apply and
+the settings show that commands aren't sandboxed. Apps opened on the desktop
+are never sandboxed, so with a boundary opening an app asks first (allow it
+once or for the session), except apps you list in the agent's settings, such
+as `firefox`; for real isolation still run anywhere as a dedicated user, in a
+container or a VM.
+
+#### Sandbox
+
+The sandbox is [bubblewrap](https://github.com/containers/bubblewrap), which
+needs unprivileged user namespaces. `npm run desktop:doctor` says whether it
+can run; when it can't, the chat shows an amber banner for every agent with a
+boundary. Common causes:
+
+- **Not installed**: `sudo apt-get install bubblewrap` (the Ubuntu installer
+  script does this).
+- **Docker**: the default seccomp profile blocks creating namespaces. Run the
+  container with `--security-opt seccomp=unconfined`, and on hosts using
+  AppArmor also `--security-opt apparmor=unconfined`. Both loosen the
+  container's own confinement, so prefer a dedicated VM if that matters.
+- **Ubuntu 23.10 and later**: AppArmor restricts unprivileged user
+  namespaces. Either give `bwrap` an AppArmor profile that allows them, or
+  turn the restriction off with
+  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` (for every
+  program, so a profile is the tighter fix).
+
+Restart the anywhere server afterwards; it checks once when it starts.
+
+The file panel shows who changed each file last (an agent, a group member, or
+you) and refreshes when agents change files; tool cards name files as
+"workspace / path". When two agents work on the same file, an agent that wants
+to overwrite a file someone else changed since it last read it is told to read
+it again first.
+
+Workspaces anywhere created keep **versions** (switch them on for attached
+folders in the workspace page; needs `git`): each agent run that changed
+files becomes a version in a separate history (`.anywhere/workspaces/<id>/history.git`,
+never your own `.git`). The chat offers 撤销这一轮的修改 after a run (it
+lists who changed those files since and asks before undoing their changes too), and
+the file panel's 版本 view lists every run with its files, shows a file's
+older versions and restores them. Undoing is itself a version, so it can be
+undone too. Versions are kept for 30 days by default (7 days to forever per
+workspace; the newest 20 always stay), and the workspace page shows how much
+space each history takes.
+
+**群组** (groups) let several agents work together. Create a group in the
+left column, pick its members and a host (or start from a template: 调研写作,
+开发小组 or 方案评审 create their member agents in the same step), and chat: a message that mentions
+`@名称` goes to those members, anything else to the host; members can hand
+work to each other with `@`. Each member works in its own session for the
+group (separate from its private chat); 查看工作过程 opens it, and approvals
+arrive in the inbox as usual. A user message triggers at most a set number of
+member replies (6 by default) and @ chains stop after 4 levels, so agents
+can't keep replying to each other; ■ stops the whole group. Members share a
+group workspace (a new folder per group, or one you pick) with a `NOTES.md`
+for conclusions and to-dos, the group's own extra workspaces and skills, and
+the group's goal in their instructions; their own workspaces stay out unless
+the group settings allow them. A group can also have every member answer in
+turn. When the machine can't run another agent, a member waits for a free
+slot (等待运行名额) instead of failing, and members leave the last slot free
+so your private chats can always start. The rail shows unread messages per
+group. Each answer shows the tokens and cost of the run behind it, each round
+its total, and a group can have a per-round budget (tokens or US dollars):
+once a round has used it, no new answers start until you reply. 新话题 starts
+every member's group conversation over (their old sessions go to the trash);
+the group's messages, workspace and NOTES.md stay. File names in members'
+answers are links that open the file in the 文件 tab.
 
 ### Approval modes
 
@@ -215,7 +303,8 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_VNC_PORT`        | `5900 + display`   | Local x11vnc port, always bound to 127.0.0.1                    |
 | `ANYWHERE_VNC_PASSWORD`    | none               | Require a VNC password. Classic VNC auth uses only the first 8 characters |
 | `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files, logs and agent settings are kept               |
-| `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the agent                                 |
+| `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
+| `ANYWHERE_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
 | `ANYWHERE_PI_AGENT_DIR`    | `./.anywhere/pi`   | pi's config directory: `auth.json`, `models.json`, sessions     |
 | `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point                          |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |

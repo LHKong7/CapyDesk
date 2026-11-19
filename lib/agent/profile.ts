@@ -81,6 +81,31 @@ export function agentPaths(stateDir: string, id: string = DEFAULT_AGENT_ID): Age
   };
 }
 
+/**
+ * One agent's working identity in a group (a member instance): its own
+ * sessions, instructions file and Agent Terminal under the group, but the
+ * agent's own settings file, so approval mode and model stay the agent's.
+ */
+export function memberPaths(stateDir: string, groupId: string, agentId: string): AgentPaths {
+  if (!isAgentId(agentId) || !/^[0-9a-f]{8}$/.test(groupId)) throw new Error("Invalid member instance.");
+  const root = path.join(stateDir, "groups", groupId, "members", agentId);
+  const id = `g-${groupId}-${agentId}`;
+  return {
+    id,
+    settingsFile: agentPaths(stateDir, agentId).settingsFile,
+    sessionDir: path.join(root, "sessions"),
+    instructionsFile: path.join(root, "instructions.md"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `anywhere-agent-${id}`,
+  };
+}
+
+/** Paths of an agent or a member instance (`g-<group>-<agent>`), e.g. for the extension. */
+export function instancePaths(stateDir: string, id: string): AgentPaths {
+  const member = /^g-([0-9a-f]{8})-(.+)$/.exec(id);
+  return member && isAgentId(member[2]) ? memberPaths(stateDir, member[1], member[2]) : agentPaths(stateDir, id);
+}
+
 /** `<stateDir>/agents/<id>`: everything of one agent except the default agent's original files. */
 export function agentDir(stateDir: string, id: string): string {
   if (!isAgentId(id)) throw new Error(`Invalid agent id "${id}".`);
@@ -155,11 +180,13 @@ export function buildPiArgs({ extensionPath, profile, paths, skillsDir, sessionF
 }
 
 /** Environment the pi extension reads to know which agent it serves. */
-export function agentEnv(profile: AgentProfile, paths: AgentPaths) {
+export function agentEnv(profile: AgentProfile, paths: AgentPaths, group?: { id: string; name: string }) {
   return {
     ANYWHERE_AGENT_ID: profile.id,
-    ANYWHERE_AGENT_NAME: profile.name,
+    // A member instance's terminal says which group it works for.
+    ANYWHERE_AGENT_NAME: group ? `${profile.name} · ${group.name}` : profile.name,
     ANYWHERE_AGENT_SETTINGS: paths.settingsFile,
     ANYWHERE_AGENT_DESKTOP: desktopMode(profile),
+    ...(group ? { ANYWHERE_GROUP_ID: group.id } : {}),
   };
 }

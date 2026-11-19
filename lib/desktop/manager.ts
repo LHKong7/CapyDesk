@@ -474,6 +474,7 @@ export function checkDependencies(): DependencyCheck[] {
     { name: "tmux", purpose: "agent: visible Agent Terminal", kind: "optional" },
     { name: "xdotool", purpose: "agent: mouse and keyboard control", kind: "optional" },
     { name: "import", purpose: "agent: screenshots (ImageMagick)", kind: "optional" },
+    { name: "bwrap", purpose: "agent: sandbox for shell commands (bubblewrap)", kind: "optional" },
     ...(Object.keys(KNOWN_SESSIONS) as KnownSession[]).map((key) => ({
       name: KNOWN_SESSIONS[key].command[0],
       purpose: `${KNOWN_SESSIONS[key].label} desktop session`,

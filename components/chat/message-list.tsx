@@ -256,8 +256,9 @@ function Message({
 
   if (message.role !== "assistant") {
     const text = blocks.map((b) => (b.type === "text" ? b.text : "")).join("");
+    // Group messages delivered from other members: a gray card, not a user bubble.
     return (
-      <div className="rounded-md border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-zinc-400">
+      <div className="whitespace-pre-wrap break-words rounded-md border border-white/10 bg-white/[0.03] px-3 py-2 text-xs leading-relaxed text-zinc-400">
         {message.role === "compactionSummary" ? "较早的对话已压缩为摘要。" : text}
       </div>
     );

@@ -16,6 +16,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 
 import { DEFAULT_DESKTOP_ID, desktopStateDir, resolveStateDir } from "../desktop/config";
 import { DesktopLease, USER_ACTOR } from "../desktop/lease";
@@ -27,7 +28,15 @@ import {
   stopDedicatedDesktop,
 } from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
-import { availableMemory, hasRoomFor, memoryLimits, MEMORY_BUDGET, type MemoryLimits } from "../system/memory";
+import {
+  AdmitCancelled,
+  availableMemory,
+  CapacityError,
+  hasRoomFor,
+  memoryLimits,
+  MEMORY_BUDGET,
+  type MemoryLimits,
+} from "../system/memory";
 import {
   DEFAULT_AGENT_ID,
   desktopMode,
@@ -36,13 +45,50 @@ import {
   PROFILE_LIMITS,
   type AgentProfile,
 } from "./agent-config";
-import type { DesktopReply, DesktopRequest } from "./approval-shared";
-import { AgentBridge, type AgentClient } from "./bridge";
+import type { ActivityReply, ActivityRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
-import type { AgentCommand, AgentSummary, ClientMessage, ServerMessage, SkillSummary } from "./protocol";
+import {
+  type AgentMeta,
+  type AgentCommand,
+  type AgentSummary,
+  type ClientMessage,
+  type LaterChange,
+  type ServerMessage,
+  type SkillSummary,
+  type WorkspaceRequest,
+} from "./protocol";
 import { deleteSkill, importSkill, listSkills, readSkill, saveSkill, skillExists } from "./skills";
 import { readAgentSettings } from "./settings";
+import { HistoryMedia } from "./history-media";
+import { memberPaths } from "./profile";
+import {
+  memberBoundary,
+  memberInstanceId,
+  parseMemberInstanceId,
+  type GroupImage,
+  type GroupProfile,
+} from "../group/group-config";
+import { GroupManager, type GroupHost } from "../group/manager";
+import { GroupStore } from "../group/store";
+import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
+import { workspaceRelativePath } from "../workspace/workspace-config";
+import { WorkspaceManager } from "../workspace/manager";
+import { actorName, WorkspaceActivity, type ChangeActor } from "../workspace/activity";
+import { versionsAvailable, WorkspaceVersions, type VersionScope } from "../workspace/versions";
+import { sandboxAvailable } from "../workspace/sandbox";
+import {
+  HOME_WORKSPACE_ID,
+  KEEP_DAYS,
+  NOTES_FILE,
+  type LaunchWorkspace,
+  type WorkspaceAccess,
+  type WorkspaceGrant,
+  type WorkspaceSummary,
+} from "../workspace/workspace-config";
+import { notesTemplate } from "../group/prompt";
+import { isNewMemberId } from "../group/templates";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
 export interface AgentHub {
@@ -69,6 +115,10 @@ interface RegistryOptions {
   limits?: MemoryLimits;
   /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
   idleStopMs?: number;
+  /** Where existing folders may be attached as workspaces (default ANYWHERE_WORKSPACE_ROOTS or the home directory). */
+  workspaceRoots?: string[];
+  /** The home workspace's directory (default ANYWHERE_AGENT_CWD or the home directory). */
+  homePath?: string;
 }
 
 const GiB = 1024 ** 3;
@@ -85,6 +135,18 @@ export class AgentRegistry implements AgentHub {
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  /** Member instances waiting for a run slot. */
+  private readonly waiting = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The workspaces agents work in. */
+  readonly workspaces: WorkspaceManager;
+  /** Who changed what in each workspace. */
+  readonly activity: WorkspaceActivity;
+  /** Version snapshots of workspaces that keep them. */
+  readonly versions: WorkspaceVersions;
+  /** Agent Team groups and their members' instances. */
+  readonly groups: GroupManager;
+  private readonly media: HistoryMedia;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -101,27 +163,250 @@ export class AgentRegistry implements AgentHub {
         const state = (await getDesktopStatus(this.stateDir)).state;
         return state ? { display: state.display, width: state.width, height: state.height } : null;
       },
-      terminalTitles: () => new Map([...this.bridges.values()].map((bridge) => [terminalTitle(bridge.id, bridge.profile.name), bridge.id])),
+      terminalTitles: () => new Map([...this.bridges.values()].map((bridge) => [terminalTitle(bridge.id, bridge.displayName), bridge.id])),
       onUpdate: (windows) => this.sendToWatchers({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows }),
       log: this.log,
     });
-    for (const profile of listProfiles(this.stateDir, this.log)) this.add(profile);
+    this.workspaces = new WorkspaceManager({
+      stateDir: this.stateDir,
+      log: this.log,
+      roots: options.workspaceRoots,
+      homePath: options.homePath,
+    });
+    this.activity = new WorkspaceActivity((id) => this.workspaces.recordDir(id));
+    this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
+    for (const profile of listProfiles(this.stateDir, this.log)) {
+      if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
+      this.add(this.upgrade(profile));
+    }
+    this.media = new HistoryMedia(this.stateDir);
+    this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
+    this.groups.upgrade();
+    for (const group of this.groups.groups()) void this.syncInstances(group, []);
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
 
-  private add(profile: AgentProfile): AgentBridge {
+  private add(profile: AgentProfile, member?: { group: BridgeGroup }): AgentBridge {
+    const { id } = profile;
     const bridge = new AgentBridge({
       log: this.log,
       stateDir: this.stateDir,
       profile,
-      admit: () => this.admit(profile.id),
-      onChange: () => this.scheduleRoster(),
-      onDesktopRequest: (request) => this.desktopRequest(profile.id, request),
-      onRunEnded: () => this.lease.release(profile.id),
-      prepareDesktop: (current) => this.prepareDesktop(current),
+      admit: () => this.admit(id),
+      onChange: () => {
+        this.scheduleRoster();
+        this.wakeWaiting();
+      },
+      onServerRequest: (request) => this.serverRequest(id, request),
+      onRunStarted: () => {
+        this.activity.beginRun(id);
+        // The run's changes need a version to go back to.
+        for (const grant of this.bridges.get(id)?.summary().workspaces ?? []) {
+          if (grant.access === "write") void this.ensureVersions(grant.id);
+        }
+      },
+      onRunEnded: () => {
+        this.lease.release(id);
+        void this.snapshotRun(id);
+      },
+      prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
+      launchWorkspaces: (current) => this.launchWorkspaces(current),
+      ...(member
+        ? {
+            paths: memberPaths(this.stateDir, member.group.id, member.group.agentId),
+            group: member.group,
+            onSettled: (result) => this.groups.onSettled(member.group.id, member.group.agentId, result),
+          }
+        : {}),
     });
-    this.bridges.set(profile.id, bridge);
+    this.bridges.set(id, bridge);
     return bridge;
+  }
+
+  /** The agents the user has (not member instances). */
+  private agentBridges(): AgentBridge[] {
+    return [...this.bridges.values()].filter((bridge) => !bridge.group);
+  }
+
+  // -------------------------------------------------------------------------
+  // Groups: member instances
+  // -------------------------------------------------------------------------
+
+  /**
+   * How an agent works in a group: its own profile (instructions, model,
+   * tools, desktop), with the member instance's id, the group workspace as
+   * its working directory, the group's other workspaces (its own only if the
+   * group allows), and the group's skills on top of its own.
+   */
+  private instanceProfile(agent: AgentProfile, group: GroupProfile): AgentProfile {
+    const { cwd: _cwd, workspaces: own, ...rest } = agent;
+    void _cwd;
+    const ownGrants: WorkspaceGrant[] = own
+      ? [{ id: own.primary, access: "write" }, ...(own.extra ?? [])]
+      : agent.cwd ? [] : [{ id: HOME_WORKSPACE_ID, access: "write" }];
+    const extra = new Map<string, WorkspaceGrant>();
+    for (const grant of [...(group.extraWorkspaces ?? []), ...(group.memberWorkspaces ? ownGrants : [])]) {
+      if (grant.id === group.workspace) continue;
+      const seen = extra.get(grant.id);
+      extra.set(grant.id, seen?.access === "write" ? seen : grant);
+    }
+    const skills = [...new Set([...(agent.skills ?? []), ...(group.skills ?? [])])];
+    const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
+    const boundary = memberBoundary(group, agent.boundary);
+    if (boundary !== "off") profile.boundary = boundary;
+    else delete profile.boundary;
+    if (group.workspace) profile.workspaces = { primary: group.workspace, ...(extra.size ? { extra: [...extra.values()] } : {}) };
+    else if (own) profile.workspaces = own;
+    else if (agent.cwd) profile.cwd = agent.cwd;
+    if (skills.length) profile.skills = skills;
+    else delete profile.skills;
+    return profile;
+  }
+
+  /** Create, update or remove the member instances of a group to match its members. */
+  private async syncInstances(group: GroupProfile, removed: string[]) {
+    for (const agentId of removed) await this.dropInstance(group.id, agentId);
+    for (const agentId of group.members) {
+      const agent = this.bridges.get(agentId);
+      if (!agent || agent.group) continue;
+      const profile = this.instanceProfile(agent.profile, group);
+      const info: BridgeGroup = { id: group.id, name: group.name, agentId };
+      const existing = this.bridges.get(profile.id);
+      if (existing) {
+        if (existing.group?.name !== group.name) existing.setGroup(info);
+        await existing.updateProfile(profile);
+      } else {
+        this.add(profile, { group: info });
+      }
+    }
+    this.scheduleRoster();
+  }
+
+  /** A member left a group (or the group or agent was deleted): stop its instance, keep its sessions in the trash. */
+  private async dropInstance(groupId: string, agentId: string) {
+    const id = memberInstanceId(groupId, agentId);
+    const bridge = this.bridges.get(id);
+    if (!bridge) return;
+    for (const state of this.clients.values()) {
+      state.subscriptions.get(id)?.();
+      state.subscriptions.delete(id);
+      state.tagged.delete(id);
+    }
+    this.bridges.delete(id);
+    this.lease.release(id);
+    await bridge.shutdown();
+    execFile("tmux", ["-L", memberPaths(this.stateDir, groupId, agentId).tmuxSocket, "kill-server"], () => {});
+    new GroupStore(this.stateDir).trashMember(groupId, agentId);
+  }
+
+  private groupHost(): GroupHost {
+    return {
+      agent: (id) => {
+        const bridge = this.bridges.get(id);
+        return bridge && !bridge.group ? bridge.profile : undefined;
+      },
+      member: (group, agentId) => {
+        let bridge = this.bridges.get(memberInstanceId(group.id, agentId));
+        if (!bridge) {
+          const agent = this.bridges.get(agentId);
+          if (!agent || agent.group) throw new Error("这个成员已不存在。");
+          bridge = this.add(this.instanceProfile(agent.profile, group), { group: { id: group.id, name: group.name, agentId } });
+        }
+        const instance = bridge;
+        return {
+          deliver: (prompt) => instance.deliverGroup(prompt),
+          stop: () => {
+            this.cancelWait(instance.id);
+            return instance.stopWork();
+          },
+        };
+      },
+      working: (groupId, agentId) => this.bridges.get(memberInstanceId(groupId, agentId))?.status === "running",
+      queued: (groupId, agentId) => this.waiting.has(memberInstanceId(groupId, agentId)),
+      membersChanged: (group, removed) => this.syncInstances(group, removed),
+      changed: () => this.scheduleRoster(),
+      prepare: (group) => {
+        for (const name of group.skills ?? []) {
+          if (!skillExists(this.stateDir, name)) throw new Error(`技能“${name}”不在技能库里。`);
+        }
+        for (const grant of group.extraWorkspaces ?? []) {
+          if (!this.workspaces.has(grant.id)) throw new Error("所选的工作区已不存在。");
+        }
+        let next = group;
+        if (!group.workspace) {
+          const workspace = this.workspaces.create({ name: `${group.name} 群工作区` });
+          next = { ...group, workspace: workspace.id, workspaceCreated: true };
+        } else if (!this.workspaces.has(group.workspace)) {
+          throw new Error("群工作区已不存在。");
+        }
+        try {
+          writeText(this.fileScope(next.workspace!), NOTES_FILE, notesTemplate(next), { overwrite: false });
+        } catch (error) {
+          this.log(`could not create ${NOTES_FILE} for group ${group.id}: ${(error as Error).message}`);
+        }
+        this.broadcastWorkspaces();
+        return next;
+      },
+      workspaceInfo: (id) => {
+        const workspace = this.workspaces.get(id);
+        if (!workspace) return null;
+        try {
+          return { name: workspace.name, path: this.workspaces.root(id) };
+        } catch {
+          return { name: workspace.name, path: workspace.path };
+        }
+      },
+      startOver: async (group, agentId) => {
+        const id = memberInstanceId(group.id, agentId);
+        this.cancelWait(id);
+        const trash = () => {
+          const trashed = new GroupStore(this.stateDir).trashSessions(group.id, agentId);
+          if (trashed) this.log(`new topic in group ${group.id}: sessions of ${agentId} moved to ${trashed}`);
+        };
+        const bridge = this.bridges.get(id);
+        if (bridge) await bridge.startOver(trash);
+        else trash();
+      },
+      deleteGroupWorkspace: (id) => {
+        const users = this.workspaceUsers(id);
+        if (users.length) {
+          this.log(`group workspace ${id} is still used by ${users.map((user) => user.name).join(", ")}; kept`);
+          return;
+        }
+        this.workspaces.delete(id);
+        this.broadcastWorkspaces();
+      },
+      storeImage: (image) => {
+        try {
+          const [block] = this.media.projectMessage({ role: "user", content: [image] }).content as { url?: string; mimeType?: string }[];
+          return block?.url ? ({ url: block.url, mimeType: image.mimeType } satisfies GroupImage) : null;
+        } catch {
+          return null;
+        }
+      },
+    };
+  }
+
+  /**
+   * An agent configured with a working directory before workspaces existed:
+   * that directory becomes its primary workspace (attached, or the home one).
+   */
+  private upgrade(profile: AgentProfile): AgentProfile {
+    if (profile.workspaces || !profile.cwd) return profile;
+    const workspace = this.workspaces.adopt(profile.cwd, path.basename(profile.cwd) || profile.cwd);
+    if (!workspace) return profile; // keeps cwd; pi reports a missing directory as before
+    const { cwd: _cwd, ...rest } = profile;
+    void _cwd;
+    const next: AgentProfile = { ...rest, workspaces: { primary: workspace.id } };
+    saveProfile(this.stateDir, next);
+    this.log(`agent ${profile.id}: working directory ${profile.cwd} is now workspace ${workspace.id}`);
+    return next;
+  }
+
+  /** The workspaces an agent's pi starts with: its own, or the home workspace. */
+  private launchWorkspaces(profile: AgentProfile): LaunchWorkspace[] {
+    if (!profile.workspaces) return profile.cwd ? [] : this.workspaces.launch(HOME_WORKSPACE_ID);
+    return this.workspaces.launch(profile.workspaces.primary, profile.workspaces.extra);
   }
 
   get(id: string): AgentBridge | undefined {
@@ -137,7 +422,10 @@ export class AgentRegistry implements AgentHub {
     this.clients.set(client, state);
     client.send(this.roster());
     client.send(this.skillList());
+    client.send(this.workspaceList());
+    client.send({ type: "groups", groups: this.groups.summaries() });
     return () => {
+      this.groups.unsubscribe(client);
       for (const remove of state.subscriptions.values()) remove();
       if (state.watchingDesktop) this.windows.setWatching(false);
       this.clients.delete(client);
@@ -174,7 +462,7 @@ export class AgentRegistry implements AgentHub {
   private roster(): ServerMessage {
     const lease = this.lease.info();
     const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
-      const summary = bridge.summary();
+      const summary = { ...bridge.summary(), ...(this.waiting.has(bridge.id) ? { running: false } : {}) };
       if (summary.desktop.mode !== "shared") return summary;
       const waiting = lease.queue.indexOf(bridge.id);
       return {
@@ -221,10 +509,10 @@ export class AgentRegistry implements AgentHub {
     if (this.rosterTimer) return;
     this.rosterTimer = setTimeout(() => {
       this.rosterTimer = null;
-      const message = this.roster();
+      const messages: ServerMessage[] = [this.roster(), { type: "groups", groups: this.groups.summaries() }];
       for (const client of this.clients.keys()) {
         try {
-          client.send(message);
+          for (const message of messages) client.send(message);
         } catch {
           /* removed by its socket's close handler */
         }
@@ -258,6 +546,53 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "create_workspace":
+      case "attach_workspace":
+      case "update_workspace":
+      case "delete_workspace":
+      case "browse_roots":
+      case "list_dir":
+      case "read_file":
+      case "upload_file":
+      case "make_dir":
+      case "move_path":
+      case "delete_path":
+      case "file_history":
+      case "read_version":
+      case "restore_file":
+      case "undo_run":
+      case "undo_check": {
+        const { requestId } = message;
+        try {
+          const data = await this.workspaceRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "create_group":
+      case "update_group":
+      case "delete_group":
+      case "group_new_topic":
+      case "load_group_history": {
+        const { requestId } = message;
+        try {
+          const data = await this.groupRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "subscribe_group":
+        if (client) this.groups.subscribe(client, message.groupId);
+        return;
+      case "group_post":
+        this.groups.post(message.groupId, message.text, message.images);
+        return;
+      case "group_stop":
+        return this.groups.stop(message.groupId);
       case "create_agent": {
         const profile = this.create(message.profile);
         client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
@@ -271,7 +606,7 @@ export class AgentRegistry implements AgentHub {
       case "update_agent":
         return this.update(message.agentId, message.profile);
       case "delete_agent":
-        return this.delete(message.agentId);
+        return this.delete(message.agentId, { deleteWorkspace: message.deleteWorkspace === true });
       case "take_over":
       case "hand_back": {
         const desktopId = message.desktopId ?? DEFAULT_DESKTOP_ID;
@@ -286,9 +621,11 @@ export class AgentRegistry implements AgentHub {
               .map((bridge) => bridge.handle(command)),
           );
         } else {
-          const bridge = this.bridges.get(desktopId);
-          if (!bridge || desktopMode(bridge.profile) !== "dedicated") throw new Error("这个桌面已不存在。");
-          await bridge.handle(command);
+          // A dedicated desktop: its agent and the agent's member instances.
+          const bridges = [...this.bridges.values()]
+            .filter((bridge) => bridge.desktopOwner === desktopId && desktopMode(bridge.profile) === "dedicated");
+          if (!bridges.length) throw new Error("这个桌面已不存在。");
+          await Promise.all(bridges.map((bridge) => bridge.handle(command)));
         }
         return;
       }
@@ -307,7 +644,12 @@ export class AgentRegistry implements AgentHub {
     for (const name of profile.skills ?? []) {
       if (!skillExists(this.stateDir, name)) throw new Error(`技能“${name}”不在技能库里。`);
     }
-    if (profile.cwd) {
+    if (profile.workspaces) {
+      for (const id of [profile.workspaces.primary, ...(profile.workspaces.extra ?? []).map((grant) => grant.id)]) {
+        if (!this.workspaces.has(id)) throw new Error("所选的工作区已不存在。");
+      }
+    }
+    if (profile.cwd && !profile.workspaces) {
       let directory = false;
       try {
         directory = fs.statSync(profile.cwd).isDirectory();
@@ -326,10 +668,18 @@ export class AgentRegistry implements AgentHub {
   }
 
   private create(input: unknown, initialSettings?: Record<string, unknown>): AgentProfile {
-    if (this.bridges.size >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
+    if (this.agentBridges().length >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
     const id = this.newId();
-    const profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
+    let profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
     this.checkProfile(profile);
+    if (!profile.workspaces) {
+      // A new agent gets a workspace of its own.
+      const workspace = this.workspaces.create({ name: `${profile.name} 的工作区`, createdFor: { kind: "agent", id } });
+      profile = { ...profile, workspaces: { primary: workspace.id } };
+    }
+    // New agents are kept to their workspaces unless chosen otherwise ("off" is stored as no field).
+    const fields = input as Record<string, unknown> | null;
+    if (fields?.boundary === undefined) profile = { ...profile, boundary: "confirm" };
     // A new agent starts on the model the default agent uses, so it works with the same credentials.
     const main = readAgentSettings(agentPaths(this.stateDir, DEFAULT_AGENT_ID).settingsFile);
     saveProfile(this.stateDir, profile, initialSettings ?? (main.model ? { model: main.model } : {}));
@@ -337,39 +687,56 @@ export class AgentRegistry implements AgentHub {
     this.log(`created agent ${id} (${profile.name})`);
     this.scheduleRoster();
     if (profile.skills?.length) this.broadcastSkills();
+    this.broadcastWorkspaces();
     return profile;
   }
 
   private duplicate(id: string): AgentProfile {
     const source = this.bridges.get(id);
-    if (!source) throw new Error("这个 agent 已不存在。");
+    if (!source || source.group) throw new Error("这个 agent 已不存在。");
     // create() assigns a new id and creation time.
     const name = [...`${source.profile.name} 副本`].slice(0, PROFILE_LIMITS.name).join("");
     const settings = readAgentSettings(agentPaths(this.stateDir, id).settingsFile);
     return this.create(
-      { ...source.profile, name },
+      // The copy works in the same workspaces.
+      { ...source.profile, name, workspaces: source.profile.workspaces ?? { primary: HOME_WORKSPACE_ID }, boundary: source.profile.boundary ?? "off" },
       { approvalMode: settings.approvalMode, ...(settings.model ? { model: settings.model } : {}) },
     );
   }
 
+  /** An agent's profile changed: its member instances follow. */
+  private async refreshInstancesOf(agentId: string) {
+    for (const group of this.groups.groups()) {
+      if (group.members.includes(agentId)) await this.syncInstances(group, []);
+    }
+  }
+
   private async update(id: string, input: unknown) {
     const bridge = this.bridges.get(id);
-    if (!bridge) throw new Error("这个 agent 已不存在。");
+    if (!bridge || bridge.group) throw new Error("这个 agent 已不存在。");
     const profile = normalizeProfile({ ...(input as object), createdAt: bridge.profile.createdAt }, id);
     this.checkProfile(profile);
+    // Mentions go by name: a group can't have two members with the same one.
+    const clash = this.groups.nameClash(id, profile.name);
+    if (clash) throw new Error(`群「${clash.name}」里已经有成员叫“${profile.name}”，请换一个名字。`);
     const wasDedicated = desktopMode(bridge.profile) === "dedicated";
     saveProfile(this.stateDir, profile);
     await bridge.updateProfile(profile);
+    await this.refreshInstancesOf(id);
     if (wasDedicated && desktopMode(profile) !== "dedicated") {
       await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
     }
     this.broadcastSkills();
+    this.broadcastWorkspaces();
   }
 
-  private async delete(id: string) {
+  /** Delete an agent; `deleteWorkspace`: also the workspace created for it, unless something else uses it. */
+  private async delete(id: string, { deleteWorkspace = false } = {}) {
     if (id === DEFAULT_AGENT_ID) throw new Error("默认 agent 不能删除。");
     const bridge = this.bridges.get(id);
-    if (!bridge || !isAgentId(id)) throw new Error("这个 agent 已不存在。");
+    if (!bridge || bridge.group || !isAgentId(id)) throw new Error("这个 agent 已不存在。");
+    // It leaves every group; its member instances' sessions go to the trash.
+    await this.groups.agentRemoved(id);
     for (const state of this.clients.values()) {
       state.subscriptions.get(id)?.();
       state.subscriptions.delete(id);
@@ -383,8 +750,246 @@ export class AgentRegistry implements AgentHub {
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
     const trashed = trashAgentFiles(this.stateDir, id);
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
+    if (deleteWorkspace) {
+      for (const workspace of this.workspaces.list()) {
+        if (workspace.createdFor?.kind !== "agent" || workspace.createdFor.id !== id) continue;
+        const users = this.workspaceUsers(workspace.id);
+        if (users.length) {
+          this.log(`workspace ${workspace.id} of deleted agent ${id} is still used by ${users.map((user) => user.name).join(", ")}; kept`);
+          continue;
+        }
+        this.workspaces.delete(workspace.id);
+        this.activity.forget(workspace.id);
+      }
+    }
     this.scheduleRoster();
     this.broadcastSkills();
+    this.broadcastWorkspaces();
+  }
+
+  private async groupRequest(
+    message: Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "group_new_topic" | "load_group_history" }>,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "create_group": {
+        const fields = message.group as unknown as Record<string, unknown>;
+        const members = Array.isArray(fields.members) ? fields.members : [];
+        if ((fields.replyMode ?? "host") === "host" && members.length > 1
+          && (typeof fields.host !== "string" || !members.includes(fields.host))) {
+          throw new Error("请选择主持人：没有 @ 任何人的消息由主持人回答。");
+        }
+        // New agents for the group first (e.g. from a template); "+n" in members and host names them.
+        const created: string[] = [];
+        try {
+          for (const profile of message.newMembers ?? []) created.push(this.create(profile).id);
+          const resolve = (value: unknown) => (isNewMemberId(value) ? created[Number(value.slice(1))] ?? value : value);
+          const group = created.length ? { ...fields, members: members.map(resolve), host: resolve(fields.host) } : fields;
+          let id: string;
+          do id = randomBytes(4).toString("hex"); while (this.groups.get(id));
+          const profile = await this.groups.create(group, id);
+          return { groupId: profile.id, ...(created.length ? { agentIds: created } : {}) };
+        } catch (error) {
+          for (const id of created) await this.delete(id, { deleteWorkspace: true }).catch(() => {});
+          throw error;
+        }
+      }
+      case "update_group":
+        await this.groups.update(message.groupId, message.group);
+        return { groupId: message.groupId };
+      case "delete_group":
+        await this.groups.delete(message.groupId, { deleteWorkspace: message.deleteWorkspace === true });
+        this.broadcastWorkspaces();
+        return {};
+      case "group_new_topic":
+        await this.groups.newTopic(message.groupId);
+        return {};
+      case "load_group_history":
+        return this.groups.history(message.groupId, message.before);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Workspaces and the file panel
+  // -------------------------------------------------------------------------
+
+  /** Who uses a workspace: agents (primary or extra). */
+  private workspaceUsers(id: string): WorkspaceSummary["usedBy"] {
+    const users: WorkspaceSummary["usedBy"] = [];
+    for (const bridge of this.agentBridges()) {
+      const { profile } = bridge;
+      let access: WorkspaceAccess | undefined;
+      if (!profile.workspaces) access = !profile.cwd && id === HOME_WORKSPACE_ID ? "write" : undefined;
+      else if (profile.workspaces.primary === id) access = "write";
+      else access = profile.workspaces.extra?.find((grant) => grant.id === id)?.access;
+      if (access) users.push({ kind: "agent", id: profile.id, name: profile.name, access });
+    }
+    for (const group of this.groups.groups()) {
+      const access = group.workspace === id ? "write" : group.extraWorkspaces?.find((grant) => grant.id === id)?.access;
+      if (access) users.push({ kind: "group", id: group.id, name: group.name, access });
+    }
+    return users;
+  }
+
+  private workspaceList(): ServerMessage {
+    const workspaces: WorkspaceSummary[] = this.workspaces.list().map((workspace) => ({
+      ...workspace,
+      size: this.workspaces.size(workspace.id),
+      historySize: this.versions.size(workspace.id),
+      usedBy: this.workspaceUsers(workspace.id),
+    }));
+    return { type: "workspaces", workspaces, sandbox: sandboxAvailable(), versions: versionsAvailable() };
+  }
+
+  private broadcastWorkspaces() {
+    const message = this.workspaceList();
+    for (const client of this.clients.keys()) {
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
+
+  /** One workspace as the file operations see it. */
+  private fileScope(id: string): FileScope {
+    return {
+      root: this.workspaces.root(id),
+      stateDir: this.workspaces.realState,
+      trashDir: path.join(this.workspaces.recordDir(id), "trash"),
+      // The home workspace is the user's whole home directory: its dotfiles stay out of the browser.
+      hideDotfiles: this.workspaces.get(id)?.builtin === true,
+    };
+  }
+
+  private async workspaceRequest(message: WorkspaceRequest): Promise<unknown> {
+    switch (message.type) {
+      case "create_workspace": {
+        const workspace = this.workspaces.create(message);
+        await this.ensureVersions(workspace.id);
+        this.broadcastWorkspaces();
+        return workspace;
+      }
+      case "attach_workspace": {
+        const workspace = this.workspaces.attach(message);
+        this.broadcastWorkspaces();
+        return workspace;
+      }
+      case "update_workspace": {
+        const before = this.workspaces.get(message.workspaceId)?.keepDays;
+        const workspace = this.workspaces.update(message.workspaceId, message);
+        await this.ensureVersions(workspace.id);
+        const scope = this.versionScope(workspace.id);
+        if (scope && workspace.keepDays !== before) {
+          // A shorter retention applies at once.
+          await this.versions.prune(scope, { force: true }).catch((error) => this.log(`could not prune the versions of ${workspace.id}: ${error.message}`));
+        }
+        this.broadcastWorkspaces();
+        return workspace;
+      }
+      case "delete_workspace": {
+        const users = this.workspaceUsers(message.workspaceId);
+        if (users.length) {
+          const names = users.map((user) => (user.kind === "group" ? `群「${user.name}」` : user.name));
+          throw new Error(`这个工作区正被 ${names.join("、")} 使用，请先在设置里换掉它。`);
+        }
+        const trashed = this.workspaces.delete(message.workspaceId);
+        this.activity.forget(message.workspaceId);
+        this.broadcastWorkspaces();
+        return { trashed };
+      }
+      case "browse_roots":
+        return this.workspaces.browse(message.path);
+      case "list_dir": {
+        const listing = listDir(this.fileScope(message.workspaceId), message.path);
+        const changes = this.activity.inFolder(message.workspaceId, listing.path);
+        return {
+          ...listing,
+          entries: listing.entries.map((entry) => {
+            const change = changes.get(entry.name);
+            return change ? { ...entry, change: { by: change.by, at: change.at, tool: change.tool } } : entry;
+          }),
+        };
+      }
+      case "read_file":
+        return readFile(this.fileScope(message.workspaceId), message.path);
+      case "upload_file": {
+        await this.ensureVersions(message.workspaceId);
+        const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite);
+        await this.userChanged(message.workspaceId, [saved], "upload");
+        return { path: saved };
+      }
+      case "make_dir": {
+        await this.ensureVersions(message.workspaceId);
+        const made = makeDir(this.fileScope(message.workspaceId), message.path, message.name);
+        await this.userChanged(message.workspaceId, [made], "mkdir");
+        return { path: made };
+      }
+      case "move_path": {
+        await this.ensureVersions(message.workspaceId);
+        const moved = movePath(this.fileScope(message.workspaceId), message.from, message.to);
+        await this.userChanged(message.workspaceId, [String(message.from), moved], "move");
+        return { path: moved };
+      }
+      case "delete_path":
+        await this.ensureVersions(message.workspaceId);
+        deletePath(this.fileScope(message.workspaceId), message.path);
+        await this.userChanged(message.workspaceId, [String(message.path)], "delete");
+        return {};
+      case "file_history": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) return { versions: [] };
+        const file = message.path ? listPath(message.path) : undefined;
+        return { versions: await this.versions.list(scope, { path: file }) };
+      }
+      case "read_version": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const data = await this.versions.read(scope, listPath(message.path), message.commit);
+        if (!data) return { path: message.path, kind: "missing" };
+        return data.subarray(0, 8192).includes(0)
+          ? { path: message.path, kind: "binary", size: data.length, mtime: 0 }
+          : { path: message.path, kind: "text", text: data.subarray(0, 1024 * 1024).toString("utf8"), size: data.length, truncated: data.length > 1024 * 1024, mtime: 0 };
+      }
+      case "restore_file": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const file = listPath(message.path);
+        const version = await this.versions.restoreFile(scope, file, message.commit, "用户");
+        this.activity.record(message.workspaceId, [file], { kind: "user" }, "restore");
+        this.broadcast({ type: "files_changed", workspaceId: message.workspaceId, paths: [file] });
+        return { version };
+      }
+      case "undo_check": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const { at, versions, pending } = await this.versions.laterChanges(scope, message.commit);
+        const later = new Map<string, LaterChange>();
+        const userName = (name: string) => (name === "用户" ? "你" : name);
+        for (const item of versions) later.set(item.path, { path: item.path, by: item.authors.map(userName), at: item.at });
+        // Not recorded as a version yet: who changed it last, from the change records, if that came after
+        // the version (git keeps whole seconds); otherwise something anywhere doesn't see changed it.
+        for (const file of pending) {
+          const record = this.activity.last(message.workspaceId, file);
+          const change = record && record.at >= at + 1000 ? record : undefined;
+          const by = change ? (change.by.kind === "user" ? "你" : actorName(change.by)) : "未记录的修改";
+          const entry = later.get(file) ?? { path: file, by: [], at: 0 };
+          later.set(file, { ...entry, by: [...new Set([by, ...entry.by])], at: Math.max(entry.at, change?.at ?? 0) });
+        }
+        return { later: [...later.values()].sort((a, b) => b.at - a.at) };
+      }
+      case "undo_run": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const version = await this.versions.undo(scope, message.commit, "用户");
+        const files = version?.files.map((file) => file.path) ?? [];
+        if (files.length) {
+          this.activity.record(message.workspaceId, files, { kind: "user" }, "undo");
+          this.broadcast({ type: "files_changed", workspaceId: message.workspaceId, paths: files });
+        }
+        return { version };
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -394,7 +999,7 @@ export class AgentRegistry implements AgentHub {
   private skillList(): ServerMessage {
     const skills: SkillSummary[] = listSkills(this.stateDir).map((skill) => ({
       ...skill,
-      usedBy: [...this.bridges.values()].filter((bridge) => bridge.profile.skills?.includes(skill.name)).map((bridge) => bridge.id),
+      usedBy: this.agentBridges().filter((bridge) => bridge.profile.skills?.includes(skill.name)).map((bridge) => bridge.id),
     }));
     return { type: "skills", skills };
   }
@@ -442,17 +1047,22 @@ export class AgentRegistry implements AgentHub {
    * reloads their skills.
    */
   private async afterSkillChange(before: string, after: string | null) {
-    for (const bridge of this.bridges.values()) {
+    for (const bridge of [...this.bridges.values()]) {
       const skills = bridge.profile.skills ?? [];
       if (!skills.includes(before)) continue;
       if (after === before) {
         await bridge.requestRestart();
         continue;
       }
+      if (bridge.group) continue; // member instances follow their agent and group below
       const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
       const profile = { ...bridge.profile, skills: next.length ? next : undefined };
       saveProfile(this.stateDir, profile);
       await bridge.updateProfile(profile);
+      await this.refreshInstancesOf(bridge.id);
+    }
+    if (after !== before) {
+      for (const group of this.groups.renameSkill(before, after)) await this.syncInstances(group, []);
     }
     this.broadcastSkills();
   }
@@ -460,6 +1070,150 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
   // Shared desktop
   // -------------------------------------------------------------------------
+
+  /** An agent's extension asks the server something: about the shared desktop, or its group. */
+  private async serverRequest(agentId: string, request: ServerRequest): Promise<ServerReply> {
+    switch (request.op) {
+      case "acquire":
+      case "saw":
+      case "opened":
+        return this.desktopRequest(agentId, request);
+      case "file_read":
+      case "files_changed":
+      case "check_write":
+        return this.activityRequest(agentId, request);
+      case "group_sync":
+      case "group_context": {
+        // Only a member instance's own group: the pi process that asks identifies it.
+        const member = this.bridges.get(agentId)?.group;
+        if (!member) return request.op === "group_sync" ? { ok: true } : { ok: true, prompt: null };
+        return request.op === "group_sync"
+          ? this.groups.sync(member.id, member.agentId)
+          : { ok: true, prompt: this.groups.context(member.id, member.agentId) };
+      }
+      default:
+        return { ok: false, error: "unknown request" };
+    }
+  }
+
+  /** Who an agent (or member instance) is in change records. */
+  private actor(agentId: string): ChangeActor {
+    const bridge = this.bridges.get(agentId);
+    if (!bridge) return { kind: "agent", id: agentId, name: agentId };
+    return bridge.group
+      ? { kind: "agent", id: bridge.group.agentId, name: bridge.profile.name, group: bridge.group.name }
+      : { kind: "agent", id: bridge.id, name: bridge.profile.name };
+  }
+
+  /** The workspace and relative path of an absolute path, if it lies in one. */
+  private locate(target: unknown) {
+    if (typeof target !== "string" || !target.startsWith("/") || target.length > 4096) return null;
+    try {
+      return this.workspaces.locate(target);
+    } catch {
+      return null;
+    }
+  }
+
+  /** An agent's extension reports reads and changes, or asks whether it may overwrite a file. */
+  private activityRequest(agentId: string, request: ActivityRequest): ActivityReply {
+    const actor = this.actor(agentId);
+    switch (request.op) {
+      case "file_read": {
+        const found = this.locate(request.path);
+        if (found) this.activity.noteRead(agentId, found.workspace.id, found.relative);
+        return { ok: true };
+      }
+      case "files_changed": {
+        if (!Array.isArray(request.paths)) return { ok: false, error: "paths" };
+        const tool = typeof request.tool === "string" ? request.tool.slice(0, 40) : "unknown";
+        const byWorkspace = new Map<string, string[]>();
+        for (const target of request.paths.slice(0, 500)) {
+          const found = this.locate(target);
+          if (!found || !found.relative) continue;
+          byWorkspace.set(found.workspace.id, [...(byWorkspace.get(found.workspace.id) ?? []), found.relative]);
+        }
+        for (const [workspaceId, paths] of byWorkspace) {
+          this.activity.record(workspaceId, paths, actor, tool, Date.now(), agentId);
+          // The agent knows what it just wrote.
+          for (const file of paths) this.activity.noteRead(agentId, workspaceId, file);
+          this.broadcast({ type: "files_changed", workspaceId, paths });
+        }
+        return { ok: true };
+      }
+      case "check_write": {
+        const found = this.locate(request.path);
+        if (!found) return { ok: true };
+        const last = this.activity.checkWrite(agentId, actor, found.workspace.id, found.relative);
+        return last ? { ok: true, stale: { by: actorName(last.by), at: last.at } } : { ok: true };
+      }
+      default:
+        return { ok: false, error: "unknown request" };
+    }
+  }
+
+  /** The user changed files in the file panel: record it (and keep a version), refresh other panels. */
+  private async userChanged(workspaceId: string, paths: string[], tool: string) {
+    this.activity.record(workspaceId, paths, { kind: "user" }, tool);
+    this.broadcast({ type: "files_changed", workspaceId, paths });
+    const scope = this.versionScope(workspaceId);
+    const labels: Record<string, string> = { upload: "上传", mkdir: "新建文件夹", move: "移动", delete: "删除" };
+    if (!scope) return;
+    // Recorded before the reply, so a later agent change can't end up in the user's version.
+    await this.versions.snapshot(scope, paths, { author: "用户", message: `${labels[tool] ?? tool} ${paths.join("、")}`, kind: "user" })
+      .catch((error) => this.log(`could not record a version of ${workspaceId}: ${error.message}`));
+  }
+
+  /** Start a workspace's version history if it keeps one (best effort). */
+  private async ensureVersions(workspaceId: string) {
+    const scope = this.versionScope(workspaceId);
+    if (!scope) return;
+    await this.versions.ensure(scope).catch((error) => this.log(`could not start the versions of ${workspaceId}: ${error.message}`));
+  }
+
+  /** A workspace that keeps version snapshots (and git is here), as the version store sees it. */
+  private versionScope(workspaceId: string): VersionScope | null {
+    const workspace = this.workspaces.get(workspaceId);
+    if (!workspace?.snapshots || !versionsAvailable()) return null;
+    try {
+      return { id: workspaceId, root: this.workspaces.root(workspaceId), keepDays: workspace.keepDays ?? KEEP_DAYS.default };
+    } catch {
+      return null;
+    }
+  }
+
+  /** An agent's run ended: the files it changed become one version per workspace ("撤销这一轮的修改"). */
+  private async snapshotRun(agentId: string) {
+    const changes = this.activity.endRun(agentId);
+    const bridge = this.bridges.get(agentId);
+    if (!bridge || !changes.size) return;
+    const author = actorName(this.actor(agentId));
+    const message = bridge.lastPrompt() || "（这一轮的修改）";
+    const recorded: NonNullable<AgentMeta["lastRun"]>["changes"] = [];
+    for (const [workspaceId, files] of changes) {
+      const scope = this.versionScope(workspaceId);
+      if (!scope) continue;
+      try {
+        const version = await this.versions.snapshot(scope, files, { author, message, kind: "run" });
+        if (version) {
+          recorded.push({ workspaceId, workspaceName: this.workspaces.get(workspaceId)?.name ?? workspaceId, commit: version.commit, files: version.files.map((file) => file.path) });
+        }
+      } catch (error) {
+        this.log(`could not record a version of ${workspaceId}: ${(error as Error).message}`);
+      }
+    }
+    if (recorded.length) bridge.setLastRun({ at: Date.now(), changes: recorded });
+  }
+
+  private broadcast(message: ServerMessage) {
+    for (const client of this.clients.keys()) {
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
 
   /** An agent's extension asks about the shared desktop. */
   private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
@@ -492,20 +1246,68 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
 
   /**
-   * Called before an agent's pi starts. Frees the least recently active idle
-   * agent when the machine is at its limit; throws if that is not enough.
+   * Called before an agent's pi starts. A member instance that finds no room
+   * waits in line ("等待运行名额") until another agent stops or goes idle,
+   * since a group's answers come one after another anyway; any other agent
+   * gets the error right away.
    */
   private async admit(id: string) {
+    for (;;) {
+      try {
+        return await this.admitNow(id);
+      } catch (error) {
+        if (!(error instanceof CapacityError) || !this.bridges.get(id)?.group) throw error;
+        await new Promise<void>((resolve, reject) => {
+          this.waiting.set(id, { resolve, reject });
+          this.scheduleRoster();
+        }).finally(() => {
+          this.waiting.delete(id);
+          this.scheduleRoster();
+        });
+      }
+    }
+  }
+
+  /** A member instance is waiting for a run slot. */
+  queued(id: string): boolean {
+    return this.waiting.has(id);
+  }
+
+  /** Stop waiting for a run slot (its group was stopped). */
+  private cancelWait(id: string) {
+    this.waiting.get(id)?.reject(new AdmitCancelled("已停止。"));
+  }
+
+  /** An agent stopped or went idle: members waiting for a slot try again (at most a few times a second). */
+  private wakeWaiting() {
+    if (!this.waiting.size || this.wakeTimer) return;
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      for (const waiter of [...this.waiting.values()]) waiter.resolve();
+    }, 250);
+  }
+
+  /**
+   * Frees the least recently active idle agent when the machine is at its
+   * limit; throws (CapacityError) if that is not enough.
+   */
+  private async admitNow(id: string) {
     const self = this.bridges.get(id);
     const dedicated = self !== undefined && desktopMode(self.profile) === "dedicated";
-    const others = () => [...this.bridges.values()].filter((bridge) => bridge.id !== id && bridge.processAlive);
+    // Members waiting for a slot hold no process yet.
+    const others = () => [...this.bridges.values()]
+      .filter((bridge) => bridge.id !== id && bridge.processAlive && !this.waiting.has(bridge.id));
     const idleOthers = (filter: (bridge: AgentBridge) => boolean = () => true) => others()
       .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests && filter(bridge))
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
     // A dedicated agent whose desktop isn't up yet also needs a desktop's worth of memory.
-    const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(id, this.stateDir))).running;
+    const owner = self?.desktopOwner ?? id;
+    const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(owner, this.stateDir))).running;
     const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
-    const full = () => others().length >= this.limits.maxRunningAgents || !hasRoomFor(budget);
+    // Group members never take the last slot: a private chat with the user can always start.
+    const max = this.limits.maxRunningAgents;
+    const limit = self?.group && max > 1 ? max - 1 : max;
+    const full = () => others().length >= limit || !hasRoomFor(budget);
     while (full()) {
       const idle = idleOthers();
       if (!idle.length || !(await this.stopAgent(idle[0]))) break;
@@ -514,21 +1316,21 @@ export class AgentRegistry implements AgentHub {
       if (this.limits.maxDesktops === 0) {
         throw new Error("这台机器的内存不够开独占桌面。请把这个 agent 改成共享桌面，或换一台内存更大的机器。");
       }
-      while ((await runningDedicatedDesktops(this.stateDir, id)) >= this.limits.maxDesktops) {
+      while ((await runningDedicatedDesktops(this.stateDir, owner)) >= this.limits.maxDesktops) {
         const idle = idleOthers((bridge) => desktopMode(bridge.profile) === "dedicated");
         if (!idle.length || !(await this.stopAgent(idle[0]))) {
-          throw new Error(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
+          throw new CapacityError(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
         }
       }
     }
-    if (others().length >= this.limits.maxRunningAgents) {
-      throw new Error(
-        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${this.limits.maxRunningAgents} 个。请先停止或等待其中一个完成。`,
+    if (others().length >= limit) {
+      throw new CapacityError(
+        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${max} 个${limit < max ? "（群成员最多用 " + limit + " 个，留一个给私聊）" : ""}。请先停止或等待其中一个完成。`,
       );
     }
     if (!hasRoomFor(MEMORY_BUDGET.agent)) {
       const available = availableMemory();
-      throw new Error(
+      throw new CapacityError(
         `内存不足（可用约 ${Math.round((available ?? 0) / 1024 / 1024)} MiB），无法再启动一个 agent。请先停止其他 agent 或关闭桌面上的应用。`,
       );
     }
@@ -537,7 +1339,11 @@ export class AgentRegistry implements AgentHub {
   /** Stop an idle agent's pi (and its dedicated desktop) to free memory. */
   private async stopAgent(bridge: AgentBridge): Promise<boolean> {
     if (!(await bridge.stopIfIdle())) return false;
-    if (desktopMode(bridge.profile) === "dedicated") await stopDedicatedDesktop(bridge.id, this.stateDir).catch(() => {});
+    // A dedicated desktop stops once neither its agent nor one of its member instances runs.
+    const owner = bridge.desktopOwner;
+    const inUse = [...this.bridges.values()].some((other) => other !== bridge && other.desktopOwner === owner
+      && other.processAlive && desktopMode(other.profile) === "dedicated");
+    if (desktopMode(bridge.profile) === "dedicated" && !inUse) await stopDedicatedDesktop(owner, this.stateDir).catch(() => {});
     return true;
   }
 
@@ -550,13 +1356,13 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** The desktop an agent works on: the shared one, its own, or none. */
-  private prepareDesktop(profile: AgentProfile) {
+  /** The desktop an agent works on: the shared one, its own (a member instance uses its agent's), or none. */
+  private prepareDesktop(profile: AgentProfile, owner = profile.id) {
     switch (desktopMode(profile)) {
       case "none":
         return Promise.resolve(null);
       case "dedicated":
-        return startDedicatedDesktop(profile.id, { stateDir: this.stateDir });
+        return startDedicatedDesktop(owner, { stateDir: this.stateDir });
       default:
         return startDesktop({ stateDir: this.stateDir });
     }
@@ -564,9 +1370,18 @@ export class AgentRegistry implements AgentHub {
 
   async shutdown() {
     if (this.rosterTimer) clearTimeout(this.rosterTimer);
+    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    for (const waiter of [...this.waiting.values()]) waiter.reject(new AdmitCancelled("服务器正在关闭。"));
     if (this.idleTimer) clearInterval(this.idleTimer);
     this.lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
   }
+}
+
+/** A path from the browser as git sees it: relative, "/"-separated, never leaving the workspace. */
+function listPath(input: unknown): string {
+  const segments = workspaceRelativePath(input);
+  if (!segments?.length) throw new Error("路径无效。");
+  return segments.join("/");
 }

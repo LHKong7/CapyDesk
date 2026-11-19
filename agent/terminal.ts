@@ -44,6 +44,12 @@ export interface AgentTerminalOptions {
   window?: boolean;
   /** Called before the window opens (it takes the keyboard focus), e.g. to wait for a turn on a shared desktop. */
   beforeOpenWindow?: () => Promise<void>;
+  /** bwrap arguments for one command (lib/workspace/sandbox.ts); null or absent: run it directly. */
+  sandbox?: (job: { commandFile: string; cwd: string }) => string[] | null;
+  /** Folders in which the runner looks for files a command changed (skipping .git, node_modules, …). */
+  watch?: string[];
+  /** Files a command changed in the watched folders (absolute paths, at most 200). */
+  onChanged?: (files: string[]) => void;
 }
 
 export class AgentTerminal {
@@ -53,17 +59,23 @@ export class AgentTerminal {
   private readonly title: string;
   private readonly window: boolean;
   private readonly beforeOpenWindow?: () => Promise<void>;
+  private readonly sandbox?: AgentTerminalOptions["sandbox"];
+  private readonly watch?: string[];
+  private readonly onChanged?: (files: string[]) => void;
 
   constructor(
     private readonly jobDir: string,
     private readonly runnerPath: string,
-    { socket = "anywhere-agent", title = "Agent Terminal", window = true, beforeOpenWindow }: AgentTerminalOptions = {},
+    { socket = "anywhere-agent", title = "Agent Terminal", window = true, beforeOpenWindow, sandbox, watch, onChanged }: AgentTerminalOptions = {},
   ) {
     this.fifo = path.join(jobDir, "queue");
     this.socket = socket;
     this.title = title;
     this.window = window;
     this.beforeOpenWindow = beforeOpenWindow;
+    this.sandbox = sandbox;
+    this.watch = watch;
+    this.onChanged = onChanged;
   }
 
   private tmux(...args: string[]) {
@@ -198,6 +210,10 @@ export class AgentTerminal {
     fs.writeFileSync(file("cmd"), exports ? `${exports}\n${command}` : command);
     fs.writeFileSync(file("show"), command);
     fs.writeFileSync(file("cwd"), cwd);
+    // The runner wraps the command in bwrap with these arguments (NUL-separated).
+    const sandbox = this.sandbox?.({ commandFile: file("cmd"), cwd });
+    if (sandbox) fs.writeFileSync(file("sandbox"), `${sandbox.join("\0")}\0`);
+    if (this.watch?.length) fs.writeFileSync(file("watch"), `${this.watch.join("\n")}\n`);
     await this.submit(id);
 
     let offset = 0;
@@ -229,6 +245,7 @@ export class AgentTerminal {
         if (fs.existsSync(file("exit"))) {
           pump();
           const code = Number(fs.readFileSync(file("exit"), "utf8").trim());
+          this.reportChanged(file("changed"));
           if (stopReason === "aborted") throw new Error("aborted");
           if (stopReason === "timeout") throw new Error(`timeout:${timeout}`);
           return { exitCode: Number.isFinite(code) ? code : 1 };
@@ -245,7 +262,19 @@ export class AgentTerminal {
         await sleep(80);
       }
     } finally {
-      for (const ext of ["cmd", "show", "cwd", "out", "exit"]) fs.rmSync(file(ext), { force: true });
+      for (const ext of ["cmd", "show", "cwd", "out", "exit", "sandbox", "watch", "changed", "mark", "before"]) fs.rmSync(file(ext), { force: true });
     }
+  }
+
+  /** Pass on the files the runner found changed during a command. */
+  private reportChanged(listFile: string) {
+    if (!this.onChanged) return;
+    let files: string[] = [];
+    try {
+      files = fs.readFileSync(listFile, "utf8").split("\n").filter((line) => line.startsWith("/"));
+    } catch {
+      return;
+    }
+    if (files.length) this.onChanged(files.slice(0, 200));
   }
 }
