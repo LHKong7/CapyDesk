@@ -1037,3 +1037,10 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 - **内存**：网关打包时 npm 包不打进去。把 pi-coding-agent 一起打包并摇树并没有去掉 pi-tui、pi-mcp 等（包的入口有副作用），反而让它自己的嵌套依赖（如 minimatch）解析到错误的版本，所以网关实测 125 MB，而不是估计的 95 MB。Igor 进程空闲 59–62 MB。会话条目仍都在内存里，但模型不会再看到的图片会被释放（见“会话文件”的“内存”）。
 - **凭据变化**：在聊天里保存 API Key 或自定义模型、在设置页登录厂商之后，网关重读 `auth.json` / `models.json`，所有 Igor agent 刷新模型列表，不再重启（pi 仍然重启保存的那个 agent）。
 - **`configure`**：命令已有，但 bridge 还没有用它：改了需要重启的 profile 字段（`needsRestart`）时，Igor 和 pi 一样带着同一个会话重启（空闲时立即，否则等这一轮结束）。改用 `configure`、缩小 `needsRestart` 留到以后。
+- **MCP**：
+  - Igor 进程能拿到的 MCP 配置和 token 限于它的 agent 选的服务器：选择随网关 token 登记（`issueToken` 的 `mcpServers`），网关重启后随 token 重新登记。
+  - “测试连接”在有 bubblewrap 时在一个临时沙箱里启动 stdio 服务器（相当于 `confirm` 边界、没有工作区：主目录只读、状态目录隐藏、私有 `/tmp`），没有时直接在网关里启动，结果和界面会说明。
+  - 不用 pi 的 pi.dev 客户端元数据文档登录（客户端标识是 Igor 的）：在 pi 里用那种方式登录过的服务器，access token 过期后要在 Igor 里重新登录一次；动态注册或配置了客户端的照常刷新。
+  - `!command` 的值异步执行（pi 是阻塞的），一个慢命令不会卡住所有 agent 的模型流。网页上不能写入新的 `!command` 值，和 API Key 的规则一样；字面的密钥类值回到浏览器时显示为 `••••••`，保存时保留原值。
+  - 工具全部隐藏的服务器不连接；资源工具取它能到达的服务器里最宽的暴露方式（pi 的规则），除非这些服务器都免审批，否则要审批；`tool_search` 不需要审批。用 `tool_search` 声明过的工具在重启后仍然声明（pi 不会）。
+  - 还没做：每个 agent 的连接状态和 stderr 末尾随 `meta` 推给界面；registry 的内存估算单独计入 MCP 子进程；审批卡片显示服务器的 `readOnlyHint` / `destructiveHint`。
