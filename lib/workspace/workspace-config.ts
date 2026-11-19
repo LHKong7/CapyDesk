@@ -52,6 +52,8 @@ export interface WorkspaceInfo {
   createdAt: number;
   /** The built-in home workspace: not stored, cannot be deleted or renamed. */
   builtin?: boolean;
+  /** Created for one agent when the agent was created (deleting the agent may delete it too). */
+  createdFor?: { kind: "agent"; id: string };
 }
 
 /** A workspace as the workspace page lists it. */

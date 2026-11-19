@@ -63,7 +63,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         ? { type: "duplicate_agent", requestId: data.requestId as string, agentId: data.agentId }
         : null;
     case "delete_agent":
-      return isId(data.agentId) ? { type: "delete_agent", agentId: data.agentId } : null;
+      if (data.deleteWorkspace !== undefined && typeof data.deleteWorkspace !== "boolean") return null;
+      return isId(data.agentId)
+        ? { type: "delete_agent", agentId: data.agentId, ...(data.deleteWorkspace ? { deleteWorkspace: true } : {}) }
+        : null;
     case "take_over":
     case "hand_back": {
       if (data.desktopId !== undefined && !isId(data.desktopId)) return null;

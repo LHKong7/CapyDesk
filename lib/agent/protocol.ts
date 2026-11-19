@@ -273,7 +273,8 @@ export type ClientMessage =
   | { type: "create_agent"; requestId: string; profile: AgentProfileInput }
   | { type: "update_agent"; agentId: string; profile: AgentProfileInput }
   | { type: "duplicate_agent"; requestId: string; agentId: string }
-  | { type: "delete_agent"; agentId: string }
+  /** `deleteWorkspace`: also delete the workspace created for the agent, if nothing else uses it. */
+  | { type: "delete_agent"; agentId: string; deleteWorkspace?: boolean }
   /** Take over a desktop (default: the shared one): pauses every agent working on it. */
   | { type: "take_over"; desktopId?: string }
   | { type: "hand_back"; note?: string; desktopId?: string }

@@ -575,6 +575,7 @@ export function AgentSettingsDialog({
   onSave,
   onDuplicate,
   onDelete,
+  ownWorkspace,
   onClose,
 }: {
   profile: AgentProfile;
@@ -589,11 +590,15 @@ export function AgentSettingsDialog({
   onOpenSkills: () => void;
   onSave: (profile: AgentProfileInput) => void;
   onDuplicate: () => void;
-  onDelete: () => void;
+  /** Delete the agent; `deleteWorkspace`: also the workspace created for it. */
+  onDelete: (deleteWorkspace: boolean) => void;
+  /** The workspace created for this agent, when nothing else uses it: deleting the agent may take it along. */
+  ownWorkspace?: string;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(() => toDraft(profile));
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteWorkspace, setDeleteWorkspace] = useState(false);
   const isDefault = profile.id === DEFAULT_AGENT_ID;
   const { id: _id, ...base } = profile;
   void _id;
@@ -605,7 +610,7 @@ export function AgentSettingsDialog({
       footer={
         <>
           {!isDefault && (
-            <Button danger onClick={() => (confirmDelete ? onDelete() : setConfirmDelete(true))}>
+            <Button danger onClick={() => (confirmDelete ? onDelete(deleteWorkspace) : setConfirmDelete(true))}>
               <Trash2 className="size-3.5" /> {confirmDelete ? "再点一次确认删除" : "删除"}
             </Button>
           )}
@@ -637,6 +642,12 @@ export function AgentSettingsDialog({
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .anywhere/trash/。</span>}
       </p>
+      {confirmDelete && ownWorkspace && (
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+          <input type="checkbox" className="accent-red-400" checked={deleteWorkspace} onChange={(e) => setDeleteWorkspace(e.target.checked)} />
+          也删除为它新建的工作区「{ownWorkspace}」（文件移到 .anywhere/trash/）
+        </label>
+      )}
     </Modal>
   );
 }

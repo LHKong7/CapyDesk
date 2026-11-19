@@ -590,7 +590,7 @@ export class AgentRegistry implements AgentHub {
       case "update_agent":
         return this.update(message.agentId, message.profile);
       case "delete_agent":
-        return this.delete(message.agentId);
+        return this.delete(message.agentId, { deleteWorkspace: message.deleteWorkspace === true });
       case "take_over":
       case "hand_back": {
         const desktopId = message.desktopId ?? DEFAULT_DESKTOP_ID;
@@ -658,7 +658,7 @@ export class AgentRegistry implements AgentHub {
     this.checkProfile(profile);
     if (!profile.workspaces) {
       // A new agent gets a workspace of its own.
-      const workspace = this.workspaces.create({ name: `${profile.name} 的工作区` });
+      const workspace = this.workspaces.create({ name: `${profile.name} 的工作区`, createdFor: { kind: "agent", id } });
       profile = { ...profile, workspaces: { primary: workspace.id } };
     }
     // New agents are kept to their workspaces unless chosen otherwise ("off" is stored as no field).
@@ -714,7 +714,8 @@ export class AgentRegistry implements AgentHub {
     this.broadcastWorkspaces();
   }
 
-  private async delete(id: string) {
+  /** Delete an agent; `deleteWorkspace`: also the workspace created for it, unless something else uses it. */
+  private async delete(id: string, { deleteWorkspace = false } = {}) {
     if (id === DEFAULT_AGENT_ID) throw new Error("默认 agent 不能删除。");
     const bridge = this.bridges.get(id);
     if (!bridge || bridge.group || !isAgentId(id)) throw new Error("这个 agent 已不存在。");
@@ -733,6 +734,18 @@ export class AgentRegistry implements AgentHub {
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
     const trashed = trashAgentFiles(this.stateDir, id);
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
+    if (deleteWorkspace) {
+      for (const workspace of this.workspaces.list()) {
+        if (workspace.createdFor?.kind !== "agent" || workspace.createdFor.id !== id) continue;
+        const users = this.workspaceUsers(workspace.id);
+        if (users.length) {
+          this.log(`workspace ${workspace.id} of deleted agent ${id} is still used by ${users.map((user) => user.name).join(", ")}; kept`);
+          continue;
+        }
+        this.workspaces.delete(workspace.id);
+        this.activity.forget(workspace.id);
+      }
+    }
     this.scheduleRoster();
     this.broadcastSkills();
     this.broadcastWorkspaces();

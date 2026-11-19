@@ -74,6 +74,11 @@ export function moveAcross(source: string, target: string) {
   }
 }
 
+function isCreatedFor(value: unknown): value is { kind: "agent"; id: string } {
+  const record = value as { kind?: unknown; id?: unknown } | null;
+  return typeof record === "object" && record !== null && record.kind === "agent" && typeof record.id === "string";
+}
+
 export const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 
 export class WorkspaceManager {
@@ -136,6 +141,7 @@ export class WorkspaceManager {
           kind,
           path: location,
           snapshots: typeof stored.snapshots === "boolean" ? stored.snapshots : kind === "managed",
+          ...(isCreatedFor(stored.createdFor) ? { createdFor: { kind: "agent" as const, id: stored.createdFor.id } } : {}),
           createdAt: typeof stored.createdAt === "number" ? stored.createdAt : 0,
         });
       } catch (error) {
@@ -145,9 +151,10 @@ export class WorkspaceManager {
   }
 
   private save(workspace: WorkspaceInfo) {
-    const { id, name, description, kind, snapshots, createdAt } = workspace;
+    const { id, name, description, kind, snapshots, createdAt, createdFor } = workspace;
     writeJson(path.join(this.recordDir(id), "workspace.json"), {
       id, name, description, kind, ...(kind === "attached" ? { path: workspace.path } : {}), snapshots, createdAt,
+      ...(createdFor ? { createdFor } : {}),
     });
   }
 
@@ -199,7 +206,7 @@ export class WorkspaceManager {
   }
 
   /** A new managed workspace (an empty folder under the state directory). */
-  create(input: { name: unknown; description?: unknown; snapshots?: unknown }): WorkspaceInfo {
+  create(input: { name: unknown; description?: unknown; snapshots?: unknown; createdFor?: WorkspaceInfo["createdFor"] }): WorkspaceInfo {
     this.checkCount();
     const id = this.newId();
     const workspace: WorkspaceInfo = {
@@ -210,6 +217,7 @@ export class WorkspaceManager {
       path: path.join(this.recordDir(id), "files"),
       snapshots: typeof input.snapshots === "boolean" ? input.snapshots : true,
       createdAt: this.now(),
+      ...(input.createdFor ? { createdFor: input.createdFor } : {}),
     };
     fs.mkdirSync(workspace.path, { recursive: true, mode: 0o700 });
     this.save(workspace);

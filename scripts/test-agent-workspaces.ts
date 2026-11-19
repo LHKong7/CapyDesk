@@ -297,3 +297,36 @@ test("file panel: credentials stay hidden; the home workspace hides its dotfiles
   assert.throws(() => readFile(repoScope, ".aws/credentials"), /不能在文件面板/);
   assert.throws(() => listDir(repoScope, "keys"), /不能在文件面板|不在这个工作区/);
 });
+
+test("deleting an agent can take the workspace created for it, unless something else uses it", async (t) => {
+  const { stateDir, home } = setup(t);
+  const registry = new AgentRegistry({
+    stateDir, workspaceRoots: [home], homePath: home, limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 },
+  });
+  t.after(() => registry.shutdown());
+  const { client, messages } = collector();
+  const create = async (name: string) => {
+    await registry.handle({ type: "create_agent", requestId: name, profile: { name, desktop: { mode: "none" } } }, client);
+    const id = (messages.find((m) => m.type === "agent_created" && m.requestId === name) as { agentId: string }).agentId;
+    return { id, workspace: registry.get(id)!.profile.workspaces!.primary };
+  };
+  const a = await create("甲");
+  const b = await create("乙");
+  assert.deepEqual(registry.workspaces.get(a.workspace)?.createdFor, { kind: "agent", id: a.id });
+  // Reloaded from disk too.
+  assert.deepEqual(new WorkspaceManager({ stateDir, roots: [home], homePath: home }).get(a.workspace)?.createdFor, { kind: "agent", id: a.id });
+
+  // 甲's workspace goes with it.
+  await registry.handle({ type: "delete_agent", agentId: a.id, deleteWorkspace: true }, client);
+  assert.equal(registry.workspaces.get(a.workspace), undefined);
+  // 乙's workspace is also used by another agent: it stays.
+  await registry.handle({ type: "create_agent", requestId: "c", profile: { name: "丙", desktop: { mode: "none" }, workspaces: { primary: b.workspace } } }, client);
+  await registry.handle({ type: "delete_agent", agentId: b.id, deleteWorkspace: true }, client);
+  assert.ok(registry.workspaces.get(b.workspace));
+  // Without the flag nothing but the agent is deleted.
+  const d = await create("丁");
+  await registry.handle({ type: "delete_agent", agentId: d.id }, client);
+  assert.ok(registry.workspaces.get(d.workspace));
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: "delete_agent", agentId: "agent-1", deleteWorkspace: true })), { type: "delete_agent", agentId: "agent-1", deleteWorkspace: true });
+  assert.equal(parseClientMessage(JSON.stringify({ type: "delete_agent", agentId: "agent-1", deleteWorkspace: "yes" })), null);
+});

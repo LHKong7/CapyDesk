@@ -270,8 +270,10 @@ export function Workspace() {
           onDuplicate={() => {
             if (hub.duplicateAgent(profile.id)) setDialog(null);
           }}
-          onDelete={() => {
-            if (hub.sendRaw({ type: "delete_agent", agentId: profile.id })) setDialog(null);
+          ownWorkspace={hub.workspaces.find((item) => item.createdFor?.id === profile.id
+            && item.usedBy.every((user) => user.kind === "agent" && user.id === profile.id))?.name}
+          onDelete={(deleteWorkspace) => {
+            if (hub.sendRaw({ type: "delete_agent", agentId: profile.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) })) setDialog(null);
           }}
           onClose={() => setDialog(null)}
         />
