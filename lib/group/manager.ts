@@ -108,6 +108,17 @@ interface GroupState {
   /** Members triggered and not done yet, with the round and depth they answer in. */
   pending: Map<string, { round: number; depth: number }>;
   plans: Map<string, Plan[]>;
+  /**
+   * Requests for members that are still working: each starts as a run of
+   * its own once the member is done, so its answers don't merge into one.
+   */
+  waiting: Map<string, Job[]>;
+}
+
+/** A request for a member to answer: the user's message (with its images) or another member's mention. */
+interface Job {
+  cause: GroupMessage;
+  images?: ImageContent[];
 }
 
 const KEEP_RECENT = 200;
@@ -142,6 +153,7 @@ export class GroupManager {
       rounds: new Map(),
       pending: new Map(),
       plans: new Map(),
+      waiting: new Map(),
     });
   }
 
@@ -173,7 +185,7 @@ export class GroupManager {
   }
 
   summaries(): GroupSummary[] {
-    return [...this.states.values()].map(({ profile, recent, lastSeq, pending }) => ({
+    return [...this.states.values()].map(({ profile, recent, lastSeq, pending, waiting }) => ({
       id: profile.id,
       name: profile.name,
       goal: profile.goal,
@@ -183,8 +195,9 @@ export class GroupManager {
       limits: profile.limits,
       lastSeq,
       lastAt: recent.at(-1)?.at ?? profile.createdAt,
-      working: profile.members.filter((id) => pending.has(id) || this.host.working(profile.id, id)),
+      working: profile.members.filter((id) => pending.has(id) || waiting.has(id) || this.host.working(profile.id, id)),
       queued: profile.members.filter((id) => this.host.queued(profile.id, id)),
+      backlog: Object.fromEntries([...waiting].filter(([, jobs]) => jobs.length).map(([id, jobs]) => [id, jobs.length])),
       workspace: profile.workspace,
       workspaceCreated: profile.workspaceCreated,
       extraWorkspaces: profile.extraWorkspaces,
@@ -434,35 +447,46 @@ export class GroupManager {
       return;
     }
     turns.current = next;
-    this.trigger(state, next, turns.cause, turns.images, { afterAnswers: true });
+    this.trigger(state, next, turns.cause, turns.images);
   }
 
   /**
    * Ask a member to answer `cause`: the user's message (sent as a real prompt)
    * or another member's message that mentions it (delivered with a trigger).
    */
-  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[], { afterAnswers = false } = {}) {
+  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[]) {
     const { profile } = state;
     if (!profile.members.includes(agentId) || !this.host.agent(agentId) || cause.from === agentId) return;
     const round = state.rounds.get(cause.round);
     if (!round || round.stopped) return;
-    const fromUser = cause.from === "user";
-    if (state.pending.has(agentId)) {
-      // Already answering: a member's mention waits until then (only once);
-      // the user's own message still reaches it, after its current work.
-      if (!fromUser) return;
-    } else {
-      if (round.triggered >= profile.limits.perRound) {
-        this.noticeOnce(state, round, "limit", `已达到本轮上限（${profile.limits.perRound} 次回复），新的 @ 不再触发。回复我继续。`);
-        return;
-      }
-      round.triggered++;
-      state.pending.set(agentId, { round: round.id, depth: cause.depth ?? 0 });
+    const busy = state.pending.has(agentId) || this.host.working(profile.id, agentId);
+    const queue = state.waiting.get(agentId) ?? [];
+    // A member's mention waits only once: the member reads every newer message when it gets to it.
+    if (busy && cause.from !== "user" && queue.some((job) => job.cause.from !== "user")) return;
+    if (round.triggered >= profile.limits.perRound) {
+      this.noticeOnce(state, round, "limit", `已达到本轮上限（${profile.limits.perRound} 次回复），新的 @ 不再触发。回复我继续。`);
+      return;
     }
-    // The user's message comes as the prompt, after the context: what came before it, or, for a
-    // later turn in "所有成员依次回答", also the answers after it.
-    const plan: Plan = fromUser
-      ? { until: afterAnswers ? state.lastSeq : cause.seq - 1, skip: cause.seq }
+    round.triggered++;
+    if (busy) {
+      // Still answering: this request becomes its next run, not a follow-up merged into the current one.
+      queue.push({ cause, images });
+      state.waiting.set(agentId, queue);
+      this.host.changed();
+      return;
+    }
+    this.start(state, agentId, { cause, images });
+  }
+
+  /** Start a member's run for one request. */
+  private start(state: GroupState, agentId: string, { cause, images }: Job) {
+    const { profile } = state;
+    state.pending.set(agentId, { round: cause.round, depth: cause.depth ?? 0 });
+    // The user's message comes as the prompt, after the context: everything up to now but that
+    // message (later answers too, e.g. in "所有成员依次回答" or after waiting its turn). A
+    // member's mention comes with the messages up to it, asking the member to answer.
+    const plan: Plan = cause.from === "user"
+      ? { until: state.lastSeq, skip: cause.seq }
       : { until: cause.seq, cause: cause.seq };
     const plans = state.plans.get(agentId) ?? [];
     plans.push(plan);
@@ -472,12 +496,25 @@ export class GroupManager {
     try {
       member = this.host.member(profile, agentId);
     } catch (error) {
-      this.failed(state, agentId, plan, round.id, error as Error);
+      this.failed(state, agentId, plan, cause.round, error as Error);
       return;
     }
-    member.deliver(fromUser ? { text: cause.text, images } : undefined).catch((error: Error) => {
-      this.failed(state, agentId, plan, round.id, error);
+    member.deliver(cause.from === "user" ? { text: cause.text, images } : undefined).catch((error: Error) => {
+      this.failed(state, agentId, plan, cause.round, error);
     });
+  }
+
+  /** A member is done: start its next waiting request, if any. */
+  private drain(state: GroupState, agentId: string) {
+    const queue = state.waiting.get(agentId);
+    while (queue?.length) {
+      const job = queue.shift()!;
+      if (state.rounds.get(job.cause.round)?.stopped) continue;
+      if (!queue.length) state.waiting.delete(agentId);
+      this.start(state, agentId, job);
+      return;
+    }
+    state.waiting.delete(agentId);
   }
 
   private failed(state: GroupState, agentId: string, plan: Plan, roundId: number, error: Error) {
@@ -490,6 +527,7 @@ export class GroupManager {
     // Stopping the group also cancels members waiting for a run slot: nothing to report then.
     if (!round?.stopped) this.notice(state, `${this.nameOf(agentId)} 没能开始工作：${error.message}`, roundId);
     this.nextTurn(state, round, agentId);
+    this.drain(state, agentId);
     this.host.changed();
   }
 
@@ -505,8 +543,10 @@ export class GroupManager {
     const plan = state.plans.get(agentId)?.shift() ?? { until: state.lastSeq };
     const from = state.delivered[agentId] ?? 0;
     const until = Math.min(plan.until, state.lastSeq);
+    // Requests still waiting for this member arrive with their own run, not as context now.
+    const later = new Set((state.waiting.get(agentId) ?? []).map((job) => job.cause.seq));
     let messages = this.between(state, from, until)
-      .filter((message) => message.from !== agentId && message.from !== "system" && message.seq !== plan.skip);
+      .filter((message) => message.from !== agentId && message.from !== "system" && message.seq !== plan.skip && !later.has(message.seq));
     // The mention that asks it to answer is always included, even if it was delivered before.
     if (plan.cause && !messages.some((message) => message.seq === plan.cause)) {
       const cause = this.between(state, plan.cause - 1, plan.cause);
@@ -579,6 +619,7 @@ export class GroupManager {
     state.pending.delete(agentId);
     if (aborted) {
       this.nextTurn(state, pending ? state.rounds.get(pending.round) : undefined, agentId);
+      this.drain(state, agentId);
       this.host.changed();
       return;
     }
@@ -604,6 +645,7 @@ export class GroupManager {
       }
     }
     this.nextTurn(state, round, agentId);
+    this.drain(state, agentId);
     this.host.changed();
   }
 
@@ -612,6 +654,7 @@ export class GroupManager {
     const state = this.require(groupId);
     for (const round of state.rounds.values()) round.stopped = true;
     state.plans.clear();
+    state.waiting.clear();
     const working = state.profile.members.filter((id) =>
       state.pending.has(id) || this.host.working(groupId, id) || this.host.queued(groupId, id));
     state.pending.clear();

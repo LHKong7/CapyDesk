@@ -167,6 +167,7 @@ export function GroupChat({
               <Loader2 className="size-3 animate-spin text-sky-300" />
               <span className="min-w-0 truncate">
                 {group.queued.includes(agentId) ? "等待运行名额" : instance ? `工作中…${instance.status === "running" ? ` ${agentActivity(instance)}` : ""}` : "工作中…"}
+                {group.backlog?.[agentId] ? ` · 还有 ${group.backlog[agentId]} 条排队` : ""}
               </span>
               <ChevronRight className="ml-auto size-3.5 shrink-0" />
             </button>

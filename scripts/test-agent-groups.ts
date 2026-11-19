@@ -146,22 +146,35 @@ test("the user mentions two members: both answer in parallel; a member's @ trigg
 
   s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "定价在 pricing.md。@开发者 货币单位是什么？" });
   await flush();
-  // The developer is still answering: the mention waits (only once).
+  // The developer is still answering: the mention waits for its own run, instead of merging into this one.
   assert.equal(s.delivered.length, 3);
+  assert.deepEqual(s.manager.summaries()[0].backlog, { "agent-b": 1 });
+  // A second mention while it waits is not queued again (the member reads it anyway).
+  s.manager.post("0a1b2c3d", "@研究员 再补充一点");
+  await flush();
+  s.manager.sync("0a1b2c3d", "agent-a");
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "补充好了 @开发者" });
+  await flush();
+  assert.deepEqual(s.manager.summaries()[0].backlog, { "agent-b": 1 });
   s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "接口可以接入。@Ann 请复核" });
   await flush();
-  assert.deepEqual(s.delivered.at(-1), { agentId: "agent-c" });
+  // Ann is asked, and the developer starts a separate run for the mention that waited.
+  assert.deepEqual(s.delivered.slice(-2), [{ agentId: "agent-c" }, { agentId: "agent-b" }]);
+  assert.deepEqual(s.manager.summaries()[0].backlog, {});
+  const waited = s.manager.sync("0a1b2c3d", "agent-b");
+  assert.ok(waited.ok && "content" in waited && waited.trigger === true);
+  assert.match(waited.content!, /研究员：定价在 pricing\.md。@开发者 货币单位是什么？/);
   const trigger = s.manager.sync("0a1b2c3d", "agent-c");
   assert.ok(trigger.ok && "content" in trigger && trigger.trigger === true);
-  assert.match(trigger.content!, /研究员：定价在 pricing\.md。@开发者 货币单位是什么？\n开发者：接口可以接入。@Ann 请复核\n（上面有成员 @ 了你：Ann，请回答。）$/);
-  assert.deepEqual(trigger.details?.seqs, [1, 2, 3, 4, 5]);
+  assert.match(trigger.content!, /开发者：接口可以接入。@Ann 请复核\n（上面有成员 @ 了你：Ann，请回答。）$/);
+  assert.deepEqual(trigger.details?.seqs, [1, 2, 3, 4, 5, 6, 7]);
 
   const posted = s.posted();
   assert.deepEqual(posted.map((m) => [m.from, m.round, m.depth ?? null]), [
-    ["user", 1, 0], ["agent-a", 1, 1], ["user", 3, 0], ["agent-a", 3, 1], ["agent-b", 3, 1],
+    ["user", 1, 0], ["agent-a", 1, 1], ["user", 3, 0], ["agent-a", 3, 1], ["user", 5, 0], ["agent-a", 5, 1], ["agent-b", 3, 1],
   ]);
   assert.equal(posted[3].instance, "g-0a1b2c3d-agent-a");
-  assert.deepEqual(posted[4].mentions, ["agent-c"]);
+  assert.deepEqual(posted[6].mentions, ["agent-c"]);
 
   // A run that ends without text still says something.
   s.manager.onSettled("0a1b2c3d", "agent-c", { aborted: false, text: null });
@@ -527,4 +540,30 @@ test("boundary in groups: at least confirm by default, each agent's own on reque
   assert.equal(registry.get(memberInstanceId(groupId, "main"))!.profile.boundary, "confirm");
   await registry.handle({ type: "update_group", requestId: "u", groupId, group: { name: "g", members: ["main"], replyMode: "host", limits: { perRound: 6, depth: 4 }, boundary: "inherit" } }, client);
   assert.equal(registry.get(memberInstanceId(groupId, "main"))!.profile.boundary, undefined);
+});
+
+test("a user's message to a busy member waits for its own run; stopping drops what waits", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b"] }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "@研究员 第一件事");
+  await flush();
+  s.manager.post("0a1b2c3d", "@研究员 第二件事");
+  s.manager.post("0a1b2c3d", "@研究员 第三件事");
+  await flush();
+  assert.deepEqual(s.delivered, [{ agentId: "agent-a", prompt: "@研究员 第一件事" }]);
+  assert.deepEqual(s.manager.summaries()[0].backlog, { "agent-a": 2 });
+  s.manager.sync("0a1b2c3d", "agent-a");
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "第一件做完了" });
+  await flush();
+  assert.deepEqual(s.delivered.at(-1), { agentId: "agent-a", prompt: "@研究员 第二件事" });
+  // Its own answer isn't context for it; nothing else happened in between.
+  assert.deepEqual(s.manager.sync("0a1b2c3d", "agent-a"), { ok: true });
+  // Each request gets its own answer in the group.
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "第二件做完了" });
+  await flush();
+  assert.deepEqual(s.delivered.at(-1), { agentId: "agent-a", prompt: "@研究员 第三件事" });
+  await s.manager.stop("0a1b2c3d");
+  assert.deepEqual(s.manager.summaries()[0].backlog, {});
+  assert.deepEqual(s.posted().filter((m) => m.from === "agent-a").map((m) => m.text), ["第一件做完了", "第二件做完了"]);
 });

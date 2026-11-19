@@ -117,6 +117,8 @@ export interface GroupSummary {
   working: string[];
   /** Members waiting for a free run slot (agent ids). */
   queued: string[];
+  /** Requests waiting for a member to finish its current answer, per member. */
+  backlog: Record<string, number>;
   workspace?: string;
   workspaceCreated?: boolean;
   extraWorkspaces?: WorkspaceGrant[];
