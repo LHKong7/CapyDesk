@@ -459,7 +459,7 @@ test("registry: at the run limit a member waits for a slot; stopping the group c
   registry.addClient(client);
   await registry.handle({ type: "create_group", requestId: "g", group: { name: "四人群", members: ["agent-a", "agent-b", "agent-c", "agent-d"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
   const { groupId } = (messages.find((m) => m.type === "reply") as { data: { groupId: string } }).data;
-  // Three members are running; the fourth has to wait.
+  // Two members are running: with three slots, the last is kept for a private chat, so the next member waits.
   const fake = (id: string, status: string) => {
     const bridge = registry.get(memberInstanceId(groupId, id))!;
     Object.defineProperty(bridge, "processAlive", { get: () => status !== "stopped", configurable: true });
@@ -473,7 +473,7 @@ test("registry: at the run limit a member waits for a slot; stopping the group c
   };
   const a = fake("agent-a", "running");
   fake("agent-b", "running");
-  fake("agent-c", "running");
+  const c = fake("agent-c", "stopped");
   const admit = (id: string) => (registry as unknown as { admit(id: string): Promise<void> }).admit(id);
   const d = memberInstanceId(groupId, "agent-d");
   let admitted = false;
@@ -482,8 +482,12 @@ test("registry: at the run limit a member waits for a slot; stopping the group c
   assert.equal(admitted, false);
   assert.equal(registry.queued(d), true);
   assert.deepEqual(registry.groups.summaries()[0].queued, ["agent-d"]);
-  // A plain agent at the limit still gets the error at once.
+  // The user's private chat still starts.
+  await admit("main");
+  // A plain agent at the real limit gets the error at once.
+  c.set("running");
   await assert.rejects(admit("main"), /最多同时运行 3 个/);
+  c.set("stopped");
 
   // One member finishes: it goes idle, the waiting member stops it and starts.
   a.set("idle");

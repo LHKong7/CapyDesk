@@ -206,7 +206,8 @@ for conclusions and to-dos, the group's own extra workspaces and skills, and
 the group's goal in their instructions; their own workspaces stay out unless
 the group settings allow them. A group can also have every member answer in
 turn. When the machine can't run another agent, a member waits for a free
-slot (等待运行名额) instead of failing. The rail shows unread messages per
+slot (等待运行名额) instead of failing, and members leave the last slot free
+so your private chats can always start. The rail shows unread messages per
 group, and the group settings show what its members' work has cost.
 
 ### Approval modes

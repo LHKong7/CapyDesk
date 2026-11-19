@@ -1228,7 +1228,10 @@ export class AgentRegistry implements AgentHub {
     const owner = self?.desktopOwner ?? id;
     const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(owner, this.stateDir))).running;
     const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
-    const full = () => others().length >= this.limits.maxRunningAgents || !hasRoomFor(budget);
+    // Group members never take the last slot: a private chat with the user can always start.
+    const max = this.limits.maxRunningAgents;
+    const limit = self?.group && max > 1 ? max - 1 : max;
+    const full = () => others().length >= limit || !hasRoomFor(budget);
     while (full()) {
       const idle = idleOthers();
       if (!idle.length || !(await this.stopAgent(idle[0]))) break;
@@ -1244,9 +1247,9 @@ export class AgentRegistry implements AgentHub {
         }
       }
     }
-    if (others().length >= this.limits.maxRunningAgents) {
+    if (others().length >= limit) {
       throw new CapacityError(
-        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${this.limits.maxRunningAgents} 个。请先停止或等待其中一个完成。`,
+        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${max} 个${limit < max ? "（群成员最多用 " + limit + " 个，留一个给私聊）" : ""}。请先停止或等待其中一个完成。`,
       );
     }
     if (!hasRoomFor(MEMORY_BUDGET.agent)) {
