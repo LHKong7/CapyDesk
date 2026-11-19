@@ -253,3 +253,31 @@ test("a new process continues the latest session", async (t) => {
   assert.equal(again.state().sessionFile, file);
   assert.ok(again.messages.some((message) => message.role === "user"));
 });
+
+test("a run budget ends the run after the turn that reaches it", async (t) => {
+  const { session, faux, events, nextSettle } = setup(t);
+  await session.init();
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("ls", {})], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxText("never reached")]),
+  ]);
+  const settled = nextSettle();
+  await session.prompt("work", undefined, undefined, { maxTokens: 1 });
+  await settled;
+  assert.equal(report(events).stopReason, "budget");
+  assert.equal(faux.getPendingResponseCount(), 1);
+});
+
+test("screenshots beyond the newest few are replaced by a note in what the model sees", async () => {
+  const { pruneScreenshots, PRUNED_SCREENSHOT } = await import("./pruning");
+  const shot = (i: number) => ({
+    role: "toolResult" as const, toolCallId: `c${i}`, toolName: "screenshot", isError: false, timestamp: i,
+    content: [{ type: "text" as const, text: `shot ${i}` }, { type: "image" as const, data: "AAAA", mimeType: "image/png" }],
+  });
+  const five = Array.from({ length: 5 }, (_, i) => shot(i));
+  assert.equal(pruneScreenshots(five), five, "below twice the kept number nothing changes");
+  const seven = pruneScreenshots(Array.from({ length: 7 }, (_, i) => shot(i)));
+  const images = seven.map((message) => (message as ReturnType<typeof shot>).content.filter((block) => block.type === "image").length);
+  assert.deepEqual(images, [0, 0, 0, 1, 1, 1, 1]);
+  assert.equal((seven[0] as ReturnType<typeof shot>).content[1].type === "text" && ((seven[0] as ReturnType<typeof shot>).content[1] as { text: string }).text, PRUNED_SCREENSHOT);
+});

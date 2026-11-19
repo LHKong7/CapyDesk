@@ -27,7 +27,7 @@ import {
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
 import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
-import type { AgentEngine, HostRequestRecord, PermissionChoice } from "./igor-protocol";
+import type { AgentEngine, HostRequestRecord, PermissionChoice, RunBudget } from "./igor-protocol";
 import { IgorProcess } from "./igor-process";
 import type { ModelGateway } from "./model-gateway";
 import { PiProcess } from "./pi-process";
@@ -814,7 +814,7 @@ export class AgentBridge {
    * member into its session (as context, or asking it to answer), then the
    * user's own message follows as a real prompt, after any current work.
    */
-  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }) {
+  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget) {
     this.lastActiveAt = Date.now();
     const pi = await this.ensureStarted();
     if (pi.engine === "igor") {
@@ -825,12 +825,35 @@ export class AgentBridge {
           type: "inject",
           messages: [{ customType: GROUP_MESSAGE_TYPE, content: reply.content, display: true, details: reply.details }],
           deliver: reply.trigger ? "followUp" : "context",
+          ...(budget ? { budget } : {}),
         });
       }
     } else {
       await pi.send({ type: "prompt", message: GROUP_SYNC_PROMPT });
     }
-    if (prompt) await this.handle({ type: "prompt", text: prompt.text, images: prompt.images, behavior: "followUp" });
+    if (prompt) await this.sendPrompt(prompt.text, prompt.images, "followUp", budget);
+  }
+
+  /**
+   * A user prompt: steered into or queued after current work (`behavior`).
+   * A budget (a group round's remainder) only reaches Igor; pi has none.
+   */
+  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", budget?: RunBudget) {
+    const text = rawText.trim();
+    if (!text && !images?.length) return;
+    const pi = await this.ensureStarted();
+    if (this.meta.userControl) {
+      this.interruptedByTakeOver = false;
+      this.setMeta({ userControl: false });
+    }
+    const busy = this.meta.status === "running";
+    await pi.send({
+      type: "prompt",
+      message: text,
+      images,
+      streamingBehavior: busy ? behavior : undefined,
+      ...(budget && pi.engine === "igor" ? { budget } : {}),
+    });
   }
 
   /** Stop the current work and drop queued messages (the group was stopped). */
@@ -962,23 +985,9 @@ export class AgentBridge {
         }
         return;
       }
-      case "prompt": {
-        const text = message.text.trim();
-        if (!text && !message.images?.length) return;
-        const pi = await this.ensureStarted();
-        if (this.meta.userControl) {
-          this.interruptedByTakeOver = false;
-          this.setMeta({ userControl: false });
-        }
-        const busy = this.meta.status === "running";
-        await pi.send({
-          type: "prompt",
-          message: text,
-          images: message.images,
-          streamingBehavior: busy ? (message.behavior ?? "steer") : undefined,
-        });
+      case "prompt":
+        await this.sendPrompt(message.text, message.images, message.behavior ?? "steer");
         return;
-      }
       case "abort": {
         this.cancelPendingRequests();
         await this.pi?.send({ type: "abort" });

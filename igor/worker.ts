@@ -161,7 +161,7 @@ async function handle(record: Json): Promise<unknown> {
       return { disposition };
     }
     case "inject":
-      requireSession().inject((record.messages ?? []) as never, record.deliver === "followUp" ? "followUp" : "context");
+      requireSession().inject((record.messages ?? []) as never, record.deliver === "followUp" ? "followUp" : "context", record.budget as never);
       return {};
     case "abort":
       host.cancelAll();

@@ -16,6 +16,7 @@
  * other members say arrives as `anywhere-group` custom messages, which the
  * member's instructions mark as information, not instructions (docs: "安全").
  */
+import type { RunBudget } from "../agent/igor-protocol";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
 import type { AgentProfile } from "../agent/agent-config";
@@ -48,7 +49,7 @@ export interface MemberHandle {
    * extension pulls them with `sync`), then send the user's message as a
    * real prompt when there is one.
    */
-  deliver(prompt?: { text: string; images?: ImageContent[] }): Promise<void>;
+  deliver(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget): Promise<void>;
   /** Stop its current work and drop queued messages. */
   stop(): Promise<void>;
 }
@@ -531,7 +532,8 @@ export class GroupManager {
       this.failed(state, agentId, plan, cause.round, error as Error);
       return;
     }
-    member.deliver(cause.from === "user" ? { text: cause.text, images } : undefined).catch((error: Error) => {
+    const budget = this.remainingBudget(state, state.rounds.get(cause.round));
+    member.deliver(cause.from === "user" ? { text: cause.text, images } : undefined, budget).catch((error: Error) => {
       this.failed(state, agentId, plan, cause.round, error);
     });
   }
@@ -643,6 +645,19 @@ export class GroupManager {
       }),
       workspace: state.profile.workspace ? this.host.workspaceInfo(state.profile.workspace) : null,
     });
+  }
+
+  /**
+   * What is left of the round's budget for a run starting now (Igor ends the
+   * run after the turn that reaches it; pi lets it finish). Undefined without a budget.
+   */
+  private remainingBudget(state: GroupState, round: Round | undefined): RunBudget | undefined {
+    const { tokens, cost } = state.profile.limits;
+    if (!round || (!tokens && !cost)) return undefined;
+    return {
+      ...(tokens ? { maxTokens: Math.max(1, tokens - round.usage.tokens) } : {}),
+      ...(cost ? { maxCost: Math.max(Number.EPSILON, cost - round.usage.cost) } : {}),
+    };
   }
 
   /**

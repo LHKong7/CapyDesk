@@ -610,7 +610,7 @@ export class AgentSession implements ModuleSession {
    * `context` — idle: stored at once; working: steered in.
    * `followUp` — idle: starts a run; working: after the current run.
    */
-  inject(messages: InjectedMessage[], deliver: InjectDelivery) {
+  inject(messages: InjectedMessage[], deliver: InjectDelivery, budget?: RunBudget) {
     const custom: CustomMessage[] = messages.map((message) => ({
       role: "custom",
       customType: message.customType,
@@ -624,7 +624,7 @@ export class AgentSession implements ModuleSession {
       return;
     }
     if (deliver === "followUp") {
-      void this.startRun(custom);
+      void this.startRun(custom, budget);
       return;
     }
     for (const message of custom) {
