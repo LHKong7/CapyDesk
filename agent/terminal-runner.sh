@@ -10,6 +10,7 @@
 #   <id>.show  the command as displayed (without injected environment)
 #   <id>.cwd   working directory
 #   <id>.note  text to print instead of running anything
+#   <id>.sandbox  bwrap arguments (NUL-separated): run the command in that sandbox
 
 jobdir="$1"
 title="${2:-Agent Terminal}"   # one Agent Terminal per agent, e.g. "Agent Terminal · 研究员"
@@ -47,7 +48,13 @@ while true; do
   printf '\n\033[1;36m%s\033[0m \033[1;32m$\033[0m %s\n' "$shown_cwd" "$shown_cmd"
 
   # 3<&-: jobs (and anything they leave running) must not hold the queue open.
-  (cd "$cwd" 2>/dev/null || cd "$HOME"; exec bash "$jobdir/$id.cmd") </dev/null 3<&- 2>&1 | tee "$jobdir/$id.out" 3<&-
+  if [ -f "$jobdir/$id.sandbox" ]; then
+    # Only the command runs in the sandbox; this runner stays outside to show and record output.
+    mapfile -d '' -t sandbox < "$jobdir/$id.sandbox"
+    (cd "$cwd" 2>/dev/null || cd "$HOME"; exec bwrap "${sandbox[@]}" bash "$jobdir/$id.cmd") </dev/null 3<&- 2>&1 | tee "$jobdir/$id.out" 3<&-
+  else
+    (cd "$cwd" 2>/dev/null || cd "$HOME"; exec bash "$jobdir/$id.cmd") </dev/null 3<&- 2>&1 | tee "$jobdir/$id.out" 3<&-
+  fi
   code=${PIPESTATUS[0]}
   [ "$code" -eq 0 ] || printf '\033[31m[exit %s]\033[0m\n' "$code"
 

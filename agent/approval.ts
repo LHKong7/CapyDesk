@@ -17,6 +17,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { APPROVAL_TITLE_PREFIX, REVIEW_ENTRY_TYPE } from "../lib/agent/approval-shared";
 import type { ApprovalMode, ReviewRecord } from "../lib/agent/protocol";
 import { describeTool } from "../lib/agent/tool-meta";
+import { checkCommand, checkFileTool, checkOpenApp, type BoundaryDecision, type BoundaryRules } from "../lib/workspace/boundary";
 
 /** Tools that only look at things; never reviewed. */
 const READ_ONLY = new Set(["read", "ls", "grep", "find", "screenshot", "wait", "move_mouse", "scroll"]);
@@ -101,12 +102,34 @@ async function selfReview(
 export interface DeniedAction {
   toolName: string;
   input: Record<string, unknown>;
-  /** Who blocked it: the user or the reviewer model. */
-  by: "user" | "agent";
+  /** Who blocked it: the user, the reviewer model, or the workspace boundary. */
+  by: "user" | "agent" | "boundary";
   reason?: string;
 }
 
-export function registerApprovals(pi: ExtensionAPI, onDenied?: (action: DeniedAction) => void) {
+/** The workspace boundary this agent works under (lib/workspace/boundary.ts). */
+export interface BoundaryOptions {
+  rules: BoundaryRules;
+  /** Shell commands run in the bubblewrap sandbox. */
+  sandbox: boolean;
+}
+
+function checkBoundary({ rules, sandbox }: BoundaryOptions, toolName: string, input: Record<string, unknown>, cwd: string): BoundaryDecision {
+  if (toolName === "bash") return checkCommand(rules, sandbox);
+  if (toolName === "open_app") return checkOpenApp(rules);
+  try {
+    return checkFileTool(rules, toolName, input, cwd);
+  } catch (error) {
+    // A path that can't be resolved is refused rather than let through.
+    return rules.mode === "off" ? { action: "allow" } : { action: "deny", reason: `The path could not be checked: ${(error as Error).message}` };
+  }
+}
+
+export function registerApprovals(
+  pi: ExtensionAPI,
+  boundary: BoundaryOptions | null,
+  onDenied?: (action: DeniedAction) => void,
+) {
   const denied = (action: DeniedAction) => {
     try {
       onDenied?.(action);
@@ -129,25 +152,30 @@ export function registerApprovals(pi: ExtensionAPI, onDenied?: (action: DeniedAc
     }
   };
 
-  /** Ask the user in the chat. Returns undefined when the dialog was cancelled. */
+  /**
+   * Ask the user in the chat. Returns undefined when the dialog was cancelled.
+   * `title` replaces the question (boundary approvals), and then there is no
+   * "allow for the session": each such call is asked separately.
+   */
   async function askUser(
     ctx: ExtensionContext,
     toolCallId: string,
     toolName: string,
     input: Record<string, unknown>,
     note?: string,
+    title?: string,
   ) {
     // The session grant covers the whole tool, so name the tool, not this call
     // (e.g. "点击", not "右键点击" or "双击").
     const { label } = describeTool(toolName);
-    const options = [ALLOW, allowForSession(label), DENY];
-    const title = `${APPROVAL_TITLE_PREFIX}${JSON.stringify({
-      title: note ? `${note}，请你决定是否允许` : "允许 Agent 执行这个操作吗？",
+    const options = title ? [ALLOW, DENY] : [ALLOW, allowForSession(label), DENY];
+    const dialog = `${APPROVAL_TITLE_PREFIX}${JSON.stringify({
+      title: title ?? (note ? `${note}，请你决定是否允许` : "允许 Agent 执行这个操作吗？"),
       toolCallId,
       toolName,
       args: input,
     })}`;
-    const choice = await ctx.ui.select(title, options, { signal: ctx.signal });
+    const choice = await ctx.ui.select(dialog, options, { signal: ctx.signal });
     if (choice === allowForSession(label)) sessionAllowed.add(toolName);
     return choice === undefined ? undefined : choice !== DENY;
   }
@@ -155,6 +183,29 @@ export function registerApprovals(pi: ExtensionAPI, onDenied?: (action: DeniedAc
   pi.on("tool_call", async (event, ctx) => {
     const { toolName, toolCallId } = event;
     const input = event.input as Record<string, unknown>;
+
+    // The workspace boundary comes first and holds in every approval mode.
+    if (boundary) {
+      const decision = checkBoundary(boundary, toolName, input, ctx.cwd);
+      if (decision.action === "deny") {
+        record({ toolCallId, toolName, mode: "auto", decision: "deny", reason: "越界" });
+        denied({ toolName, input, by: "boundary", reason: decision.reason });
+        return { block: true, reason: decision.reason };
+      }
+      if (decision.action === "ask") {
+        const allowed = await askUser(ctx, toolCallId, toolName, input, undefined, decision.title);
+        record({ toolCallId, toolName, mode: "user", decision: allowed ? "allow" : "deny", reason: decision.title });
+        if (allowed) return;
+        denied({ toolName, input, by: "user", reason: decision.title });
+        return {
+          block: true,
+          reason: allowed === undefined
+            ? "The approval request was cancelled; the action did not run."
+            : "The user did not allow this action outside your workspaces. Don't retry it; stay inside your workspaces or ask the user.",
+        };
+      }
+    }
+
     if (READ_ONLY.has(toolName)) return;
 
     const mode = readMode();

@@ -4,7 +4,13 @@
  * See docs/agent-team-design.md.
  */
 import { isAgentId, isSkillName } from "../agent/agent-config";
-import { isWorkspaceId, normalizeWorkspaceGrants, type WorkspaceGrant } from "../workspace/workspace-config";
+import {
+  BOUNDARY_MODES,
+  isWorkspaceId,
+  normalizeWorkspaceGrants,
+  type BoundaryMode,
+  type WorkspaceGrant,
+} from "../workspace/workspace-config";
 
 const GROUP_ID = /^[0-9a-f]{8}$/;
 /** `g-<group id>-<agent id>`: one agent's working identity in one group. */
@@ -48,6 +54,8 @@ export interface GroupProfile {
   memberWorkspaces?: boolean;
   /** Skills from the library every member loads in this group, on top of its own. */
   skills?: string[];
+  /** The members' boundary mode in this group; default each agent's own. */
+  boundary?: BoundaryMode;
   createdAt: number;
 }
 
@@ -98,6 +106,7 @@ export interface GroupSummary {
   extraWorkspaces?: WorkspaceGrant[];
   memberWorkspaces?: boolean;
   skills?: string[];
+  boundary?: BoundaryMode;
 }
 
 export function isGroupId(id: unknown): id is string {
@@ -191,6 +200,10 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     }
   }
 
+  if (input.boundary !== undefined && input.boundary !== null && !BOUNDARY_MODES.includes(input.boundary as BoundaryMode)) {
+    throw new Error("边界模式无效。");
+  }
+
   const limits = isObject(input.limits) ? input.limits : {};
   return {
     id,
@@ -208,6 +221,7 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     ...(extraWorkspaces.length ? { extraWorkspaces } : {}),
     ...(input.memberWorkspaces === true ? { memberWorkspaces: true } : {}),
     ...(skills.length ? { skills } : {}),
+    ...(input.boundary ? { boundary: input.boundary as BoundaryMode } : {}),
     createdAt: typeof input.createdAt === "number" && Number.isFinite(input.createdAt) ? input.createdAt : Date.now(),
   };
 }

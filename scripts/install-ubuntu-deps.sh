@@ -40,6 +40,7 @@ packages=(
   tmux             # the visible "Agent Terminal" where the agent's commands run
   xdotool          # mouse and keyboard control
   imagemagick      # screenshots for the agent
+  bubblewrap       # sandbox for shell commands of agents kept to their workspaces
 )
 if [[ ${desktop} == xfce ]]; then
   packages+=(xfce4 xfce4-terminal)

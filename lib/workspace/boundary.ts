@@ -1,0 +1,117 @@
+/**
+ * The workspace boundary (docs/agent-team-design.md, "边界"): which file tool
+ * calls an agent may make, given its boundary mode and workspaces. Node-only
+ * and free of Next/React: the pi extension checks every tool call with it.
+ *
+ * A path is judged by its real location (symlinks resolved, a file to be
+ * created by its deepest existing folder): the deepest of the agent's
+ * workspaces or anywhere's state directory that contains it decides.
+ * Managed workspaces live inside the state directory, and an attached one
+ * may contain it, so depth, not order, settles which applies.
+ */
+import os from "node:os";
+import path from "node:path";
+
+import { isWithin, realpathDeep, resolveToolPath } from "./paths";
+import type { BoundaryMode, LaunchWorkspace, WorkspaceAccess } from "./workspace-config";
+
+export interface BoundaryRules {
+  mode: BoundaryMode;
+  /** The agent's workspaces, with real paths. */
+  workspaces: Pick<LaunchWorkspace, "name" | "path" | "access">[];
+  /** anywhere's state directory (real path): credentials, other agents' sessions. */
+  stateDir: string;
+  /** The home directory "~" expands to. */
+  home?: string;
+}
+
+export type Zone =
+  | { kind: "workspace"; name: string; root: string; access: WorkspaceAccess }
+  | { kind: "state" }
+  | { kind: "outside" };
+
+export type BoundaryDecision =
+  | { action: "allow" }
+  /** Ask the user, whatever the approval mode (the title says why). */
+  | { action: "ask"; title: string }
+  /** Refuse; the reason goes to the model. */
+  | { action: "deny"; reason: string };
+
+/** File tools whose `path` argument is checked: reading ones (the start of a search) and writing ones. */
+export const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
+export const WRITE_TOOLS = new Set(["write", "edit"]);
+
+const ALLOW: BoundaryDecision = { action: "allow" };
+
+/** Where a real path lies for these rules. */
+export function zoneOf(rules: BoundaryRules, real: string): Zone {
+  let best: { zone: Zone; depth: number } | null = null;
+  const consider = (root: string, zone: Zone) => {
+    if (!isWithin(root, real)) return;
+    if (!best || root.length > best.depth) best = { zone, depth: root.length };
+  };
+  consider(rules.stateDir, { kind: "state" });
+  for (const workspace of rules.workspaces) {
+    consider(workspace.path, { kind: "workspace", name: workspace.name, root: workspace.path, access: workspace.access });
+  }
+  return best ? (best as { zone: Zone }).zone : { kind: "outside" };
+}
+
+/** A path as the user reads it: "工作区名 / 相对路径", "~/…" or absolute. */
+export function displayPath(rules: BoundaryRules, real: string, zone = zoneOf(rules, real)): string {
+  if (zone.kind === "workspace") {
+    const relative = path.relative(zone.root, real).split(path.sep).join("/");
+    return relative ? `${zone.name} / ${relative}` : zone.name;
+  }
+  const home = rules.home ?? os.homedir();
+  return isWithin(home, real) ? `~${real.slice(home.length) || ""}` : real;
+}
+
+/** Check a file tool call against the boundary. `cwd` is the agent's working directory. */
+export function checkFileTool(rules: BoundaryRules, toolName: string, input: Record<string, unknown>, cwd: string): BoundaryDecision {
+  if (rules.mode === "off") return ALLOW;
+  const reading = READ_TOOLS.has(toolName);
+  const writing = WRITE_TOOLS.has(toolName);
+  if (!reading && !writing) return ALLOW;
+  const raw = typeof input.path === "string" && input.path ? input.path : reading ? "." : null;
+  if (raw === null) return ALLOW; // pi rejects the call itself
+  const real = realpathDeep(resolveToolPath(raw, cwd, rules.home));
+  const zone = zoneOf(rules, real);
+  const shown = displayPath(rules, real, zone);
+  if (zone.kind === "state") {
+    return {
+      action: "deny",
+      reason: `${shown} is inside anywhere's own state directory (credentials and other agents' data), which is off limits. Work inside your workspaces.`,
+    };
+  }
+  if (reading) {
+    if (rules.mode === "strict" && zone.kind === "outside") {
+      return { action: "deny", reason: `${shown} is outside your workspaces; this agent may only read and write inside them. Ask the user to add the folder as a workspace if you need it.` };
+    }
+    return ALLOW;
+  }
+  if (zone.kind === "workspace" && zone.access === "write") return ALLOW;
+  if (rules.mode === "strict") {
+    return {
+      action: "deny",
+      reason: zone.kind === "workspace"
+        ? `The workspace "${zone.name}" is read-only for you, so ${shown} can't be changed.`
+        : `${shown} is outside your workspaces; this agent may only write inside its writable workspaces. Ask the user to add the folder as a workspace if you need it.`,
+    };
+  }
+  return {
+    action: "ask",
+    title: zone.kind === "workspace" ? `越界写入：${shown}（只读工作区）` : `越界写入：${shown}（不在任何工作区里）`,
+  };
+}
+
+/** A shell command: without a sandbox, strict mode asks the user for each one. */
+export function checkCommand(rules: BoundaryRules, sandbox: boolean): BoundaryDecision {
+  if (rules.mode !== "strict" || sandbox) return ALLOW;
+  return { action: "ask", title: "沙箱不可用：这条终端命令不受工作区限制" };
+}
+
+/** GUI apps aren't sandboxed (they need X and D-Bus), so with a boundary each launch needs the user's approval. */
+export function checkOpenApp(rules: BoundaryRules): BoundaryDecision {
+  return rules.mode === "off" ? ALLOW : { action: "ask", title: "打开应用：图形应用不受工作区限制" };
+}

@@ -66,6 +66,7 @@ import {
 } from "./settings";
 import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
+import { sandboxAvailable } from "../workspace/sandbox";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -381,6 +382,12 @@ export class AgentBridge {
 
       const workspaces = this.launchWorkspaces?.(profile);
       const primary = workspaces?.find((workspace) => workspace.primary);
+      const boundary = profile.boundary ?? "off";
+      // Sandboxed commands get their own /tmp and (strict) home next to the agent's other files.
+      const sandboxBase = path.dirname(paths.instructionsFile);
+      if (boundary !== "off") {
+        for (const dir of ["tmp", "home"]) fs.mkdirSync(path.join(sandboxBase, dir), { recursive: true, mode: 0o700 });
+      }
       const pi = new PiProcess({
         cwd: primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
         args,
@@ -394,6 +401,10 @@ export class AgentBridge {
           ANYWHERE_STATE_DIR: stateDir,
           ...agentEnv(profile, paths, this._group),
           ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
+          ANYWHERE_AGENT_BOUNDARY: boundary,
+          ANYWHERE_AGENT_SANDBOX: boundary !== "off" && sandboxAvailable() ? "1" : "0",
+          ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
+          ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),
         },
       });
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });

@@ -140,6 +140,19 @@ workspaces: view text, Markdown and images, drag files in to upload, create
 folders, rename and delete (into the workspace's trash). The default agent
 keeps working in `ANYWHERE_AGENT_CWD` (your home directory) as before.
 
+Each agent has a **边界** (boundary). New agents use 越界写需确认: writing
+outside their writable workspaces needs your approval every time (even in
+完全放行 mode), anywhere's own state directory (API keys, other agents'
+sessions) is off limits, and shell commands run in a
+[bubblewrap](https://github.com/containers/bubblewrap) sandbox where only the
+workspaces can be written. 严格 also refuses reading anything outside the
+workspaces and hides the home directory from commands. 不限制 (the default
+agent, and agents from before workspaces) checks nothing. Without a usable
+`bwrap` (`npm run desktop:doctor` tells you), the file checks still apply and
+the settings show that commands aren't sandboxed. Apps opened on the desktop
+are never sandboxed, so with a boundary every `open_app` asks first; for real
+isolation still run anywhere as a dedicated user, in a container or a VM.
+
 **群组** (groups) let several agents work together. Create a group in the
 left column, pick its members and a host, and chat: a message that mentions
 `@名称` goes to those members, anything else to the host; members can hand

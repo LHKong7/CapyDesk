@@ -30,7 +30,8 @@ import { askDesktop } from "./desktop-channel";
 import { displaySize } from "./desktop";
 import { AgentTerminal } from "./terminal";
 import { registerDesktopTools } from "./tools";
-import { launchWorkspaces, workspaceGuide } from "./workspaces";
+import { boundaryMode, boundaryRules, launchWorkspaces, sandboxed, sandboxSpec, workspaceGuide } from "./workspaces";
+import { sandboxArgs } from "../lib/workspace/sandbox";
 import { registerGroup } from "./group";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -77,9 +78,13 @@ function colorDiff(diff: string) {
 export default function anywhere(pi: ExtensionAPI) {
   // Each agent has its own Agent Terminal (tmux socket, job directory, window title).
   const paths = instancePaths(stateDir, agentId);
+  // The workspace boundary: file tools are checked in the approval hook; commands may run in a sandbox.
+  const rules = boundaryRules();
+  const sandbox = sandboxed() ? sandboxSpec(rules) : null;
   // The context of the bash call that may open the terminal window, to ask for a desktop turn first.
   let bashCtx: ExtensionContext | undefined;
   const terminal = new AgentTerminal(paths.terminalDir, path.join(here, "terminal-runner.sh"), {
+    sandbox: sandbox ? (job) => sandboxArgs(sandbox, job) : undefined,
     socket: paths.tmuxSocket,
     title: terminalTitle(agentId, process.env.ANYWHERE_AGENT_NAME),
     window: hasDesktop,
@@ -108,10 +113,10 @@ export default function anywhere(pi: ExtensionAPI) {
   if (hasDesktop) registerDesktopTools(pi, stateDir);
   // Blocked actions never reach the desktop; note them in the Agent Terminal
   // so someone watching only the desktop still sees what the agent tried.
-  registerApprovals(pi, ({ toolName, input, by, reason }) => {
+  registerApprovals(pi, { rules, sandbox: sandbox !== null }, ({ toolName, input, by, reason }) => {
     const { label, summary } = describeTool(toolName, input);
     const what = toolName === "bash" ? `$ ${String(input.command ?? "")}` : `${label} ${summary}`;
-    const who = by === "user" ? "用户拒绝" : "自审拒绝";
+    const who = by === "user" ? "用户拒绝" : by === "boundary" ? "超出工作区" : "自审拒绝";
     terminal
       .note(`\x1b[1;31m[denied]\x1b[0m ${what}\n\x1b[31m  ${who}${reason ? `：${reason}` : ""}\x1b[0m`)
       .catch(() => {});
@@ -135,7 +140,7 @@ export default function anywhere(pi: ExtensionAPI) {
   // A member instance in a group: group messages and the group's instructions.
   registerGroup(pi);
 
-  const workspaces = workspaceGuide(launchWorkspaces());
+  const workspaces = workspaceGuide(launchWorkspaces(), boundaryMode(), sandbox !== null);
   pi.on("before_agent_start", async (event) => {
     const { sections } = event.systemPromptOptions;
     if (workspaces) sections.anywhere_workspaces = workspaces;

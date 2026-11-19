@@ -4,10 +4,10 @@ import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
-import { Button, Field, inputClass, Modal, WorkspacePicker } from "@/components/agents/agent-settings";
+import { BOUNDARY_CHOICES, Button, Field, inputClass, Modal, SandboxNotice, WorkspacePicker } from "@/components/agents/agent-settings";
 import { GROUP_LIMITS, type GroupInput, type GroupReplyMode } from "@/lib/group/group-config";
 import type { AgentSummary, SkillSummary } from "@/lib/agent/protocol";
-import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import type { BoundaryMode, WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 const REPLY_MODES: { value: GroupReplyMode; label: string; description: string }[] = [
   { value: "host", label: "由主持人回答", description: "主持人可以再 @ 别的成员分工" },
@@ -24,12 +24,13 @@ export function defaultGroupInput(): GroupInput {
 }
 
 /** Shared content: the group workspace and others, the members' own workspaces, group skills. */
-function SharedFields({ draft, set, workspaces, skills, creating }: {
+function SharedFields({ draft, set, workspaces, skills, creating, sandbox }: {
   draft: GroupInput;
   set: (patch: Partial<GroupInput>) => void;
   workspaces: WorkspaceSummary[];
   skills: SkillSummary[];
   creating?: boolean;
+  sandbox: boolean;
 }) {
   const toggle = (name: string, on: boolean) => {
     const next = on ? [...(draft.skills ?? []), name] : (draft.skills ?? []).filter((item) => item !== name);
@@ -54,6 +55,17 @@ function SharedFields({ draft, set, workspaces, skills, creating }: {
             <span className="block text-xs text-zinc-500">默认关闭，免得私聊里的文件被带进群里。</span>
           </span>
         </label>
+      </Field>
+      <Field label="成员的边界" hint={!sandbox && draft.boundary && draft.boundary !== "off" ? <SandboxNotice /> : "成员在群里能读写哪些地方。默认沿用每个 agent 自己的设置。"}>
+        <select
+          aria-label="成员的边界"
+          className={inputClass}
+          value={draft.boundary ?? ""}
+          onChange={(e) => set({ boundary: (e.target.value || undefined) as BoundaryMode | undefined })}
+        >
+          <option value="">沿用每个成员自己的设置</option>
+          {BOUNDARY_CHOICES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+        </select>
       </Field>
       <Field label="群技能" hint="成员在这个群里额外加载的技能（在它自己的技能之外），只在群里生效。">
         {names.length === 0 ? (
@@ -85,6 +97,7 @@ export function GroupSettingsDialog({
   agents,
   workspaces,
   skills,
+  sandbox = true,
   creating,
   onSave,
   onDelete,
@@ -98,6 +111,8 @@ export function GroupSettingsDialog({
   agents: AgentSummary[];
   workspaces: WorkspaceSummary[];
   skills: SkillSummary[];
+  /** bubblewrap works on the server. */
+  sandbox?: boolean;
   creating?: boolean;
   onSave: (group: GroupInput) => Promise<void>;
   /** Delete the group; `deleteWorkspace`: also its workspace. */
@@ -209,7 +224,7 @@ export function GroupSettingsDialog({
           </select>
         )}
       </Field>
-      <SharedFields draft={draft} set={set} workspaces={workspaces} skills={skills} creating={creating} />
+      <SharedFields draft={draft} set={set} workspaces={workspaces} skills={skills} creating={creating} sandbox={sandbox} />
       {extra?.(draft, set)}
       <Field label="上限" hint="一条消息最多引发多少次成员回复，成员之间 @ 的链条最长几层。达到上限后不再触发，回复群里即可继续。">
         <div className="flex flex-wrap gap-3">

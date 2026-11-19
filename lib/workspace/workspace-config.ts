@@ -18,6 +18,16 @@ export type WorkspaceKind = (typeof WORKSPACE_KINDS)[number];
 
 export type WorkspaceAccess = "read" | "write";
 
+/**
+ * How strictly an agent is kept to its workspaces (docs: "边界"):
+ * - `off`: no checks (agents from before workspaces, and the default agent);
+ * - `confirm`: writes outside writable workspaces need the user's approval,
+ *   anywhere's state directory is off limits, shell commands run in a sandbox;
+ * - `strict`: only the workspaces can be read or written.
+ */
+export const BOUNDARY_MODES = ["off", "confirm", "strict"] as const;
+export type BoundaryMode = (typeof BOUNDARY_MODES)[number];
+
 /** One use of a workspace by an agent or a group, read-only or writable. */
 export interface WorkspaceGrant {
   id: string;

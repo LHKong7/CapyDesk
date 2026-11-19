@@ -183,6 +183,7 @@ export class GroupManager {
       extraWorkspaces: profile.extraWorkspaces,
       memberWorkspaces: profile.memberWorkspaces,
       skills: profile.skills,
+      boundary: profile.boundary,
     }));
   }
 

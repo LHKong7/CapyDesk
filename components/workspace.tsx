@@ -242,6 +242,7 @@ export function Workspace() {
           skills={hub.skills}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
           workspaces={hub.workspaces}
+          sandbox={hub.sandbox}
           usage={summary?.usage}
           onOpenSkills={() => setDialog("skills")}
           onOpenWorkspaces={() => setDialog("workspaces")}
@@ -262,6 +263,7 @@ export function Workspace() {
           skills={hub.skills}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
           workspaces={hub.workspaces}
+          sandbox={hub.sandbox}
           onCreate={(input) => {
             if (hub.createAgent(input)) {
               setDialog(null);
@@ -279,6 +281,7 @@ export function Workspace() {
           agents={own}
           workspaces={hub.workspaces}
           skills={hub.skills}
+          sandbox={hub.sandbox}
           onSave={async (group) => {
             const { groupId } = await hub.request<{ groupId: string }>({ type: "create_group", group });
             setDialog(null);
@@ -294,6 +297,7 @@ export function Workspace() {
           agents={own}
           workspaces={hub.workspaces}
           skills={hub.skills}
+          sandbox={hub.sandbox}
           canDeleteWorkspace={Boolean(groupSummary.workspaceCreated && hub.workspaces.find((item) => item.id === groupSummary.workspace)?.usedBy
             .every((user) => user.kind === "group" && user.id === groupSummary.id))}
           onSave={async (group) => {
@@ -328,6 +332,7 @@ function groupInputOf(group: GroupSummary): GroupInput {
     host: group.host,
     replyMode: group.replyMode,
     limits: group.limits,
+    ...(group.boundary ? { boundary: group.boundary } : {}),
     ...(group.workspace ? { workspace: group.workspace } : {}),
     ...(group.extraWorkspaces ? { extraWorkspaces: group.extraWorkspaces } : {}),
     ...(group.memberWorkspaces ? { memberWorkspaces: true } : {}),

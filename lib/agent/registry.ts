@@ -63,6 +63,7 @@ import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
 import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
 import { WorkspaceManager } from "../workspace/manager";
+import { sandboxAvailable } from "../workspace/sandbox";
 import {
   HOME_WORKSPACE_ID,
   NOTES_FILE,
@@ -213,6 +214,9 @@ export class AgentRegistry implements AgentHub {
     }
     const skills = [...new Set([...(agent.skills ?? []), ...(group.skills ?? [])])];
     const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
+    const boundary = group.boundary ?? agent.boundary;
+    if (boundary && boundary !== "off") profile.boundary = boundary;
+    else delete profile.boundary;
     if (group.workspace) profile.workspaces = { primary: group.workspace, ...(extra.size ? { extra: [...extra.values()] } : {}) };
     else if (own) profile.workspaces = own;
     else if (agent.cwd) profile.cwd = agent.cwd;
@@ -611,6 +615,9 @@ export class AgentRegistry implements AgentHub {
       const workspace = this.workspaces.create({ name: `${profile.name} 的工作区` });
       profile = { ...profile, workspaces: { primary: workspace.id } };
     }
+    // New agents are kept to their workspaces unless chosen otherwise ("off" is stored as no field).
+    const fields = input as Record<string, unknown> | null;
+    if (fields?.boundary === undefined) profile = { ...profile, boundary: "confirm" };
     // A new agent starts on the model the default agent uses, so it works with the same credentials.
     const main = readAgentSettings(agentPaths(this.stateDir, DEFAULT_AGENT_ID).settingsFile);
     saveProfile(this.stateDir, profile, initialSettings ?? (main.model ? { model: main.model } : {}));
@@ -630,7 +637,7 @@ export class AgentRegistry implements AgentHub {
     const settings = readAgentSettings(agentPaths(this.stateDir, id).settingsFile);
     return this.create(
       // The copy works in the same workspaces.
-      { ...source.profile, name, workspaces: source.profile.workspaces ?? { primary: HOME_WORKSPACE_ID } },
+      { ...source.profile, name, workspaces: source.profile.workspaces ?? { primary: HOME_WORKSPACE_ID }, boundary: source.profile.boundary ?? "off" },
       { approvalMode: settings.approvalMode, ...(settings.model ? { model: settings.model } : {}) },
     );
   }
@@ -732,7 +739,7 @@ export class AgentRegistry implements AgentHub {
       size: this.workspaces.size(workspace.id),
       usedBy: this.workspaceUsers(workspace.id),
     }));
-    return { type: "workspaces", workspaces };
+    return { type: "workspaces", workspaces, sandbox: sandboxAvailable() };
   }
 
   private broadcastWorkspaces() {

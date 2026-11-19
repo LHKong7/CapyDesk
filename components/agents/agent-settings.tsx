@@ -20,7 +20,7 @@ import {
 } from "@/lib/agent/agent-config";
 import type { AgentUsage, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
-import { HOME_WORKSPACE_ID, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 import { AgentAvatar } from "./agent-avatar";
 
@@ -48,6 +48,22 @@ function desktopChoices(maxDesktops: number): { value: DesktopMode; label: strin
     },
     { value: "none", label: "无桌面", description: "只用终端和文件，命令输出显示在聊天里" },
   ];
+}
+
+export const BOUNDARY_CHOICES: { value: BoundaryMode; label: string; description: string }[] = [
+  { value: "confirm", label: "越界写需确认", description: "写到可写工作区以外要你批准；读不到 anywhere 的状态目录（API Key、其他 agent 的会话）；终端命令在沙箱里运行" },
+  { value: "strict", label: "严格", description: "只能读写授权的工作区，其他一律拒绝；终端命令看不到主目录" },
+  { value: "off", label: "不限制", description: "不检查路径，终端命令直接运行（默认 agent 和以前的 agent 的行为）" },
+];
+
+/** Shown when bubblewrap can't run here: the boundary covers file tools only. */
+export function SandboxNotice() {
+  return (
+    <span className="flex items-start gap-1.5 text-amber-200">
+      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+      沙箱不可用（没有安装 bubblewrap，或不允许用户命名空间），终端命令不受工作区限制；严格模式下每条命令都需要你批准。
+    </span>
+  );
 }
 
 function formatUsage(usage: AgentUsage): string {
@@ -168,6 +184,7 @@ interface Draft {
   /** Primary workspace id; "" creates a new managed workspace (new agents only). */
   primary: string;
   extra: WorkspaceGrant[];
+  boundary: BoundaryMode;
 }
 
 function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
@@ -187,6 +204,8 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     contextFiles: profile.contextFiles ?? true,
     primary: profile.workspaces?.primary ?? (profile.id ? HOME_WORKSPACE_ID : ""),
     extra: profile.workspaces?.extra ?? [],
+    // New agents are kept to their workspaces; existing ones keep what they have.
+    boundary: profile.boundary ?? (profile.id ? "off" : "confirm"),
   };
 }
 
@@ -205,6 +224,8 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     thinking: draft.thinking || undefined,
     contextFiles: draft.contextFiles ? undefined : false,
     workspaces: draftWorkspaces(draft, base),
+    // Always explicit: a new agent without a choice would get "confirm".
+    boundary: draft.boundary,
   };
 }
 
@@ -307,7 +328,7 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, workspaces, creating, legacyCwd, onOpenWorkspaces }: {
+function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox }: {
   draft: Draft;
   onChange: (draft: Draft) => void;
   /** The skill library to choose from. */
@@ -321,6 +342,8 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
   /** A working directory from before workspaces that could not be turned into one. */
   legacyCwd?: string;
   onOpenWorkspaces?: () => void;
+  /** bubblewrap works on the server. */
+  sandbox: boolean;
 }) {
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...draft, [key]: value });
   const toggle = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((item) => item !== name));
@@ -451,6 +474,10 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
         />
       </Field>
 
+      <Field label="边界" hint={!sandbox && draft.boundary !== "off" ? <SandboxNotice /> : "打开应用不在沙箱里，开启边界后每次打开应用都需要你批准。"}>
+        <Choice value={draft.boundary} choices={BOUNDARY_CHOICES} onChange={(value) => set("boundary", value)} />
+      </Field>
+
       <Field
         label="技能"
         hint={
@@ -525,6 +552,7 @@ export function AgentSettingsDialog({
   skills,
   maxDesktops,
   workspaces,
+  sandbox,
   usage,
   onOpenSkills,
   onOpenWorkspaces,
@@ -538,6 +566,7 @@ export function AgentSettingsDialog({
   skills: SkillSummary[];
   maxDesktops: number;
   workspaces: WorkspaceSummary[];
+  sandbox: boolean;
   onOpenWorkspaces: () => void;
   /** Tokens and cost of its current conversation. */
   usage?: AgentUsage;
@@ -584,10 +613,11 @@ export function AgentSettingsDialog({
         workspaces={workspaces}
         legacyCwd={profile.workspaces ? undefined : profile.cwd}
         onOpenWorkspaces={onOpenWorkspaces}
+        sandbox={sandbox}
       />
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}
       <p className="text-xs leading-relaxed text-zinc-500">
-        修改指令、工具、桌面、工作区、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
+        修改指令、工具、桌面、工作区、边界、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .anywhere/trash/。</span>}
       </p>
@@ -600,12 +630,14 @@ export function CreateAgentDialog({
   skills,
   maxDesktops,
   workspaces,
+  sandbox,
   onCreate,
   onClose,
 }: {
   skills: SkillSummary[];
   maxDesktops: number;
   workspaces: WorkspaceSummary[];
+  sandbox: boolean;
   onCreate: (profile: AgentProfileInput) => void;
   onClose: () => void;
 }) {
@@ -655,7 +687,7 @@ export function CreateAgentDialog({
           ))}
         </div>
       </Field>
-      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} workspaces={workspaces} creating />
+      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} workspaces={workspaces} sandbox={sandbox} creating />
     </Modal>
   );
 }

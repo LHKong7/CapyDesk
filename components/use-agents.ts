@@ -71,6 +71,8 @@ export interface AgentsConnection {
   skills: SkillSummary[];
   /** Every workspace on the server. */
   workspaces: WorkspaceSummary[];
+  /** Shell commands of agents with a workspace boundary run in a sandbox (bubblewrap works here). */
+  sandbox: boolean;
   /** Every group's summary. */
   groups: GroupSummary[];
   /** The group open in this tab, if any. */
@@ -116,6 +118,7 @@ export function useAgents(): AgentsConnection {
   const [windows, setWindows] = useState<DesktopWindowInfo[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [sandbox, setSandbox] = useState(true);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [group, setGroup] = useState<GroupView | null>(null);
   const groupRef = useRef<string | null>(null);
@@ -239,6 +242,7 @@ export function useAgents(): AgentsConnection {
             return;
           case "workspaces":
             setWorkspaces(message.workspaces);
+            setSandbox(message.sandbox);
             return;
           case "groups":
             setGroups(message.groups);
@@ -398,6 +402,7 @@ export function useAgents(): AgentsConnection {
     windows,
     skills,
     workspaces,
+    sandbox,
     groups,
     group,
     openGroup,
