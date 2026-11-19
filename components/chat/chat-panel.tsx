@@ -12,7 +12,8 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agents";
-import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef, type AgentSnapshot } from "@/lib/agent/protocol";
+import { LaterChanges } from "@/components/files/later-changes";
+import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef, type AgentSnapshot, type LaterChange } from "@/lib/agent/protocol";
 import type { CustomProviderInput } from "@/lib/agent/providers";
 
 import { ApiKeyForm } from "./api-key-form";
@@ -39,10 +40,13 @@ export function ChatPanel({
   title,
   headerActions,
   onUndoRun,
+  onCheckUndo,
 }: {
   agent: AgentConnection;
   /** Undo one workspace's changes of the last run ("撤销这一轮的修改"); absent: not offered. */
   onUndoRun?: (workspaceId: string, commit: string) => Promise<void>;
+  /** Before undoing: files of that version changed since, by whom. */
+  onCheckUndo?: (workspaceId: string, commit: string) => Promise<LaterChange[]>;
   /** Mobile only: switch to the desktop view. */
   onShowDesktop?: () => void;
   /** Shown at the start of the header instead of the product name, e.g. the agent's name. */
@@ -206,7 +210,7 @@ export function ChatPanel({
         />
       )}
 
-      {state?.lastRun && !running && onUndoRun && <LastRunBar lastRun={state.lastRun} onUndo={onUndoRun} />}
+      {state?.lastRun && !running && onUndoRun && <LastRunBar lastRun={state.lastRun} onUndo={onUndoRun} onCheck={onCheckUndo} />}
 
       <Composer
         running={running}
@@ -222,16 +226,33 @@ export function ChatPanel({
 }
 
 /** What the last run changed, with "撤销这一轮的修改" (each workspace's changes are one version). */
-function LastRunBar({ lastRun, onUndo }: {
+function LastRunBar({ lastRun, onUndo, onCheck }: {
   lastRun: NonNullable<AgentSnapshot["lastRun"]>;
   onUndo: (workspaceId: string, commit: string) => Promise<void>;
+  onCheck?: (workspaceId: string, commit: string) => Promise<LaterChange[]>;
 }) {
   const key = lastRun.changes.map((change) => change.commit).join(",");
-  const [state, setState] = useState<{ key: string; busy?: boolean; done?: boolean; error?: string }>({ key });
-  const current = state.key === key ? state : { key };
+  const [state, setState] = useState<{ key: string; busy?: boolean; done?: boolean; error?: string; later?: LaterChange[] }>({ key });
+  const current: typeof state = state.key === key ? state : { key };
   const files = lastRun.changes.reduce((sum, change) => sum + change.files.length, 0);
+  const undoAll = async () => {
+    setState({ key, busy: true });
+    try {
+      for (const change of lastRun.changes) await onUndo(change.workspaceId, change.commit);
+      setState({ key, done: true });
+    } catch (error) {
+      setState({ key, error: (error as Error).message });
+    }
+  };
   if (current.done) {
     return <div className="border-t border-white/10 px-3 py-1.5 text-xs text-emerald-300">已撤销这一轮的修改；在文件面板的“版本”里可以再恢复。</div>;
+  }
+  if (current.later) {
+    return (
+      <div className="border-t border-white/10 px-3 py-1.5">
+        <LaterChanges later={current.later} what="这一轮" busy={current.busy} onConfirm={() => void undoAll()} onCancel={() => setState({ key })} />
+      </div>
+    );
   }
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-3 py-1.5 text-xs text-zinc-400">
@@ -244,8 +265,14 @@ function LastRunBar({ lastRun, onUndo }: {
         onClick={async () => {
           setState({ key, busy: true });
           try {
-            for (const change of lastRun.changes) await onUndo(change.workspaceId, change.commit);
-            setState({ key, done: true });
+            // Files changed since (by others, or later runs) are undone too: ask first.
+            const later: LaterChange[] = [];
+            for (const change of onCheck ? lastRun.changes : []) {
+              const items = await onCheck!(change.workspaceId, change.commit);
+              later.push(...items.map((item) => ({ ...item, path: lastRun.changes.length > 1 ? `${change.workspaceName} / ${item.path}` : item.path })));
+            }
+            if (later.length) setState({ key, later });
+            else await undoAll();
           } catch (error) {
             setState({ key, error: (error as Error).message });
           }

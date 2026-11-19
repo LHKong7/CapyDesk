@@ -54,6 +54,7 @@ import {
   type AgentCommand,
   type AgentSummary,
   type ClientMessage,
+  type LaterChange,
   type ServerMessage,
   type SkillSummary,
   type WorkspaceRequest,
@@ -558,7 +559,8 @@ export class AgentRegistry implements AgentHub {
       case "file_history":
       case "read_version":
       case "restore_file":
-      case "undo_run": {
+      case "undo_run":
+      case "undo_check": {
         const { requestId } = message;
         try {
           const data = await this.workspaceRequest(message);
@@ -940,6 +942,24 @@ export class AgentRegistry implements AgentHub {
         this.activity.record(message.workspaceId, [file], { kind: "user" }, "restore");
         this.broadcast({ type: "files_changed", workspaceId: message.workspaceId, paths: [file] });
         return { version };
+      }
+      case "undo_check": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const { at, versions, pending } = await this.versions.laterChanges(scope, message.commit);
+        const later = new Map<string, LaterChange>();
+        const userName = (name: string) => (name === "用户" ? "你" : name);
+        for (const item of versions) later.set(item.path, { path: item.path, by: item.authors.map(userName), at: item.at });
+        // Not recorded as a version yet: who changed it last, from the change records, if that came after
+        // the version (git keeps whole seconds); otherwise something anywhere doesn't see changed it.
+        for (const file of pending) {
+          const record = this.activity.last(message.workspaceId, file);
+          const change = record && record.at >= at + 1000 ? record : undefined;
+          const by = change ? (change.by.kind === "user" ? "你" : actorName(change.by)) : "未记录的修改";
+          const entry = later.get(file) ?? { path: file, by: [], at: 0 };
+          later.set(file, { ...entry, by: [...new Set([by, ...entry.by])], at: Math.max(entry.at, change?.at ?? 0) });
+        }
+        return { later: [...later.values()].sort((a, b) => b.at - a.at) };
       }
       case "undo_run": {
         const scope = this.versionScope(message.workspaceId);

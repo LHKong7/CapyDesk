@@ -328,12 +328,22 @@ export type WorkspaceRequest =
   | { type: "read_version"; requestId: string; workspaceId: string; path: string; commit: string }
   | { type: "restore_file"; requestId: string; workspaceId: string; path: string; commit: string }
   /** Put the files a version (an agent's run) changed back as they were before it. */
-  | { type: "undo_run"; requestId: string; workspaceId: string; commit: string };
+  | { type: "undo_run"; requestId: string; workspaceId: string; commit: string }
+  /** Before undoing: the version's files that were changed after it (reply `{ later: LaterChange[] }`). */
+  | { type: "undo_check"; requestId: string; workspaceId: string; commit: string };
+
+/** A file changed after a version: undoing the version would undo these changes too. */
+export interface LaterChange {
+  path: string;
+  /** Who changed it ("你" for the user), newest first. */
+  by: string[];
+  at: number;
+}
 
 export const WORKSPACE_REQUEST_TYPES = [
   "create_workspace", "attach_workspace", "update_workspace", "delete_workspace", "browse_roots",
   "list_dir", "read_file", "upload_file", "make_dir", "move_path", "delete_path",
-  "file_history", "read_version", "restore_file", "undo_run",
+  "file_history", "read_version", "restore_file", "undo_run", "undo_check",
 ] as const satisfies readonly WorkspaceRequest["type"][];
 
 // --- server -> browser -------------------------------------------------------

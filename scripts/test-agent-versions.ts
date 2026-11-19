@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import type { AgentClient } from "../lib/agent/bridge";
 import { saveProfile } from "../lib/agent/profile-store";
-import type { AgentMeta, ServerMessage } from "../lib/agent/protocol";
+import type { AgentMeta, LaterChange, ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
 import { versionsAvailable, WorkspaceVersions, type VersionInfo } from "../lib/workspace/versions";
 
@@ -134,6 +134,18 @@ test("registry: an agent's run becomes a version it can undo from the chat; pane
   assert.deepEqual(versions.map((version) => [version.kind, version.author]), [["run", "研究员"], ["user", "用户"], ["base", "anywhere"]]);
   await registry.handle({ type: "read_version", requestId: "r", workspaceId, path: "brief.md", commit: versions[1].commit }, client);
   assert.equal((reply("r").data as { text: string }).text, "v1");
+
+  // Nothing changed since the run: undoing needs no confirmation.
+  await registry.handle({ type: "undo_check", requestId: "c0", workspaceId, commit: lastRun.changes[0].commit }, client);
+  assert.deepEqual(reply("c0").data, { later: [] });
+  // The user edits notes.md in the file panel (a version of its own) and brief.md is changed outside any record.
+  await registry.handle({ type: "upload_file", requestId: "u2", workspaceId, path: "", name: "notes.md", data: Buffer.from("user notes").toString("base64"), overwrite: true }, client);
+  assert.equal(reply("u2").error, undefined);
+  fs.writeFileSync(path.join(root, "brief.md"), "v3 by someone");
+  await registry.handle({ type: "undo_check", requestId: "c1", workspaceId, commit: lastRun.changes[0].commit }, client);
+  const later = (reply("c1").data as { later: LaterChange[] }).later;
+  assert.deepEqual(later.map((item) => [item.path, item.by]).sort(), [["brief.md", ["未记录的修改"]], ["notes.md", ["你"]]]);
+  fs.writeFileSync(path.join(root, "brief.md"), "v2 by agent");
 
   // "撤销这一轮的修改"
   await registry.handle({ type: "undo_run", requestId: "x", workspaceId, commit: lastRun.changes[0].commit }, client);

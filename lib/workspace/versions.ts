@@ -364,6 +364,50 @@ export class WorkspaceVersions {
     });
   }
 
+  /**
+   * What happened to a version's files after it, which undoing it would undo
+   * too: later versions that touched them (with their authors and times),
+   * and `pending` files whose changes aren't recorded yet.
+   */
+  async laterChanges(scope: VersionScope, commit: string): Promise<{
+    /** When the version was recorded. */
+    at: number;
+    versions: { path: string; authors: string[]; at: number }[];
+    pending: string[];
+  }> {
+    const ref = this.checkCommit(commit);
+    if (!this.has(scope.id)) return { at: 0, versions: [], pending: [] };
+    return this.serial(scope.id, async () => {
+      const [parents = "", time = "0"] = (await this.git(scope, ["log", "-n1", "--format=%P%x1f%ct", ref])).toString().trim().split("\x1f");
+      const parent = parents.split(" ")[0];
+      const at = Number(time) * 1000;
+      if (!parent) return { at, versions: [], pending: [] };
+      const files = (await this.git(scope, ["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", parent, ref]))
+        .toString().split("\n").filter(Boolean);
+      if (!files.length) return { at, versions: [], pending: [] };
+      const later = new Map<string, { authors: Set<string>; at: number }>();
+      const log = (await this.git(scope, ["log", "--no-renames", "--name-only", "--format=%x1e%an%x1f%at", `${ref}..HEAD`, "--", ...files])).toString("utf8");
+      for (const record of log.split("\x1e")) {
+        const [head, ...paths] = record.split("\n");
+        if (!head) continue;
+        const [author, at] = head.split("\x1f");
+        for (const file of paths.filter(Boolean)) {
+          const entry = later.get(file) ?? { authors: new Set<string>(), at: 0 };
+          entry.authors.add(author);
+          entry.at = Math.max(entry.at, Number(at) * 1000);
+          later.set(file, entry);
+        }
+      }
+      const status = (await this.git(scope, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...files])).toString("utf8");
+      const pending = status.split("\0").filter((line) => line.length > 3).map((line) => line.slice(3));
+      return {
+        at,
+        versions: [...later].map(([file, entry]) => ({ path: file, authors: [...entry.authors], at: entry.at })),
+        pending: [...new Set(pending)],
+      };
+    });
+  }
+
   /** Undo one version: its files go back to how they were before it. The undo is a version of its own. */
   async undo(scope: VersionScope, commit: string, author: string): Promise<VersionInfo | null> {
     const ref = this.checkCommit(commit);

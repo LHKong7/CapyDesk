@@ -21,8 +21,9 @@ import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNod
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { Markdown } from "@/components/chat/markdown";
+import { formatAge, LaterChanges } from "@/components/files/later-changes";
 import type { AgentsConnection } from "@/components/use-agents";
-import type { AgentSummary } from "@/lib/agent/protocol";
+import type { AgentSummary, LaterChange } from "@/lib/agent/protocol";
 import type { ChangeActor } from "@/lib/workspace/activity";
 import type { DirListing, FileContent, FileEntry } from "@/lib/workspace/files";
 import { NOTES_FILE, WORKSPACE_LIMITS, type WorkspaceAccess } from "@/lib/workspace/workspace-config";
@@ -56,14 +57,6 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-export function formatAge(at: number, now = Date.now()): string {
-  const seconds = Math.max(0, Math.round((now - at) / 1000));
-  if (seconds < 60) return "刚刚";
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
-  return new Date(at).toLocaleDateString();
 }
 
 /**
@@ -462,6 +455,8 @@ function VersionsView({ workspaceId, path: file, request, tick, onShow, onClose 
   const [list, setList] = useState<Version[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ error?: string; notice?: string } | null>(null);
+  /** A version whose files were changed after it: undoing it waits for the user's confirmation. */
+  const [confirm, setConfirm] = useState<{ commit: string; later: LaterChange[] } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -477,7 +472,8 @@ function VersionsView({ workspaceId, path: file, request, tick, onShow, onClose 
     setBusy(commit);
     setMessage(null);
     try {
-      setMessage({ notice: await task() });
+      const notice = await task();
+      setMessage(notice ? { notice } : null);
       const result = await request<{ versions: Version[] }>({ type: "file_history", workspaceId, ...(file ? { path: file } : {}) });
       setList(result.versions);
     } catch (error) {
@@ -532,12 +528,32 @@ function VersionsView({ workspaceId, path: file, request, tick, onShow, onClose 
                     })}>恢复</RowButton>
                   </>
                 ) : version.kind !== "base" && (
-                  <RowButton label="撤销这一轮的修改" disabled={busy !== null} onClick={() => void act(version.commit, async () => {
+                  <RowButton label="撤销这一轮的修改" disabled={busy !== null || confirm?.commit === version.commit} onClick={() => void act(version.commit, async () => {
+                    const { later } = await request<{ later: LaterChange[] }>({ type: "undo_check", workspaceId, commit: version.commit });
+                    if (later.length) {
+                      setConfirm({ commit: version.commit, later });
+                      return "";
+                    }
                     await request({ type: "undo_run", workspaceId, commit: version.commit });
                     return "已撤销；撤销本身也是一个版本，可以再撤销。";
                   })}>{busy === version.commit ? <Loader2 className="size-3 animate-spin" /> : version.kind === "run" ? "撤销这一轮" : "撤销这次修改"}</RowButton>
                 )}
               </div>
+              {confirm?.commit === version.commit && (
+                <div className="mt-1.5">
+                  <LaterChanges
+                    later={confirm.later}
+                    what={version.kind === "run" ? "这一轮" : "这个版本"}
+                    busy={busy !== null}
+                    onCancel={() => setConfirm(null)}
+                    onConfirm={() => void act(version.commit, async () => {
+                      setConfirm(null);
+                      await request({ type: "undo_run", workspaceId, commit: version.commit });
+                      return "已撤销；撤销本身也是一个版本，可以再撤销。";
+                    })}
+                  />
+                </div>
+              )}
             </li>
           ))}
         </ul>

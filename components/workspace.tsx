@@ -20,7 +20,7 @@ import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
-import type { AgentSummary, DesktopWindowInfo } from "@/lib/agent/protocol";
+import type { AgentSummary, DesktopWindowInfo, LaterChange } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -167,6 +167,7 @@ export function Workspace() {
       <PathLabelContext.Provider value={pathLabel}>
       <ChatPanel
         agent={agent}
+        onCheckUndo={async (workspaceId, commit) => (await hub.request<{ later: LaterChange[] }>({ type: "undo_check", workspaceId, commit })).later}
         onUndoRun={hub.versions ? async (workspaceId, commit) => {
           await hub.request({ type: "undo_run", workspaceId, commit });
         } : undefined}

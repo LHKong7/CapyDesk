@@ -188,7 +188,8 @@ it again first.
 Workspaces anywhere created keep **versions** (switch them on for attached
 folders in the workspace page; needs `git`): each agent run that changed
 files becomes a version in a separate history (`.anywhere/workspaces/<id>/history.git`,
-never your own `.git`). The chat offers 撤销这一轮的修改 after a run, and
+never your own `.git`). The chat offers 撤销这一轮的修改 after a run (it
+lists who changed those files since and asks before undoing their changes too), and
 the file panel's 版本 view lists every run with its files, shows a file's
 older versions and restores them. Undoing is itself a version, so it can be
 undone too. Versions are kept for 30 days by default (7 days to forever per
