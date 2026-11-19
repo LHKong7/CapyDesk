@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  History,
   Loader2,
   Lock,
   Pencil,
@@ -32,6 +33,8 @@ export interface PanelWorkspace {
   name: string;
   access: WorkspaceAccess;
   primary?: boolean;
+  /** It keeps version snapshots (and git is on the server). */
+  snapshots?: boolean;
 }
 
 /** Extra details the panel shows next to an entry (e.g. who changed it last). */
@@ -101,6 +104,8 @@ export function FilePanel({
   const [renaming, setRenaming] = useState<{ path: string; name: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  /** The versions view: the workspace's versions, or one file's. */
+  const [versions, setVersions] = useState<{ path: string | null } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
 
@@ -126,6 +131,7 @@ export function FilePanel({
     setSelected(null);
     setContent(null);
     setMessage(null);
+    setVersions(null);
     if (workspaceId) void load("");
   }, [workspaceId, load]);
 
@@ -365,6 +371,14 @@ export function FilePanel({
         </span>
         <span className="ml-auto flex items-center gap-1">
           {toolbar?.(workspace.id, selected?.type === "file" ? selected.path : null)}
+          {workspace.snapshots && (
+            <RowButton
+              label={selected?.type === "file" ? `${selected.path} 的历史版本` : "版本：每一轮的修改"}
+              onClick={() => setVersions({ path: selected?.type === "file" ? selected.path : null })}
+            >
+              <History className="size-4" />
+            </RowButton>
+          )}
           <RowButton label="上传文件" onClick={() => fileInput.current?.click()} disabled={busy}><Upload className="size-4" /></RowButton>
           <RowButton label="新建文件夹" onClick={makeFolder} disabled={busy}><FolderPlus className="size-4" /></RowButton>
           <RowButton label="刷新" onClick={refresh} disabled={busy}><RefreshCw className={`size-4 ${busy ? "animate-spin" : ""}`} /></RowButton>
@@ -393,10 +407,136 @@ export function FilePanel({
           </div>
           {renderDir("", 0)}
         </div>
-        <div className={`min-h-0 min-w-0 flex-1 overflow-auto ${viewing ? "" : "max-md:hidden"}`}>
-          <FileView content={content} onBack={() => setContent(null)} />
+        <div className={`min-h-0 min-w-0 flex-1 overflow-auto ${viewing || versions ? "" : "max-md:hidden"}`}>
+          {versions ? (
+            <VersionsView
+              key={`${workspace.id}:${versions.path ?? ""}`}
+              workspaceId={workspace.id}
+              path={versions.path}
+              request={request}
+              tick={tick}
+              onShow={(file) => {
+                setVersions(null);
+                setContent(file);
+              }}
+              onClose={() => setVersions(null)}
+            />
+          ) : (
+            <FileView content={content} onBack={() => setContent(null)} />
+          )}
         </div>
       </div>
+    </div>
+  );
+}
+
+interface Version {
+  commit: string;
+  at: number;
+  author: string;
+  message: string;
+  kind: "base" | "run" | "user" | "undo" | "restore";
+  files: { path: string; status: "A" | "M" | "D" }[];
+}
+
+const KIND_LABELS: Record<Version["kind"], string> = { base: "初始版本", run: "agent 的一轮", user: "你的修改", undo: "撤销", restore: "恢复" };
+const STATUS_LABELS = { A: "新增", M: "修改", D: "删除" } as const;
+
+/**
+ * Version snapshots: the workspace's (each agent run, with "撤销这一轮"),
+ * or one file's (view an old version, restore it).
+ */
+function VersionsView({ workspaceId, path: file, request, tick, onShow, onClose }: {
+  workspaceId: string;
+  path: string | null;
+  request: AgentsConnection["request"];
+  tick: number;
+  onShow: (content: FileContent) => void;
+  onClose: () => void;
+}) {
+  const [list, setList] = useState<Version[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ error?: string; notice?: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    request<{ versions: Version[] }>({ type: "file_history", workspaceId, ...(file ? { path: file } : {}) })
+      .then((result) => !cancelled && setList(result.versions))
+      .catch((error: Error) => !cancelled && setMessage({ error: error.message }));
+    return () => {
+      cancelled = true;
+    };
+  }, [request, workspaceId, file, tick]);
+
+  const act = async (commit: string, task: () => Promise<string>) => {
+    setBusy(commit);
+    setMessage(null);
+    try {
+      setMessage({ notice: await task() });
+      const result = await request<{ versions: Version[] }>({ type: "file_history", workspaceId, ...(file ? { path: file } : {}) });
+      setList(result.versions);
+    } catch (error) {
+      setMessage({ error: (error as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="p-3 text-sm">
+      <div className="mb-2 flex items-center gap-2">
+        <History className="size-4 text-zinc-400" />
+        <span className="min-w-0 flex-1 truncate font-medium text-zinc-100">{file ? `${file} 的历史版本` : "版本：每一轮的修改"}</span>
+        <RowButton label="关闭" onClick={onClose}><ArrowLeft className="size-4" /></RowButton>
+      </div>
+      {message && <p className={`mb-2 text-xs ${message.error ? "text-red-300" : "text-emerald-300"}`}>{message.error ?? message.notice}</p>}
+      {!list ? (
+        <div className="flex justify-center py-6 text-zinc-500"><Loader2 className="size-4 animate-spin" /></div>
+      ) : !list.length ? (
+        <p className="text-xs text-zinc-500">还没有版本记录。agent 每一轮改过文件后会记一个版本。</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {list.map((version) => (
+            <li key={version.commit} className="rounded-lg border border-white/10 px-3 py-2">
+              <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                <span className="font-medium text-zinc-200">{version.author === "anywhere" ? "anywhere" : version.author}</span>
+                <span className="text-zinc-500">{KIND_LABELS[version.kind]} · {formatAge(version.at)}</span>
+                <span className="font-mono text-[10px] text-zinc-600">{version.commit.slice(0, 8)}</span>
+              </div>
+              <div className="mt-0.5 truncate text-xs text-zinc-400" title={version.message}>{version.message}</div>
+              {!file && version.files.length > 0 && (
+                <details className="mt-1 text-[11px] text-zinc-500">
+                  <summary className="cursor-pointer">{version.files.length} 个文件</summary>
+                  <ul className="mt-1 space-y-0.5 font-mono">
+                    {version.files.slice(0, 50).map((item) => <li key={item.path}>{STATUS_LABELS[item.status]} {item.path}</li>)}
+                  </ul>
+                </details>
+              )}
+              <div className="mt-1.5 flex gap-1">
+                {file ? (
+                  <>
+                    <RowButton label="查看这个版本" disabled={busy !== null} onClick={() => void act(version.commit, async () => {
+                      const content = await request<FileContent | { kind: "missing" }>({ type: "read_version", workspaceId, path: file, commit: version.commit });
+                      if (content.kind === "missing") return "这个版本里没有这个文件。";
+                      onShow({ ...content, path: `${file} @ ${version.commit.slice(0, 8)}` } as FileContent);
+                      return "";
+                    })}>查看</RowButton>
+                    <RowButton label="恢复到这个版本" disabled={busy !== null} onClick={() => void act(version.commit, async () => {
+                      await request({ type: "restore_file", workspaceId, path: file, commit: version.commit });
+                      return "已恢复；恢复本身也是一个版本，可以再撤销。";
+                    })}>恢复</RowButton>
+                  </>
+                ) : version.kind !== "base" && (
+                  <RowButton label="撤销这一轮的修改" disabled={busy !== null} onClick={() => void act(version.commit, async () => {
+                    await request({ type: "undo_run", workspaceId, commit: version.commit });
+                    return "已撤销；撤销本身也是一个版本，可以再撤销。";
+                  })}>{busy === version.commit ? <Loader2 className="size-3 animate-spin" /> : version.kind === "run" ? "撤销这一轮" : "撤销这次修改"}</RowButton>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

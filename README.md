@@ -159,6 +159,14 @@ you) and refreshes when agents change files; tool cards name files as
 to overwrite a file someone else changed since it last read it is told to read
 it again first.
 
+Workspaces anywhere created keep **versions** (switch them on for attached
+folders in the workspace page; needs `git`): each agent run that changed
+files becomes a version in a separate history (`.anywhere/workspaces/<id>/history.git`,
+never your own `.git`). The chat offers 撤销这一轮的修改 after a run, and
+the file panel's 版本 view lists every run with its files, shows a file's
+older versions and restores them. Undoing is itself a version, so it can be
+undone too.
+
 **群组** (groups) let several agents work together. Create a group in the
 left column, pick its members and a host, and chat: a message that mentions
 `@名称` goes to those members, anything else to the host; members can hand

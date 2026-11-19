@@ -73,6 +73,8 @@ export interface AgentsConnection {
   workspaces: WorkspaceSummary[];
   /** Shell commands of agents with a workspace boundary run in a sandbox (bubblewrap works here). */
   sandbox: boolean;
+  /** Workspaces can keep version snapshots (git is installed on the server). */
+  versions: boolean;
   /** Counts file changes per workspace, so open file panels know to refresh. */
   fileTicks: Record<string, number>;
   /** Every group's summary. */
@@ -121,6 +123,7 @@ export function useAgents(): AgentsConnection {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [sandbox, setSandbox] = useState(true);
+  const [versions, setVersions] = useState(false);
   const [fileTicks, setFileTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [group, setGroup] = useState<GroupView | null>(null);
@@ -246,6 +249,7 @@ export function useAgents(): AgentsConnection {
           case "workspaces":
             setWorkspaces(message.workspaces);
             setSandbox(message.sandbox);
+            setVersions(message.versions);
             return;
           case "files_changed":
             setFileTicks((ticks) => ({ ...ticks, [message.workspaceId]: (ticks[message.workspaceId] ?? 0) + 1 }));
@@ -409,6 +413,7 @@ export function useAgents(): AgentsConnection {
     skills,
     workspaces,
     sandbox,
+    versions,
     fileTicks,
     groups,
     group,

@@ -50,6 +50,7 @@ import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
+  type AgentMeta,
   type AgentCommand,
   type AgentSummary,
   type ClientMessage,
@@ -70,8 +71,10 @@ import {
 import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
 import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
+import { workspaceRelativePath } from "../workspace/workspace-config";
 import { WorkspaceManager } from "../workspace/manager";
 import { actorName, WorkspaceActivity, type ChangeActor } from "../workspace/activity";
+import { versionsAvailable, WorkspaceVersions, type VersionScope } from "../workspace/versions";
 import { sandboxAvailable } from "../workspace/sandbox";
 import {
   HOME_WORKSPACE_ID,
@@ -135,6 +138,8 @@ export class AgentRegistry implements AgentHub {
   readonly workspaces: WorkspaceManager;
   /** Who changed what in each workspace. */
   readonly activity: WorkspaceActivity;
+  /** Version snapshots of workspaces that keep them. */
+  readonly versions: WorkspaceVersions;
   /** Agent Team groups and their members' instances. */
   readonly groups: GroupManager;
   private readonly media: HistoryMedia;
@@ -165,6 +170,7 @@ export class AgentRegistry implements AgentHub {
       homePath: options.homePath,
     });
     this.activity = new WorkspaceActivity((id) => this.workspaces.recordDir(id));
+    this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
       this.add(this.upgrade(profile));
@@ -188,7 +194,17 @@ export class AgentRegistry implements AgentHub {
         this.wakeWaiting();
       },
       onServerRequest: (request) => this.serverRequest(id, request),
-      onRunEnded: () => this.lease.release(id),
+      onRunStarted: () => {
+        this.activity.beginRun(id);
+        // The run's changes need a version to go back to.
+        for (const grant of this.bridges.get(id)?.summary().workspaces ?? []) {
+          if (grant.access === "write") void this.ensureVersions(grant.id);
+        }
+      },
+      onRunEnded: () => {
+        this.lease.release(id);
+        void this.snapshotRun(id);
+      },
       prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
       ...(member
@@ -525,7 +541,11 @@ export class AgentRegistry implements AgentHub {
       case "upload_file":
       case "make_dir":
       case "move_path":
-      case "delete_path": {
+      case "delete_path":
+      case "file_history":
+      case "read_version":
+      case "restore_file":
+      case "undo_run": {
         const { requestId } = message;
         try {
           const data = await this.workspaceRequest(message);
@@ -764,7 +784,7 @@ export class AgentRegistry implements AgentHub {
       size: this.workspaces.size(workspace.id),
       usedBy: this.workspaceUsers(workspace.id),
     }));
-    return { type: "workspaces", workspaces, sandbox: sandboxAvailable() };
+    return { type: "workspaces", workspaces, sandbox: sandboxAvailable(), versions: versionsAvailable() };
   }
 
   private broadcastWorkspaces() {
@@ -791,6 +811,7 @@ export class AgentRegistry implements AgentHub {
     switch (message.type) {
       case "create_workspace": {
         const workspace = this.workspaces.create(message);
+        await this.ensureVersions(workspace.id);
         this.broadcastWorkspaces();
         return workspace;
       }
@@ -801,6 +822,7 @@ export class AgentRegistry implements AgentHub {
       }
       case "update_workspace": {
         const workspace = this.workspaces.update(message.workspaceId, message);
+        await this.ensureVersions(workspace.id);
         this.broadcastWorkspaces();
         return workspace;
       }
@@ -831,24 +853,63 @@ export class AgentRegistry implements AgentHub {
       case "read_file":
         return readFile(this.fileScope(message.workspaceId), message.path);
       case "upload_file": {
+        await this.ensureVersions(message.workspaceId);
         const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite);
-        this.userChanged(message.workspaceId, [saved], "upload");
+        await this.userChanged(message.workspaceId, [saved], "upload");
         return { path: saved };
       }
       case "make_dir": {
+        await this.ensureVersions(message.workspaceId);
         const made = makeDir(this.fileScope(message.workspaceId), message.path, message.name);
-        this.userChanged(message.workspaceId, [made], "mkdir");
+        await this.userChanged(message.workspaceId, [made], "mkdir");
         return { path: made };
       }
       case "move_path": {
+        await this.ensureVersions(message.workspaceId);
         const moved = movePath(this.fileScope(message.workspaceId), message.from, message.to);
-        this.userChanged(message.workspaceId, [String(message.from), moved], "move");
+        await this.userChanged(message.workspaceId, [String(message.from), moved], "move");
         return { path: moved };
       }
       case "delete_path":
+        await this.ensureVersions(message.workspaceId);
         deletePath(this.fileScope(message.workspaceId), message.path);
-        this.userChanged(message.workspaceId, [String(message.path)], "delete");
+        await this.userChanged(message.workspaceId, [String(message.path)], "delete");
         return {};
+      case "file_history": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) return { versions: [] };
+        const file = message.path ? listPath(message.path) : undefined;
+        return { versions: await this.versions.list(scope, { path: file }) };
+      }
+      case "read_version": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const data = await this.versions.read(scope, listPath(message.path), message.commit);
+        if (!data) return { path: message.path, kind: "missing" };
+        return data.subarray(0, 8192).includes(0)
+          ? { path: message.path, kind: "binary", size: data.length, mtime: 0 }
+          : { path: message.path, kind: "text", text: data.subarray(0, 1024 * 1024).toString("utf8"), size: data.length, truncated: data.length > 1024 * 1024, mtime: 0 };
+      }
+      case "restore_file": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const file = listPath(message.path);
+        const version = await this.versions.restoreFile(scope, file, message.commit, "用户");
+        this.activity.record(message.workspaceId, [file], { kind: "user" }, "restore");
+        this.broadcast({ type: "files_changed", workspaceId: message.workspaceId, paths: [file] });
+        return { version };
+      }
+      case "undo_run": {
+        const scope = this.versionScope(message.workspaceId);
+        if (!scope) throw new Error("这个工作区没有版本记录。");
+        const version = await this.versions.undo(scope, message.commit, "用户");
+        const files = version?.files.map((file) => file.path) ?? [];
+        if (files.length) {
+          this.activity.record(message.workspaceId, files, { kind: "user" }, "undo");
+          this.broadcast({ type: "files_changed", workspaceId: message.workspaceId, paths: files });
+        }
+        return { version };
+      }
     }
   }
 
@@ -994,7 +1055,7 @@ export class AgentRegistry implements AgentHub {
           byWorkspace.set(found.workspace.id, [...(byWorkspace.get(found.workspace.id) ?? []), found.relative]);
         }
         for (const [workspaceId, paths] of byWorkspace) {
-          this.activity.record(workspaceId, paths, actor, tool);
+          this.activity.record(workspaceId, paths, actor, tool, Date.now(), agentId);
           // The agent knows what it just wrote.
           for (const file of paths) this.activity.noteRead(agentId, workspaceId, file);
           this.broadcast({ type: "files_changed", workspaceId, paths });
@@ -1012,10 +1073,57 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** The user changed files in the file panel: record it and refresh other panels. */
-  private userChanged(workspaceId: string, paths: string[], tool: string) {
+  /** The user changed files in the file panel: record it (and keep a version), refresh other panels. */
+  private async userChanged(workspaceId: string, paths: string[], tool: string) {
     this.activity.record(workspaceId, paths, { kind: "user" }, tool);
     this.broadcast({ type: "files_changed", workspaceId, paths });
+    const scope = this.versionScope(workspaceId);
+    const labels: Record<string, string> = { upload: "上传", mkdir: "新建文件夹", move: "移动", delete: "删除" };
+    if (!scope) return;
+    // Recorded before the reply, so a later agent change can't end up in the user's version.
+    await this.versions.snapshot(scope, paths, { author: "用户", message: `${labels[tool] ?? tool} ${paths.join("、")}`, kind: "user" })
+      .catch((error) => this.log(`could not record a version of ${workspaceId}: ${error.message}`));
+  }
+
+  /** Start a workspace's version history if it keeps one (best effort). */
+  private async ensureVersions(workspaceId: string) {
+    const scope = this.versionScope(workspaceId);
+    if (!scope) return;
+    await this.versions.ensure(scope).catch((error) => this.log(`could not start the versions of ${workspaceId}: ${error.message}`));
+  }
+
+  /** A workspace that keeps version snapshots (and git is here), as the version store sees it. */
+  private versionScope(workspaceId: string): VersionScope | null {
+    const workspace = this.workspaces.get(workspaceId);
+    if (!workspace?.snapshots || !versionsAvailable()) return null;
+    try {
+      return { id: workspaceId, root: this.workspaces.root(workspaceId) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** An agent's run ended: the files it changed become one version per workspace ("撤销这一轮的修改"). */
+  private async snapshotRun(agentId: string) {
+    const changes = this.activity.endRun(agentId);
+    const bridge = this.bridges.get(agentId);
+    if (!bridge || !changes.size) return;
+    const author = actorName(this.actor(agentId));
+    const message = bridge.lastPrompt() || "（这一轮的修改）";
+    const recorded: NonNullable<AgentMeta["lastRun"]>["changes"] = [];
+    for (const [workspaceId, files] of changes) {
+      const scope = this.versionScope(workspaceId);
+      if (!scope) continue;
+      try {
+        const version = await this.versions.snapshot(scope, files, { author, message, kind: "run" });
+        if (version) {
+          recorded.push({ workspaceId, workspaceName: this.workspaces.get(workspaceId)?.name ?? workspaceId, commit: version.commit, files: version.files.map((file) => file.path) });
+        }
+      } catch (error) {
+        this.log(`could not record a version of ${workspaceId}: ${(error as Error).message}`);
+      }
+    }
+    if (recorded.length) bridge.setLastRun({ at: Date.now(), changes: recorded });
   }
 
   private broadcast(message: ServerMessage) {
@@ -1187,4 +1295,11 @@ export class AgentRegistry implements AgentHub {
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
   }
+}
+
+/** A path from the browser as git sees it: relative, "/"-separated, never leaving the workspace. */
+function listPath(input: unknown): string {
+  const segments = workspaceRelativePath(input);
+  if (!segments?.length) throw new Error("路径无效。");
+  return segments.join("/");
 }

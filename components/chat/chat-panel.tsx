@@ -12,7 +12,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agents";
-import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef } from "@/lib/agent/protocol";
+import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef, type AgentSnapshot } from "@/lib/agent/protocol";
 import type { CustomProviderInput } from "@/lib/agent/providers";
 
 import { ApiKeyForm } from "./api-key-form";
@@ -38,8 +38,11 @@ export function ChatPanel({
   onShowDesktop,
   title,
   headerActions,
+  onUndoRun,
 }: {
   agent: AgentConnection;
+  /** Undo one workspace's changes of the last run ("撤销这一轮的修改"); absent: not offered. */
+  onUndoRun?: (workspaceId: string, commit: string) => Promise<void>;
   /** Mobile only: switch to the desktop view. */
   onShowDesktop?: () => void;
   /** Shown at the start of the header instead of the product name, e.g. the agent's name. */
@@ -203,6 +206,8 @@ export function ChatPanel({
         />
       )}
 
+      {state?.lastRun && !running && onUndoRun && <LastRunBar lastRun={state.lastRun} onUndo={onUndoRun} />}
+
       <Composer
         running={running}
         disabled={!state || !connected || status === "starting" || needsKey || state.userControl}
@@ -212,6 +217,44 @@ export function ChatPanel({
           send({ type: "prompt", text, images: images.length ? images : undefined, behavior })
         }
       />
+    </div>
+  );
+}
+
+/** What the last run changed, with "撤销这一轮的修改" (each workspace's changes are one version). */
+function LastRunBar({ lastRun, onUndo }: {
+  lastRun: NonNullable<AgentSnapshot["lastRun"]>;
+  onUndo: (workspaceId: string, commit: string) => Promise<void>;
+}) {
+  const key = lastRun.changes.map((change) => change.commit).join(",");
+  const [state, setState] = useState<{ key: string; busy?: boolean; done?: boolean; error?: string }>({ key });
+  const current = state.key === key ? state : { key };
+  const files = lastRun.changes.reduce((sum, change) => sum + change.files.length, 0);
+  if (current.done) {
+    return <div className="border-t border-white/10 px-3 py-1.5 text-xs text-emerald-300">已撤销这一轮的修改；在文件面板的“版本”里可以再恢复。</div>;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-3 py-1.5 text-xs text-zinc-400">
+      <span className="min-w-0 truncate" title={lastRun.changes.flatMap((change) => change.files.map((file) => `${change.workspaceName} / ${file}`)).join("\n")}>
+        这一轮改了 {files} 个文件（{lastRun.changes.map((change) => change.workspaceName).join("、")}）
+      </span>
+      <button
+        type="button"
+        disabled={current.busy}
+        onClick={async () => {
+          setState({ key, busy: true });
+          try {
+            for (const change of lastRun.changes) await onUndo(change.workspaceId, change.commit);
+            setState({ key, done: true });
+          } catch (error) {
+            setState({ key, error: (error as Error).message });
+          }
+        }}
+        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sky-300 hover:bg-white/5 hover:text-sky-200 disabled:opacity-50"
+      >
+        <RotateCcw className="size-3" /> 撤销这一轮的修改
+      </button>
+      {current.error && <span className="text-red-300">{current.error}</span>}
     </div>
   );
 }

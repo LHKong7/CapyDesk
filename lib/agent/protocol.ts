@@ -120,6 +120,8 @@ export interface AgentMeta {
   pendingRestart?: boolean;
   /** Tokens and cost of the current conversation (pi's session stats), updated after each run. */
   usage?: AgentUsage;
+  /** The latest run's changes, recorded as version snapshots ("撤销这一轮的修改"). */
+  lastRun?: { at: number; changes: { workspaceId: string; workspaceName: string; commit: string; files: string[] }[] };
 }
 
 export interface AgentUsage {
@@ -314,11 +316,18 @@ export type WorkspaceRequest =
   | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean }
   | { type: "make_dir"; requestId: string; workspaceId: string; path: string; name: string }
   | { type: "move_path"; requestId: string; workspaceId: string; from: string; to: string }
-  | { type: "delete_path"; requestId: string; workspaceId: string; path: string };
+  | { type: "delete_path"; requestId: string; workspaceId: string; path: string }
+  /** Version snapshots: of the workspace (no path) or one file, newest first. */
+  | { type: "file_history"; requestId: string; workspaceId: string; path?: string }
+  | { type: "read_version"; requestId: string; workspaceId: string; path: string; commit: string }
+  | { type: "restore_file"; requestId: string; workspaceId: string; path: string; commit: string }
+  /** Put the files a version (an agent's run) changed back as they were before it. */
+  | { type: "undo_run"; requestId: string; workspaceId: string; commit: string };
 
 export const WORKSPACE_REQUEST_TYPES = [
   "create_workspace", "attach_workspace", "update_workspace", "delete_workspace", "browse_roots",
   "list_dir", "read_file", "upload_file", "make_dir", "move_path", "delete_path",
+  "file_history", "read_version", "restore_file", "undo_run",
 ] as const satisfies readonly WorkspaceRequest["type"][];
 
 // --- server -> browser -------------------------------------------------------
@@ -344,7 +353,7 @@ export type ServerMessage =
   /** The skill library, sent on connect and whenever it changes. */
   | { type: "skills"; skills: SkillSummary[] }
   /** Every workspace, sent on connect and whenever one changes. */
-  | { type: "workspaces"; workspaces: WorkspaceSummary[]; sandbox: boolean }
+  | { type: "workspaces"; workspaces: WorkspaceSummary[]; sandbox: boolean; versions: boolean }
   /** Files changed in a workspace (by an agent or in a file panel), so open file panels refresh. */
   | { type: "files_changed"; workspaceId: string; paths: string[] }
   /** Every group's summary, sent on connect and whenever one changes. */

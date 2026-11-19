@@ -1,0 +1,289 @@
+/**
+ * Version snapshots of a workspace (docs/agent-team-design.md, "版本和撤销"),
+ * server-only.
+ *
+ *   <stateDir>/workspaces/<id>/history.git   a shadow git repository, the workspace as its work tree
+ *
+ * The user's own .git is never touched (git skips any .git inside the work
+ * tree), .gitignore is honored, and files over 10 MiB and heavy folders
+ * (node_modules, …) are left out. Each agent run that changed files becomes
+ * one commit with just those files; the user's file panel changes are commits
+ * of their own. Undoing a run puts its files back as they were before it,
+ * and is itself a commit, so it can be undone too.
+ */
+import { execFile, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const MAX_FILE = 10 * 1024 * 1024;
+const EXCLUDES = ["node_modules/", ".venv/", "__pycache__/", ".cache/", ".next/", "*.pyc"];
+const KINDS = ["base", "run", "user", "undo", "restore"] as const;
+export type VersionKind = (typeof KINDS)[number];
+
+export interface VersionInfo {
+  commit: string;
+  at: number;
+  author: string;
+  message: string;
+  kind: VersionKind;
+  files: { path: string; status: "A" | "M" | "D" }[];
+}
+
+/** One workspace as the version store sees it. */
+export interface VersionScope {
+  id: string;
+  /** Real path of the work tree. */
+  root: string;
+}
+
+let gitAvailable: boolean | undefined;
+
+/** Versions need git on the server; without it the feature is hidden. */
+export function versionsAvailable(): boolean {
+  if (gitAvailable === undefined) gitAvailable = spawnSync("git", ["--version"], { stdio: "ignore", timeout: 5_000 }).status === 0;
+  return gitAvailable;
+}
+
+function run(args: string[], options: { input?: string; encoding?: "buffer" } = {}): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile("git", args, {
+      encoding: "buffer",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 60_000,
+      // The user's git configuration (hooks, signing, filters) must not apply.
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+    }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`git ${args.find((arg) => !arg.startsWith("-")) ?? ""}: ${stderr.toString().trim() || error.message}`));
+      else resolve(stdout);
+    });
+    if (options.input !== undefined) child.stdin?.end(options.input);
+  });
+}
+
+export class WorkspaceVersions {
+  /** One git operation at a time per workspace (git's index lock). */
+  private readonly queues = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly recordDir: (workspaceId: string) => string, private readonly log: (message: string) => void = () => {}) {}
+
+  private gitDir(id: string) {
+    return path.join(this.recordDir(id), "history.git");
+  }
+
+  private git(scope: VersionScope, args: string[], input?: string) {
+    return run([
+      `--git-dir=${this.gitDir(scope.id)}`, `--work-tree=${scope.root}`,
+      "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "core.quotePath=false",
+      ...args,
+    ], input === undefined ? {} : { input });
+  }
+
+  private serial<T>(id: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(id) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    this.queues.set(id, next.catch(() => {}));
+    return next;
+  }
+
+  has(id: string): boolean {
+    return fs.existsSync(path.join(this.gitDir(id), "HEAD"));
+  }
+
+  /** Large files (and the static excludes) go to info/exclude before files are added. */
+  private writeExcludes(scope: VersionScope, large: string[]) {
+    const file = path.join(this.gitDir(scope.id), "info", "exclude");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, [...EXCLUDES, ...large.map((item) => `/${item}`)].join("\n") + "\n");
+  }
+
+  private largeFiles(scope: VersionScope, candidates?: string[]): string[] {
+    const large: string[] = [];
+    const check = (relative: string) => {
+      try {
+        if (fs.statSync(path.join(scope.root, relative)).size > MAX_FILE) large.push(relative);
+      } catch {
+        /* deleted */
+      }
+    };
+    if (candidates) {
+      candidates.forEach(check);
+      return large;
+    }
+    const result = spawnSync("find", [scope.root, "(", "-name", ".git", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f", "-size", "+10M", "-print"], {
+      encoding: "utf8", timeout: 10_000,
+    });
+    for (const line of (result.stdout ?? "").split("\n")) {
+      if (line.startsWith(`${scope.root}/`)) large.push(line.slice(scope.root.length + 1));
+    }
+    return large;
+  }
+
+  /** Create the repository with the workspace's current files as its first version. */
+  private async init(scope: VersionScope) {
+    if (this.has(scope.id)) return;
+    await run(["init", "--quiet", "--bare", this.gitDir(scope.id)]);
+    await this.git(scope, ["config", "core.bare", "false"]);
+    await this.git(scope, ["config", "user.name", "anywhere"]);
+    await this.git(scope, ["config", "user.email", "anywhere@localhost"]);
+    await this.git(scope, ["config", "gc.auto", "256"]);
+    this.writeExcludes(scope, this.largeFiles(scope));
+    await this.git(scope, ["add", "-A"]);
+    await this.git(scope, ["commit", "--quiet", "--allow-empty", "-m", "初始版本", "-m", "Anywhere-Kind: base"]);
+    this.log(`workspace ${scope.id}: version history started`);
+  }
+
+  /**
+   * Start the history (a first version with the files as they are now), so
+   * a run's changes have a version to go back to. Call it before a run.
+   */
+  ensure(scope: VersionScope): Promise<void> {
+    if (this.has(scope.id)) return Promise.resolve();
+    return this.serial(scope.id, () => this.init(scope));
+  }
+
+  /** The listed files git should add: not ignored, and either on disk or known to git (deleted). */
+  private async addable(scope: VersionScope, files: string[]): Promise<string[]> {
+    const present: string[] = [];
+    const missing: string[] = [];
+    for (const file of files) (fs.existsSync(path.join(scope.root, file)) ? present : missing).push(file);
+    const ignored = present.length
+      ? new Set((await this.git(scope, ["check-ignore", "--stdin"], present.join("\n")).catch(() => Buffer.alloc(0))).toString().split("\n"))
+      : new Set<string>();
+    const tracked = missing.length
+      ? new Set((await this.git(scope, ["ls-files", "--", ...missing])).toString().split("\n"))
+      : new Set<string>();
+    return [...present.filter((file) => !ignored.has(file)), ...missing.filter((file) => tracked.has(file))];
+  }
+
+  /**
+   * Commit changes. `paths`: only these files (an agent run's changes), or
+   * "all". Returns null when nothing changed.
+   */
+  snapshot(scope: VersionScope, paths: string[] | "all", meta: { author: string; message: string; kind: VersionKind }): Promise<VersionInfo | null> {
+    return this.serial(scope.id, async () => {
+      await this.init(scope);
+      let list = paths === "all" ? undefined : [...new Set(paths)].filter((item) => item && !item.startsWith("../"));
+      if (list) {
+        this.writeExcludes(scope, this.largeFiles(scope, list));
+        list = await this.addable(scope, list);
+        if (!list.length) return null;
+      } else {
+        this.writeExcludes(scope, this.largeFiles(scope));
+      }
+      await this.git(scope, ["add", "-A", "--", ...(list ?? ["."])]);
+      const staged = (await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim();
+      if (!staged) return null;
+      const author = meta.author.replace(/[<>\n]/g, " ").slice(0, 80) || "anywhere";
+      await this.git(scope, [
+        "commit", "--quiet", `--author=${author} <agent@anywhere>`,
+        "-m", meta.message.split("\n")[0].slice(0, 200) || "（无说明）",
+        "-m", `Anywhere-Kind: ${meta.kind}`,
+      ]);
+      return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
+    });
+  }
+
+  /** Versions of the workspace (newest first), or of one file. */
+  list(scope: VersionScope, options: { path?: string; limit?: number } = {}): Promise<VersionInfo[]> {
+    if (!this.has(scope.id)) return Promise.resolve([]);
+    return this.serial(scope.id, () => this.listNow(scope, options));
+  }
+
+  private async listNow(scope: VersionScope, { path: file, limit = 50 }: { path?: string; limit?: number }): Promise<VersionInfo[]> {
+    const out = (await this.git(scope, [
+      "log", `-n${Math.min(Math.max(limit, 1), 200)}`, "--no-renames", "--name-status",
+      "--format=%x1e%H%x1f%at%x1f%an%x1f%s%x1f%b%x1d",
+      ...(file ? ["--", file] : []),
+    ])).toString("utf8");
+    const versions: VersionInfo[] = [];
+    for (const record of out.split("\x1e")) {
+      if (!record.trim()) continue;
+      const [head, tail = ""] = record.split("\x1d");
+      const [commit, at, author, message, body] = head.split("\x1f");
+      const kind = /Anywhere-Kind: (\w+)/.exec(body ?? "")?.[1] as VersionKind | undefined;
+      const files = tail.split("\n").flatMap((line) => {
+        const match = /^([AMD])\t(.+)$/.exec(line);
+        return match ? [{ status: match[1] as "A" | "M" | "D", path: match[2] }] : [];
+      });
+      versions.push({ commit, at: Number(at) * 1000, author, message, kind: kind && KINDS.includes(kind) ? kind : "run", files });
+    }
+    return versions;
+  }
+
+  private checkCommit(commit: unknown): string {
+    if (typeof commit !== "string" || !/^[0-9a-f]{7,64}$/.test(commit)) throw new Error("版本无效。");
+    return commit;
+  }
+
+  /** A file's content in a version, or null when the file isn't in it. */
+  async read(scope: VersionScope, file: string, commit: string): Promise<Buffer | null> {
+    const ref = this.checkCommit(commit);
+    if (!this.has(scope.id)) return null;
+    return this.serial(scope.id, async () => {
+      try {
+        return await this.git(scope, ["show", `${ref}:${file}`]);
+      } catch {
+        return null;
+      }
+    });
+  }
+
+  private async exists(scope: VersionScope, ref: string, file: string) {
+    return this.git(scope, ["cat-file", "-e", `${ref}:${file}`]).then(() => true, () => false);
+  }
+
+  /** Put files back as they are in `ref` (deleting those it doesn't have). */
+  private async restorePaths(scope: VersionScope, ref: string, files: string[]) {
+    for (const file of files) {
+      if (await this.exists(scope, ref, file)) {
+        await this.git(scope, ["restore", `--source=${ref}`, "--staged", "--worktree", "--", file]);
+      } else {
+        fs.rmSync(path.join(scope.root, file), { force: true });
+        await this.git(scope, ["rm", "--quiet", "--cached", "--ignore-unmatch", "--", file]);
+      }
+    }
+  }
+
+  /** Restore one file to a version; the restore is a version of its own. */
+  async restoreFile(scope: VersionScope, file: string, commit: string, author: string): Promise<VersionInfo | null> {
+    const ref = this.checkCommit(commit);
+    return this.serial(scope.id, async () => {
+      if (!this.has(scope.id)) throw new Error("这个工作区还没有版本记录。");
+      // Keep what is there now first, so the restore can itself be undone.
+      const current = await this.addable(scope, [file]);
+      if (current.length) await this.git(scope, ["add", "-A", "--", ...current]);
+      if ((await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) {
+        await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `恢复前的 ${file}`, "-m", "Anywhere-Kind: user"]);
+      }
+      await this.restorePaths(scope, ref, [file]);
+      if (!(await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) return null;
+      await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `恢复 ${file} 到 ${ref.slice(0, 8)} 的版本`, "-m", "Anywhere-Kind: restore"]);
+      return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
+    });
+  }
+
+  /** Undo one version: its files go back to how they were before it. The undo is a version of its own. */
+  async undo(scope: VersionScope, commit: string, author: string): Promise<VersionInfo | null> {
+    const ref = this.checkCommit(commit);
+    return this.serial(scope.id, async () => {
+      if (!this.has(scope.id)) throw new Error("这个工作区还没有版本记录。");
+      const info = (await this.git(scope, ["log", "-n1", "--format=%P%x1f%s", ref])).toString().trim();
+      const [parents = "", subject = ""] = info.split("\x1f");
+      const parent = parents.split(" ")[0];
+      if (!parent) throw new Error("初始版本不能撤销。");
+      const changed = (await this.git(scope, ["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", parent, ref]))
+        .toString().split("\n").filter(Boolean);
+      if (!changed.length) return null;
+      // Keep the current state of those files first (later changes by others), so the undo can be undone.
+      const current = await this.addable(scope, changed);
+      if (current.length) await this.git(scope, ["add", "-A", "--", ...current]);
+      if ((await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) {
+        await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", "撤销前的状态", "-m", "Anywhere-Kind: user"]);
+      }
+      await this.restorePaths(scope, parent, changed);
+      if (!(await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) return null;
+      await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `撤销：${subject}`, "-m", "Anywhere-Kind: undo"]);
+      return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
+    });
+  }
+}

@@ -262,7 +262,7 @@ export class AgentTerminal {
         await sleep(80);
       }
     } finally {
-      for (const ext of ["cmd", "show", "cwd", "out", "exit", "sandbox", "watch", "changed"]) fs.rmSync(file(ext), { force: true });
+      for (const ext of ["cmd", "show", "cwd", "out", "exit", "sandbox", "watch", "changed", "mark", "before"]) fs.rmSync(file(ext), { force: true });
     }
   }
 

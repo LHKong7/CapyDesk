@@ -2,7 +2,7 @@
 
 本文设计第一项功能：**用户按自己的需求创建多个 agent**，每个 agent 有自己的指令、模型、技能（Skills）、工具和会话，可以同时运行。尚未实现。
 
-第二项功能 **Agent Team（群组）**单独设计（多个 agent 在一个群组里共享内容），见 [agent-team-design.md](agent-team-design.md)。它建立在本文的多实例基础之上。那份文档还设计了**工作区管理**，以后会代替本文配置里的“工作目录”（`cwd`）。
+第二项功能 **Agent Team（群组）**单独设计（多个 agent 在一个群组里共享内容），见 [agent-team-design.md](agent-team-design.md)。它建立在本文的多实例基础之上。那份文档还设计了**工作区管理**，已经代替了本文配置里的“工作目录”（`cwd`）：以前设置过的 `cwd` 在服务器启动时变成关联工作区。
 
 现有单 agent 的设计见 [agent-design.md](agent-design.md)。
 

@@ -48,6 +48,8 @@ export class WorkspaceActivity {
    * change may share a millisecond).
    */
   private clock = 0;
+  /** Agents (or member instances) in a run → the files they changed in it, per workspace. */
+  private readonly runs = new Map<string, Map<string, Set<string>>>();
 
   constructor(private readonly recordDir: (workspaceId: string) => string) {}
 
@@ -89,9 +91,27 @@ export class WorkspaceActivity {
     return index;
   }
 
-  /** Record changes to files of one workspace. */
-  record(workspaceId: string, paths: string[], by: ChangeActor, tool: string, at = Date.now()) {
+  /** An agent's run starts: collect the files it changes until the run ends. */
+  beginRun(source: string) {
+    this.runs.set(source, new Map());
+  }
+
+  /** An agent's run ended: the files it changed, per workspace. */
+  endRun(source: string): Map<string, string[]> {
+    const run = this.runs.get(source);
+    this.runs.delete(source);
+    return new Map([...(run ?? new Map<string, Set<string>>()).entries()].map(([id, files]) => [id, [...files]]));
+  }
+
+  /** Record changes to files of one workspace; `source` is the reporting agent or member instance. */
+  record(workspaceId: string, paths: string[], by: ChangeActor, tool: string, at = Date.now(), source?: string) {
     if (!paths.length) return;
+    const run = source ? this.runs.get(source) : undefined;
+    if (run) {
+      const files = run.get(workspaceId) ?? new Set<string>();
+      for (const file of paths) files.add(file);
+      run.set(workspaceId, files);
+    }
     const index = this.index(workspaceId);
     const lines: string[] = [];
     for (const file of new Set(paths)) {

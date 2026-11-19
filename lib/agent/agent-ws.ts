@@ -105,6 +105,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "make_dir":
     case "move_path":
     case "delete_path":
+    case "file_history":
+    case "read_version":
+    case "restore_file":
+    case "undo_run":
       return parseWorkspaceRequest(data);
     case "create_group":
       return isRequestId(data.requestId) && isObject(data.group)
@@ -178,6 +182,13 @@ function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest 
         return workspace && text("path") && text("name", 255);
       case "move_path":
         return workspace && text("from") && text("to");
+      case "file_history":
+        return workspace && text("path", 4096, true);
+      case "read_version":
+      case "restore_file":
+        return workspace && text("path") && typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit);
+      case "undo_run":
+        return workspace && typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit);
       default:
         return false;
     }

@@ -106,6 +106,8 @@ interface BridgeOptions {
   group?: BridgeGroup;
   /** The agent finished working (pi settled), with its last answer; for group replies. */
   onSettled?: (result: { aborted: boolean; text: string | null }) => void;
+  /** The agent started working (a run began). */
+  onRunStarted?: () => void;
 }
 
 export interface BridgeGroup {
@@ -131,6 +133,7 @@ export class AgentBridge {
   private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
   private readonly onSettled?: BridgeOptions["onSettled"];
+  private readonly onRunStarted?: () => void;
   private _group: BridgeGroup | undefined;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
@@ -156,6 +159,7 @@ export class AgentBridge {
     this.paths = options.paths ?? agentPaths(this.stateDir, this._profile.id);
     this._group = options.group;
     this.onSettled = options.onSettled;
+    this.onRunStarted = options.onRunStarted;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -620,7 +624,10 @@ export class AgentBridge {
 
     switch (type) {
       case "agent_start":
-        if (!this.starting && this.meta.status !== "running") this.setMeta({ status: "running" });
+        if (!this.starting && this.meta.status !== "running") {
+          this.setMeta({ status: "running" });
+          this.onRunStarted?.();
+        }
         break;
       case "agent_settled":
         this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
@@ -659,6 +666,22 @@ export class AgentBridge {
         void this.refreshSettledHistory();
       }
     }
+  }
+
+  /** What the latest run was asked: the last user message (or delivered group message), shortened. */
+  lastPrompt(): string {
+    for (let i = this.transcript.messages.length - 1; i >= 0; i--) {
+      const message = this.transcript.messages[i];
+      if (message.role !== "user" && !(message.role === "custom" && message.display)) continue;
+      const text = messageText(message).replace(/\s+/g, " ").trim();
+      if (text) return [...text].length > 80 ? `${[...text].slice(0, 80).join("")}…` : text;
+    }
+    return "";
+  }
+
+  /** The latest run's changes as version snapshots, for "撤销这一轮的修改". */
+  setLastRun(lastRun: AgentMeta["lastRun"]) {
+    this.setMeta({ lastRun });
   }
 
   /** Tell the group what the agent answered. Asked right away, before any later prompt can start a new run. */
@@ -839,6 +862,7 @@ export class AgentBridge {
           this.cancelPendingRequests();
           if (wasRunning) await pi.send({ type: "abort" });
           await pi.send({ type: "new_session" });
+          this.setMeta({ lastRun: undefined });
           await this.refreshFromPi(pi);
           // A new session starts on pi's default model; keep the selected model.
           await this.applySavedModel(pi);

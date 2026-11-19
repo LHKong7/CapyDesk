@@ -29,6 +29,13 @@ printf '\033[2m%s\033[0m\n' "anywhere - $title: commands run by the agent appear
 # read was closing: a FIFO discards its buffer once no end is open.
 exec 3<>"$fifo"
 
+# Every file in the watched folders ("${watch[@]}"), sorted, skipping heavy
+# folders: compared before and after a command to notice deleted files.
+list_files() {
+  timeout 5 find "${watch[@]}" \( -name .git -o -name node_modules -o -name .venv -o -name __pycache__ -o -name .cache \) -prune \
+    -o -type f -print 2>/dev/null | head -n 50000 | LC_ALL=C sort
+}
+
 while true; do
   if ! read -r id <&3; then
     sleep 0.1
@@ -48,7 +55,11 @@ while true; do
   shown_cmd=$(cat "$jobdir/$id.show" 2>/dev/null || cat "$jobdir/$id.cmd")
   printf '\n\033[1;36m%s\033[0m \033[1;32m$\033[0m %s\n' "$shown_cwd" "$shown_cmd"
 
-  [ -f "$jobdir/$id.watch" ] && touch "$jobdir/$id.mark"
+  if [ -f "$jobdir/$id.watch" ]; then
+    mapfile -t watch < "$jobdir/$id.watch"
+    touch "$jobdir/$id.mark"
+    list_files > "$jobdir/$id.before"
+  fi
   # 3<&-: jobs (and anything they leave running) must not hold the queue open.
   if [ -f "$jobdir/$id.sandbox" ]; then
     # Only the command runs in the sandbox; this runner stays outside to show and record output.
@@ -60,13 +71,15 @@ while true; do
   code=${PIPESTATUS[0]}
   [ "$code" -eq 0 ] || printf '\033[31m[exit %s]\033[0m\n' "$code"
 
-  # The files the command changed in the watched folders: at most 200, within a few seconds.
+  # The files the command changed or deleted in the watched folders: at most 200, within a few seconds.
   if [ -f "$jobdir/$id.watch" ]; then
-    mapfile -t watch < "$jobdir/$id.watch"
-    timeout 5 find "${watch[@]}" \( -name .git -o -name node_modules -o -name .venv -o -name __pycache__ -o -name .cache \) -prune \
-      -o -type f -newer "$jobdir/$id.mark" -print 2>/dev/null | head -n 200 > "$jobdir/$id.changed.tmp"
+    {
+      timeout 5 find "${watch[@]}" \( -name .git -o -name node_modules -o -name .venv -o -name __pycache__ -o -name .cache \) -prune \
+        -o -type f -newer "$jobdir/$id.mark" -print 2>/dev/null
+      list_files | LC_ALL=C comm -23 "$jobdir/$id.before" -
+    } | head -n 200 > "$jobdir/$id.changed.tmp"
     mv "$jobdir/$id.changed.tmp" "$jobdir/$id.changed"
-    rm -f -- "${jobdir:?}/${id:?}.mark"
+    rm -f -- "${jobdir:?}/${id:?}.mark" "${jobdir:?}/${id:?}.before"
   fi
 
   echo "$code" > "$jobdir/$id.exit.tmp" && mv "$jobdir/$id.exit.tmp" "$jobdir/$id.exit"

@@ -111,6 +111,7 @@ test("the Agent Terminal reports the files a command changed in the watched fold
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "node_modules"), { recursive: true });
   fs.writeFileSync(path.join(work, "old.txt"), "old");
+  fs.writeFileSync(path.join(work, "doomed.txt"), "doomed");
   const socket = `anywhere-test-${process.pid}-w`;
   t.after(() => spawnSync("tmux", ["-L", socket, "kill-server"]));
   const changed: string[][] = [];
@@ -118,6 +119,7 @@ test("the Agent Terminal reports the files a command changed in the watched fold
     socket, window: false, watch: [work], onChanged: (files) => changed.push(files),
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  await terminal.operations().exec("echo a > new.txt && mkdir -p src && echo b > src/b.ts && echo c > node_modules/c.js", work, { onData: () => {}, timeout: 20 } as never);
-  assert.deepEqual(changed.flat().sort(), [path.join(work, "new.txt"), path.join(work, "src", "b.ts")]);
+  await terminal.operations().exec("echo a > new.txt && mkdir -p src && echo b > src/b.ts && echo c > node_modules/c.js && rm doomed.txt", work, { onData: () => {}, timeout: 20 } as never);
+  // Changed, created and deleted files; not node_modules, not the untouched one.
+  assert.deepEqual(changed.flat().sort(), [path.join(work, "doomed.txt"), path.join(work, "new.txt"), path.join(work, "src", "b.ts")]);
 });

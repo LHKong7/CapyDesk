@@ -103,10 +103,10 @@ export function Workspace() {
         ...(groupSummary.workspace ? [{ id: groupSummary.workspace, access: "write" as const, primary: true }] : []),
         ...(groupSummary.extraWorkspaces ?? []),
       ];
-      return panelOf(grants, hub.workspaces);
+      return panelOf(grants, hub.workspaces, hub.versions);
     }
-    return panelOf(summary?.workspaces ?? [], hub.workspaces);
-  }, [groupSummary, showingMember, summary, hub.workspaces]);
+    return panelOf(summary?.workspaces ?? [], hub.workspaces, hub.versions);
+  }, [groupSummary, showingMember, summary, hub.workspaces, hub.versions]);
 
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
@@ -160,6 +160,9 @@ export function Workspace() {
       <PathLabelContext.Provider value={pathLabel}>
       <ChatPanel
         agent={agent}
+        onUndoRun={hub.versions ? async (workspaceId, commit) => {
+          await hub.request({ type: "undo_run", workspaceId, commit });
+        } : undefined}
         onShowDesktop={() => setMobileView("desktop")}
         title={member ? (
           <span className="flex min-w-0 items-center gap-1.5">
@@ -328,7 +331,7 @@ export function Workspace() {
         <SkillLibraryDialog skills={hub.skills} agents={own} request={hub.request} onClose={() => setDialog(null)} />
       )}
       {dialog === "workspaces" && (
-        <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} onClose={() => setDialog(null)} />
+        <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} showSnapshots={hub.versions} onClose={() => setDialog(null)} />
       )}
     </div>
   );
@@ -430,7 +433,7 @@ function workspacePathLabel(grants: AgentSummary["workspaces"], all: WorkspaceSu
 }
 
 /** Workspaces as the file panel offers them: each once, the widest access wins, the first primary one first. */
-function panelOf(grants: AgentSummary["workspaces"], all: WorkspaceSummary[]): PanelWorkspace[] {
+function panelOf(grants: AgentSummary["workspaces"], all: WorkspaceSummary[], versions: boolean): PanelWorkspace[] {
   const result = new Map<string, PanelWorkspace>();
   for (const grant of grants) {
     const workspace = all.find((item) => item.id === grant.id);
@@ -440,7 +443,13 @@ function panelOf(grants: AgentSummary["workspaces"], all: WorkspaceSummary[]): P
       if (grant.access === "write") existing.access = "write";
       continue;
     }
-    result.set(grant.id, { id: workspace.id, name: workspace.name, access: grant.access, primary: grant.primary && !result.size ? true : undefined });
+    result.set(grant.id, {
+      id: workspace.id,
+      name: workspace.name,
+      access: grant.access,
+      primary: grant.primary && !result.size ? true : undefined,
+      snapshots: versions && workspace.snapshots,
+    });
   }
   return [...result.values()];
 }
