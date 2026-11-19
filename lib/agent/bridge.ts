@@ -20,14 +20,15 @@ import { randomUUID } from "node:crypto";
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
 import {
-  APPROVAL_TITLE_PREFIX,
   GROUP_SYNC_COMMAND,
   REVIEW_ENTRY_TYPE,
-  SERVER_TITLE_PREFIX,
   type ServerReply,
   type ServerRequest,
 } from "./approval-shared";
+import type { AgentProcess } from "./agent-process";
+import type { HostRequestRecord, PermissionChoice } from "./igor-protocol";
 import { PiProcess } from "./pi-process";
+import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
 import { agentColor, desktopMode, needsRestart } from "./agent-config";
@@ -37,6 +38,7 @@ import {
   buildPiArgs,
   defaultAgentProfile,
   instructionsText,
+  loadedSkillDirs,
   skillsDir,
   type AgentPaths,
   type AgentProfile,
@@ -143,8 +145,10 @@ export class AgentBridge {
   private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
-  private pi: PiProcess | null = null;
-  private starting: Promise<PiProcess> | null = null;
+  private pi: AgentProcess | null = null;
+  private starting: Promise<AgentProcess> | null = null;
+  /** Open permission requests: the option labels shown and the choices they stand for. */
+  private permissionOptions = new Map<string, { labels: string[]; choices: PermissionChoice[] }>();
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
@@ -360,7 +364,7 @@ export class AgentBridge {
   // pi process lifecycle
   // -------------------------------------------------------------------------
 
-  private ensureStarted(): Promise<PiProcess> {
+  private ensureStarted(): Promise<AgentProcess> {
     if (this.starting) return this.starting;
     if (this.pi?.alive) return Promise.resolve(this.pi);
     if (!this.starting) {
@@ -371,7 +375,7 @@ export class AgentBridge {
     return this.starting;
   }
 
-  private async startPi(): Promise<PiProcess> {
+  private async startPi(): Promise<AgentProcess> {
     this.setMeta({ status: "starting", error: undefined, pendingRestart: undefined });
     try {
       await this.admit?.();
@@ -417,13 +421,14 @@ export class AgentBridge {
           ANYWHERE_AGENT_SANDBOX: boundary !== "off" && sandboxAvailable() ? "1" : "0",
           ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
           ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),
+          ANYWHERE_AGENT_READONLY: JSON.stringify(loadedSkillDirs(profile, stateDir, piAgentDir(stateDir))),
         },
       });
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
-      pi.on("ui_request", (request) => { if (this.pi === pi) this.onUIRequest(request); });
+      pi.on("host_request", (record) => { if (this.pi === pi) this.onHostRequest(record); });
       pi.on("exit", (exit) => this.onPiExit(pi, exit.stderr, exit.code));
-      pi.start();
       this.pi = pi;
+      await pi.start();
 
       await this.refreshFromPi(pi);
       await this.applySavedModel(pi);
@@ -486,7 +491,7 @@ export class AgentBridge {
     fs.renameSync(`${file}.tmp`, file);
   }
 
-  private onPiExit(pi: PiProcess, stderr: string, code: number | null) {
+  private onPiExit(pi: AgentProcess, stderr: string, code: number | null) {
     if (this.pi !== pi) return; // An intentional restart.
     this.pi = null;
     this.onRunEnded?.();
@@ -512,7 +517,7 @@ export class AgentBridge {
   }
 
   /** Pull state, models and messages from pi and push a fresh snapshot. */
-  private async refreshFromPi(pi: PiProcess) {
+  private async refreshFromPi(pi: AgentProcess) {
     const refresh = ++this.refreshRevision;
     const revision = this.eventRevision;
     const state = await pi.send<Json>({ type: "get_state" }, 30_000);
@@ -548,7 +553,7 @@ export class AgentBridge {
     return { ...page, messages: page.messages.map((message) => this.media.projectMessage(message)) };
   }
 
-  private async latestHistoryPage(pi: PiProcess, history: SessionHistory): Promise<HistoryPage> {
+  private async latestHistoryPage(pi: AgentProcess, history: SessionHistory): Promise<HistoryPage> {
     const since = await history.lastEntryId();
     // A durable cursor avoids serializing all prior messages/images just to
     // discover the current branch. This RPC is also a persistence barrier.
@@ -594,7 +599,7 @@ export class AgentBridge {
     if (entries.length !== Object.keys(this.meta.reviews).length) this.setMeta({ reviews: Object.fromEntries(entries) });
   }
 
-  private async applySavedModel(pi: PiProcess) {
+  private async applySavedModel(pi: AgentProcess) {
     const saved = readAgentSettings(this.paths.settingsFile).model;
     if (!saved) return;
     if (this.meta.model?.provider === saved.provider && this.meta.model.id === saved.id) return;
@@ -663,6 +668,14 @@ export class AgentBridge {
       case "extension_error":
         this.notify("error", `扩展出错（${event.event}）：${event.error}`);
         break;
+      case "module_error":
+        this.notify("error", `Igor 模块出错（${event.module}）：${event.error}`);
+        break;
+      case "notice": {
+        const level = event.level === "error" || event.level === "warning" ? event.level : "info";
+        this.notify(level, String(event.message ?? ""));
+        break;
+      }
       case "auto_retry_start":
         this.notify("warning", `模型请求失败，正在重试：${event.errorMessage}`);
         break;
@@ -733,73 +746,80 @@ export class AgentBridge {
     if (this.meta.status === "running") await pi.send({ type: "abort" }).catch(() => {});
   }
 
-  private onUIRequest(request: Json) {
-    const id = String(request.id);
-    const method = request.method as string;
-    const rawTitle = String(request.title ?? "");
-    if (method === "input" && rawTitle.startsWith(SERVER_TITLE_PREFIX)) {
-      void this.answerServerRequest(id, rawTitle.slice(SERVER_TITLE_PREFIX.length));
+  /** A request from the agent: a permission card, a dialog, or a question for the registry. */
+  private onHostRequest({ id, request }: HostRequestRecord) {
+    if (request.kind === "server") {
+      void this.answerServerRequest(id, request.request);
       return;
     }
-
-    if (method === "notify") {
-      const level = request.notifyType === "error" || request.notifyType === "warning"
-        ? request.notifyType
-        : "info";
-      this.notify(level, String(request.message ?? ""));
+    if (request.kind === "permission") {
+      // The session grant covers the whole tool, so name the tool, not this call ("点击", not "双击").
+      const { label } = describeTool(request.toolName);
+      const labels = request.choices.map((choice) =>
+        choice === "allow" ? "允许" : choice === "deny" ? "拒绝" : `本次会话都允许「${label}」`);
+      this.permissionOptions.set(id, { labels, choices: request.choices });
+      const ui: UIRequest = {
+        id,
+        method: "select",
+        title: request.title,
+        options: labels,
+        approval: {
+          toolCallId: request.toolCallId,
+          toolName: request.toolName,
+          args: this.transcript.tools[request.toolCallId]?.args ?? request.args ?? {},
+        },
+      };
+      this.setMeta({ pendingRequests: [...this.meta.pendingRequests, ui] });
       return;
     }
-    if (!["select", "confirm", "input", "editor"].includes(method)) return; // TUI-only widgets.
-
-    const title = String(request.title ?? "");
     const ui: UIRequest = {
       id,
-      method: method as UIRequest["method"],
-      title,
-      message: typeof request.message === "string" ? request.message : undefined,
-      options: Array.isArray(request.options) ? request.options.map(String) : undefined,
-      placeholder: typeof request.placeholder === "string" ? request.placeholder : undefined,
+      method: request.method,
+      title: request.title,
+      message: request.message,
+      options: request.options,
+      placeholder: request.placeholder,
     };
-    if (title.startsWith(APPROVAL_TITLE_PREFIX)) {
-      try {
-        const info = JSON.parse(title.slice(APPROVAL_TITLE_PREFIX.length));
-        ui.title = String(info.title ?? "Approve this action?");
-        ui.approval = {
-          toolCallId: String(info.toolCallId),
-          toolName: String(info.toolName),
-          args: this.transcript.tools[info.toolCallId]?.args ?? info.args ?? {},
-        };
-      } catch {
-        /* show as a plain dialog */
-      }
-    }
     this.setMeta({ pendingRequests: [...this.meta.pendingRequests, ui] });
-
     if (typeof request.timeout === "number") {
-      // pi resolves timed-out dialogs itself; just drop ours.
+      // The agent resolves timed-out dialogs itself; just drop ours.
       setTimeout(() => this.dropRequest(id), request.timeout);
     }
   }
 
-  /** The extension's request to the server: answered by the registry, never shown to the user. */
-  private async answerServerRequest(id: string, json: string) {
+  /** The agent's request to the server: answered by the registry, never shown to the user. */
+  private async answerServerRequest(id: string, request: ServerRequest) {
     const pi = this.pi;
     let reply: ServerReply;
     try {
-      const request = JSON.parse(json) as ServerRequest;
       reply = this.onServerRequest ? await this.onServerRequest(request) : { ok: true };
     } catch (error) {
       reply = { ok: false, error: (error as Error).message };
     }
-    if (this.pi !== pi) return; // pi restarted meanwhile; nobody is waiting for this answer
+    if (this.pi !== pi) return; // the agent restarted meanwhile; nobody is waiting for this answer
     try {
-      pi?.respondUI({ id, value: JSON.stringify(reply) });
+      pi?.respondHost(id, { server: reply });
     } catch {
-      /* pi already gone */
+      /* already gone */
+    }
+  }
+
+  /** Answer an open request from the browser's response. */
+  private answerRequest(message: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean }) {
+    const permission = this.permissionOptions.get(message.id);
+    this.permissionOptions.delete(message.id);
+    if (message.cancelled) {
+      this.pi?.respondHost(message.id, { cancelled: true });
+    } else if (permission) {
+      const index = message.value === undefined ? -1 : permission.labels.indexOf(message.value);
+      this.pi?.respondHost(message.id, index === -1 ? { cancelled: true } : { choice: permission.choices[index] });
+    } else {
+      this.pi?.respondHost(message.id, { value: message.value, confirmed: message.confirmed });
     }
   }
 
   private dropRequest(id: string) {
+    this.permissionOptions.delete(id);
     if (!this.meta.pendingRequests.some((r) => r.id === id)) return;
     this.setMeta({ pendingRequests: this.meta.pendingRequests.filter((r) => r.id !== id) });
   }
@@ -808,11 +828,12 @@ export class AgentBridge {
   private cancelPendingRequests() {
     for (const request of this.meta.pendingRequests) {
       try {
-        this.pi?.respondUI({ id: request.id, cancelled: true });
+        this.pi?.respondHost(request.id, { cancelled: true });
       } catch {
-        /* pi already gone */
+        /* already gone */
       }
     }
+    this.permissionOptions.clear();
     if (this.meta.pendingRequests.length) this.setMeta({ pendingRequests: [] });
   }
 
@@ -933,7 +954,7 @@ export class AgentBridge {
       }
       case "ui_response": {
         if (!this.meta.pendingRequests.some((r) => r.id === message.id)) return;
-        this.pi?.respondUI(message);
+        this.answerRequest(message);
         this.dropRequest(message.id);
         return;
       }

@@ -240,3 +240,23 @@ test("open_app: listed apps skip the boundary's ask for plain commands only; the
   await handlers.get("tool_call")!({ toolName: "write", toolCallId: "3", input: { path: "~/.bashrc", content: "" } }, ctx);
   assert.deepEqual(asked.at(-1), ["允许", "拒绝"]);
 });
+
+test("skill directories: readable in every mode, even inside the state directory; never writable", (t) => {
+  const { rules, state, home } = layout(t, "strict");
+  const library = path.join(state, "skills", "pdf");
+  const installed = path.join(home, ".agents", "skills");
+  for (const dir of [library, installed]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(library, "SKILL.md"), "---\nname: pdf\n---\n");
+  const withSkills: BoundaryRules = { ...rules, readOnly: [{ name: "技能 pdf", path: library }, { name: "已安装的技能", path: installed }] };
+  assert.deepEqual(checkFileTool(withSkills, "read", { path: path.join(library, "SKILL.md") }, state), { action: "allow" });
+  assert.deepEqual(checkFileTool(withSkills, "ls", { path: installed }, state), { action: "allow" });
+  assert.equal(checkFileTool(withSkills, "write", { path: path.join(library, "SKILL.md") }, state).action, "deny");
+  assert.equal(displayPath(withSkills, path.join(library, "SKILL.md")), "技能 pdf / SKILL.md");
+  // Without them, the library is part of the state directory and refused.
+  assert.equal(checkFileTool(rules, "read", { path: path.join(library, "SKILL.md") }, state).action, "deny");
+
+  const args = sandboxArgs({ ...sandboxSpec(withSkills), mode: "confirm", readOnly: [library] }, { commandFile: "/tmp/cmd", cwd: "/tmp" })!;
+  const hide = args.findIndex((arg, i) => arg === "--tmpfs" && args[i + 1] === state);
+  const mount = args.findIndex((arg, i) => arg === "--ro-bind" && args[i + 1] === library);
+  assert.ok(hide >= 0 && mount > hide, "the skill directory is mounted back after the state directory is hidden");
+});

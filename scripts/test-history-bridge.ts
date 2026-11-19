@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 
 import { AgentBridge, type AgentClient } from "../lib/agent/bridge";
 import { SessionHistory } from "../lib/agent/history-store";
-import type { PiProcess } from "../lib/agent/pi-process";
+import type { AgentProcess as PiProcess } from "../lib/agent/agent-process";
 import type { AgentMeta, HistoryPage, ServerMessage, TranscriptState } from "../lib/agent/protocol";
 
 type Json = Record<string, unknown>;

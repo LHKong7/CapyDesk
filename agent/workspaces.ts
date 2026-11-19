@@ -2,6 +2,7 @@
  * The workspaces this agent works with (docs/agent-team-design.md, "工作区管理"),
  * as the bridge passes them in ANYWHERE_AGENT_WORKSPACES when pi starts.
  */
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -42,7 +43,22 @@ export function boundaryRules(env: NodeJS.ProcessEnv = process.env): BoundaryRul
     workspaces: launchWorkspaces(env).map((workspace) => ({ ...workspace, path: realpathDeep(workspace.path) })),
     stateDir: realpathDeep(env.ANYWHERE_STATE_DIR ?? path.join(process.cwd(), ".anywhere")),
     home: os.homedir(),
+    readOnly: readOnlyFolders(env),
   };
+}
+
+/** The skill directories the agent loads (ANYWHERE_AGENT_READONLY), which exist: readable, never writable. */
+export function readOnlyFolders(env: NodeJS.ProcessEnv = process.env): { name: string; path: string }[] {
+  try {
+    const value: unknown = JSON.parse(env.ANYWHERE_AGENT_READONLY ?? "[]");
+    if (!Array.isArray(value)) return [];
+    return value
+      .filter((item): item is { name: string; path: string } => typeof item?.name === "string" && typeof item?.path === "string" && path.isAbsolute(item.path))
+      .filter((item) => fs.existsSync(item.path))
+      .map((item) => ({ name: item.name, path: realpathDeep(item.path) }));
+  } catch {
+    return [];
+  }
 }
 
 /** Whether shell commands run in the bubblewrap sandbox (the server checked that it works). */
@@ -59,6 +75,7 @@ export function sandboxSpec(rules: BoundaryRules, env: NodeJS.ProcessEnv = proce
     home: realpathDeep(rules.home ?? os.homedir()),
     tmpDir: env.ANYWHERE_AGENT_TMP ?? path.join(base, "tmp"),
     homeDir: env.ANYWHERE_AGENT_HOME ?? path.join(base, "home"),
+    readOnly: (rules.readOnly ?? []).map((folder) => folder.path),
   };
 }
 

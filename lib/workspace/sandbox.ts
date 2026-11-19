@@ -29,6 +29,8 @@ export interface SandboxSpec {
   tmpDir: string;
   /** The agent's own home directory in strict mode (HOME), for caches and configs. */
   homeDir: string;
+  /** Folders mounted back read-only (the skill directories the agent loads). */
+  readOnly?: string[];
 }
 
 const depth = (target: string) => path.resolve(target).split(path.sep).filter(Boolean).length;
@@ -49,6 +51,7 @@ export function sandboxArgs(spec: SandboxSpec, { commandFile, cwd }: { commandFi
       args: [workspace.access === "write" ? "--bind" : "--ro-bind", workspace.path, workspace.path],
     })),
     ...(strict ? [{ path: spec.homeDir, args: ["--bind", spec.homeDir, spec.homeDir] }] : []),
+    ...(spec.readOnly ?? []).map((folder) => ({ path: folder, args: ["--ro-bind", folder, folder] })),
     { path: commandFile, args: ["--ro-bind", commandFile, commandFile] },
   ];
   // Stable: at equal depth the order above holds (hide first, then mount back).

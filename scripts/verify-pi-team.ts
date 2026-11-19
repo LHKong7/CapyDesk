@@ -120,13 +120,13 @@ async function main() {
     env: { ...process.env, NODE_ENV: undefined, PI_CODING_AGENT_DIR: agentDir },
   });
   pi.on("event", (event) => events.push(event));
-  pi.on("ui_request", (request) => {
-    if (String(request.title).startsWith(VERIFY_TITLE_PREFIX)) {
+  pi.on("host_request", ({ id, request }) => {
+    if (request.kind === "dialog" && request.title.startsWith(VERIFY_TITLE_PREFIX)) {
       const next = deliveries.shift();
-      pi.respondUI({ id: String(request.id), value: next ? JSON.stringify(next) : "" });
+      pi.respondHost(id, { value: next ? JSON.stringify(next) : "" });
     }
   });
-  pi.start();
+  await pi.start();
   try {
     await pi.send({ type: "set_model", provider: "mock", modelId: "mock-agent" }, 30_000);
     await run(pi);

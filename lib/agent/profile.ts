@@ -9,6 +9,7 @@
  * The default agent ("main") keeps every location anywhere used before
  * multiple agents existed, so existing state needs no migration.
  */
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -114,6 +115,22 @@ export function agentDir(stateDir: string, id: string): string {
 
 export function skillsDir(stateDir: string): string {
   return path.join(stateDir, "skills");
+}
+
+/**
+ * The skill directories an agent loads, which its workspace boundary lets it
+ * read (but not write) wherever they are: the library skills it chose, and
+ * with installed skills, the agent directory's and ~/.agents's.
+ */
+export function loadedSkillDirs(profile: AgentProfile, stateDir: string, agentDir: string): { name: string; path: string }[] {
+  const dirs = [...new Set(profile.skills ?? [])]
+    .filter(isSkillName)
+    .map((name) => ({ name: `技能 ${name}`, path: path.join(skillsDir(stateDir), name) }));
+  if (profile.installedSkills !== false) {
+    dirs.push({ name: "已安装的技能", path: path.join(agentDir, "skills") });
+    dirs.push({ name: "已安装的技能", path: path.join(os.homedir(), ".agents", "skills") });
+  }
+  return dirs;
 }
 
 export function terminalTitle(id: string, name?: string): string {

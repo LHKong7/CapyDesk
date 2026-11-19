@@ -25,10 +25,16 @@ export interface BoundaryRules {
   stateDir: string;
   /** The home directory "~" expands to. */
   home?: string;
+  /**
+   * Folders the agent may read but never write, whatever the mode: the skill
+   * directories it loads (real paths). They may lie in the state directory.
+   */
+  readOnly?: { name: string; path: string }[];
 }
 
 export type Zone =
   | { kind: "workspace"; name: string; root: string; access: WorkspaceAccess }
+  | { kind: "readonly"; name: string; root: string }
   | { kind: "state" }
   | { kind: "outside" };
 
@@ -56,12 +62,15 @@ export function zoneOf(rules: BoundaryRules, real: string): Zone {
   for (const workspace of rules.workspaces) {
     consider(workspace.path, { kind: "workspace", name: workspace.name, root: workspace.path, access: workspace.access });
   }
+  for (const folder of rules.readOnly ?? []) {
+    consider(folder.path, { kind: "readonly", name: folder.name, root: folder.path });
+  }
   return best ? (best as { zone: Zone }).zone : { kind: "outside" };
 }
 
 /** A path as the user reads it: "工作区名 / 相对路径", "~/…" or absolute. */
 export function displayPath(rules: BoundaryRules, real: string, zone = zoneOf(rules, real)): string {
-  if (zone.kind === "workspace") {
+  if (zone.kind === "workspace" || zone.kind === "readonly") {
     const relative = path.relative(zone.root, real).split(path.sep).join("/");
     return relative ? `${zone.name} / ${relative}` : zone.name;
   }
@@ -85,6 +94,9 @@ export function checkFileTool(rules: BoundaryRules, toolName: string, input: Rec
       action: "deny",
       reason: `${shown} is inside anywhere's own state directory (credentials and other agents' data), which is off limits. Work inside your workspaces.`,
     };
+  }
+  if (zone.kind === "readonly") {
+    return reading ? ALLOW : { action: "deny", reason: `${shown} is read-only for you (a skill directory); it can't be changed.` };
   }
   if (reading) {
     if (rules.mode === "strict" && zone.kind === "outside") {
