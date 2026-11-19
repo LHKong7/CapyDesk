@@ -61,14 +61,17 @@ import {
 } from "../group/group-config";
 import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
-import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, type FileScope } from "../workspace/files";
+import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
 import { WorkspaceManager } from "../workspace/manager";
 import {
   HOME_WORKSPACE_ID,
+  NOTES_FILE,
   type LaunchWorkspace,
   type WorkspaceAccess,
+  type WorkspaceGrant,
   type WorkspaceSummary,
 } from "../workspace/workspace-config";
+import { notesTemplate } from "../group/prompt";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
 export interface AgentHub {
@@ -152,6 +155,7 @@ export class AgentRegistry implements AgentHub {
     }
     this.media = new HistoryMedia(this.stateDir);
     this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
+    this.groups.upgrade();
     for (const group of this.groups.groups()) void this.syncInstances(group, []);
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
@@ -189,9 +193,32 @@ export class AgentRegistry implements AgentHub {
   // Groups: member instances
   // -------------------------------------------------------------------------
 
-  /** How an agent works in a group: its own profile, with the member instance's id. */
+  /**
+   * How an agent works in a group: its own profile (instructions, model,
+   * tools, desktop), with the member instance's id, the group workspace as
+   * its working directory, the group's other workspaces (its own only if the
+   * group allows), and the group's skills on top of its own.
+   */
   private instanceProfile(agent: AgentProfile, group: GroupProfile): AgentProfile {
-    return { ...agent, id: memberInstanceId(group.id, agent.id) };
+    const { cwd: _cwd, workspaces: own, ...rest } = agent;
+    void _cwd;
+    const ownGrants: WorkspaceGrant[] = own
+      ? [{ id: own.primary, access: "write" }, ...(own.extra ?? [])]
+      : agent.cwd ? [] : [{ id: HOME_WORKSPACE_ID, access: "write" }];
+    const extra = new Map<string, WorkspaceGrant>();
+    for (const grant of [...(group.extraWorkspaces ?? []), ...(group.memberWorkspaces ? ownGrants : [])]) {
+      if (grant.id === group.workspace) continue;
+      const seen = extra.get(grant.id);
+      extra.set(grant.id, seen?.access === "write" ? seen : grant);
+    }
+    const skills = [...new Set([...(agent.skills ?? []), ...(group.skills ?? [])])];
+    const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
+    if (group.workspace) profile.workspaces = { primary: group.workspace, ...(extra.size ? { extra: [...extra.values()] } : {}) };
+    else if (own) profile.workspaces = own;
+    else if (agent.cwd) profile.cwd = agent.cwd;
+    if (skills.length) profile.skills = skills;
+    else delete profile.skills;
+    return profile;
   }
 
   /** Create, update or remove the member instances of a group to match its members. */
@@ -249,6 +276,46 @@ export class AgentRegistry implements AgentHub {
       working: (groupId, agentId) => this.bridges.get(memberInstanceId(groupId, agentId))?.status === "running",
       membersChanged: (group, removed) => this.syncInstances(group, removed),
       changed: () => this.scheduleRoster(),
+      prepare: (group) => {
+        for (const name of group.skills ?? []) {
+          if (!skillExists(this.stateDir, name)) throw new Error(`技能“${name}”不在技能库里。`);
+        }
+        for (const grant of group.extraWorkspaces ?? []) {
+          if (!this.workspaces.has(grant.id)) throw new Error("所选的工作区已不存在。");
+        }
+        let next = group;
+        if (!group.workspace) {
+          const workspace = this.workspaces.create({ name: `${group.name} 群工作区` });
+          next = { ...group, workspace: workspace.id, workspaceCreated: true };
+        } else if (!this.workspaces.has(group.workspace)) {
+          throw new Error("群工作区已不存在。");
+        }
+        try {
+          writeText(this.fileScope(next.workspace!), NOTES_FILE, notesTemplate(next), { overwrite: false });
+        } catch (error) {
+          this.log(`could not create ${NOTES_FILE} for group ${group.id}: ${(error as Error).message}`);
+        }
+        this.broadcastWorkspaces();
+        return next;
+      },
+      workspaceInfo: (id) => {
+        const workspace = this.workspaces.get(id);
+        if (!workspace) return null;
+        try {
+          return { name: workspace.name, path: this.workspaces.root(id) };
+        } catch {
+          return { name: workspace.name, path: workspace.path };
+        }
+      },
+      deleteGroupWorkspace: (id) => {
+        const users = this.workspaceUsers(id);
+        if (users.length) {
+          this.log(`group workspace ${id} is still used by ${users.map((user) => user.name).join(", ")}; kept`);
+          return;
+        }
+        this.workspaces.delete(id);
+        this.broadcastWorkspaces();
+      },
       storeImage: (image) => {
         try {
           const [block] = this.media.projectMessage({ role: "user", content: [image] }).content as { url?: string; mimeType?: string }[];
@@ -629,7 +696,8 @@ export class AgentRegistry implements AgentHub {
         await this.groups.update(message.groupId, message.group);
         return { groupId: message.groupId };
       case "delete_group":
-        await this.groups.delete(message.groupId);
+        await this.groups.delete(message.groupId, { deleteWorkspace: message.deleteWorkspace === true });
+        this.broadcastWorkspaces();
         return {};
       case "load_group_history":
         return this.groups.history(message.groupId, message.before);
@@ -650,6 +718,10 @@ export class AgentRegistry implements AgentHub {
       else if (profile.workspaces.primary === id) access = "write";
       else access = profile.workspaces.extra?.find((grant) => grant.id === id)?.access;
       if (access) users.push({ kind: "agent", id: profile.id, name: profile.name, access });
+    }
+    for (const group of this.groups.groups()) {
+      const access = group.workspace === id ? "write" : group.extraWorkspaces?.find((grant) => grant.id === id)?.access;
+      if (access) users.push({ kind: "group", id: group.id, name: group.name, access });
     }
     return users;
   }
@@ -703,7 +775,8 @@ export class AgentRegistry implements AgentHub {
       case "delete_workspace": {
         const users = this.workspaceUsers(message.workspaceId);
         if (users.length) {
-          throw new Error(`这个工作区正被 ${users.map((user) => user.name).join("、")} 使用，请先在设置里换掉它。`);
+          const names = users.map((user) => (user.kind === "group" ? `群「${user.name}」` : user.name));
+          throw new Error(`这个工作区正被 ${names.join("、")} 使用，请先在设置里换掉它。`);
         }
         const trashed = this.workspaces.delete(message.workspaceId);
         this.broadcastWorkspaces();
@@ -789,12 +862,15 @@ export class AgentRegistry implements AgentHub {
         await bridge.requestRestart();
         continue;
       }
-      if (bridge.group) continue; // member instances follow their agent below
+      if (bridge.group) continue; // member instances follow their agent and group below
       const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
       const profile = { ...bridge.profile, skills: next.length ? next : undefined };
       saveProfile(this.stateDir, profile);
       await bridge.updateProfile(profile);
       await this.refreshInstancesOf(bridge.id);
+    }
+    if (after !== before) {
+      for (const group of this.groups.renameSkill(before, after)) await this.syncInstances(group, []);
     }
     this.broadcastSkills();
   }

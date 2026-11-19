@@ -3,7 +3,8 @@
  * types, validation, member instance ids and @mention parsing. Client-safe.
  * See docs/agent-team-design.md.
  */
-import { isAgentId } from "../agent/agent-config";
+import { isAgentId, isSkillName } from "../agent/agent-config";
+import { isWorkspaceId, normalizeWorkspaceGrants, type WorkspaceGrant } from "../workspace/workspace-config";
 
 const GROUP_ID = /^[0-9a-f]{8}$/;
 /** `g-<group id>-<agent id>`: one agent's working identity in one group. */
@@ -34,11 +35,24 @@ export interface GroupProfile {
   host?: string;
   replyMode: GroupReplyMode;
   limits: { perRound: number; depth: number };
+  /**
+   * The group workspace: every member instance's working directory, writable
+   * by all. Created with the group (a managed workspace) unless one is chosen.
+   */
+  workspace?: string;
+  /** The server created the group workspace with the group (deleting the group may delete it too). */
+  workspaceCreated?: boolean;
+  /** More workspaces every member can use in the group, read-only or writable. */
+  extraWorkspaces?: WorkspaceGrant[];
+  /** Members also get their own workspaces in the group (default: no, so private files stay out). */
+  memberWorkspaces?: boolean;
+  /** Skills from the library every member loads in this group, on top of its own. */
+  skills?: string[];
   createdAt: number;
 }
 
-/** A group as edited in the browser. */
-export type GroupInput = Omit<GroupProfile, "id" | "createdAt">;
+/** A group as edited in the browser (the server keeps `workspaceCreated`). */
+export type GroupInput = Omit<GroupProfile, "id" | "createdAt" | "workspaceCreated">;
 
 export interface GroupImage {
   url: string;
@@ -79,6 +93,11 @@ export interface GroupSummary {
   working: string[];
   /** Members waiting for a free run slot (agent ids). */
   queued: string[];
+  workspace?: string;
+  workspaceCreated?: boolean;
+  extraWorkspaces?: WorkspaceGrant[];
+  memberWorkspaces?: boolean;
+  skills?: string[];
 }
 
 export function isGroupId(id: unknown): id is string {
@@ -154,6 +173,24 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
   const replyMode = input.replyMode === undefined ? "host" : input.replyMode;
   if (!GROUP_REPLY_MODES.includes(replyMode as GroupReplyMode)) throw new Error("回答方式无效。");
 
+  let workspace: string | undefined;
+  if (input.workspace !== undefined && input.workspace !== null && input.workspace !== "") {
+    if (!isWorkspaceId(input.workspace)) throw new Error("群工作区无效。");
+    workspace = input.workspace;
+  }
+  const extraWorkspaces = input.extraWorkspaces === undefined || input.extraWorkspaces === null
+    ? []
+    : normalizeWorkspaceGrants(input.extraWorkspaces, "其他群工作区").filter((grant) => grant.id !== workspace);
+  if (input.memberWorkspaces !== undefined && typeof input.memberWorkspaces !== "boolean") throw new Error("成员工作区设置无效。");
+  let skills: string[] = [];
+  if (input.skills !== undefined && input.skills !== null) {
+    if (!Array.isArray(input.skills) || input.skills.length > 64) throw new Error("群技能无效。");
+    skills = [...new Set(input.skills)];
+    for (const name of skills) {
+      if (typeof name !== "string" || !isSkillName(name)) throw new Error(`技能名“${String(name)}”无效。`);
+    }
+  }
+
   const limits = isObject(input.limits) ? input.limits : {};
   return {
     id,
@@ -166,6 +203,11 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
       perRound: bounded(limits.perRound, GROUP_LIMITS.perRound, "每轮上限"),
       depth: bounded(limits.depth, GROUP_LIMITS.depth, "@ 链的层数"),
     },
+    ...(workspace ? { workspace } : {}),
+    ...(workspace && input.workspaceCreated === true ? { workspaceCreated: true } : {}),
+    ...(extraWorkspaces.length ? { extraWorkspaces } : {}),
+    ...(input.memberWorkspaces === true ? { memberWorkspaces: true } : {}),
+    ...(skills.length ? { skills } : {}),
     createdAt: typeof input.createdAt === "number" && Number.isFinite(input.createdAt) ? input.createdAt : Date.now(),
   };
 }

@@ -115,8 +115,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         ? { type: "update_group", requestId: data.requestId as string, groupId: data.groupId, group: data.group as never }
         : null;
     case "delete_group":
-      return isRequestId(data.requestId) && isGroupId(data.groupId)
-        ? { type: "delete_group", requestId: data.requestId as string, groupId: data.groupId }
+      return isRequestId(data.requestId) && isGroupId(data.groupId) && (data.deleteWorkspace === undefined || typeof data.deleteWorkspace === "boolean")
+        ? { type: "delete_group", requestId: data.requestId as string, groupId: data.groupId, ...(data.deleteWorkspace ? { deleteWorkspace: true } : {}) }
         : null;
     case "subscribe_group":
       return data.groupId === null || isGroupId(data.groupId) ? { type: "subscribe_group", groupId: data.groupId as string | null } : null;

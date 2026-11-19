@@ -61,6 +61,15 @@ export interface GroupHost {
   changed(): void;
   /** Keep a user image out of messages.jsonl; returns its URL. */
   storeImage(image: ImageContent): GroupImage | null;
+  /**
+   * Check a group's workspaces and skills exist, give it a group workspace
+   * (a new managed one) when it has none, and put NOTES.md there.
+   */
+  prepare(group: GroupProfile): GroupProfile;
+  /** A workspace's name and path, for the members' instructions. */
+  workspaceInfo(id: string): { name: string; path: string } | null;
+  /** Delete the workspace created with a deleted group, unless something else uses it. */
+  deleteGroupWorkspace(id: string): void;
 }
 
 interface Round {
@@ -129,6 +138,19 @@ export class GroupManager {
     });
   }
 
+  /** Groups from before shared workspaces get a group workspace. */
+  upgrade() {
+    for (const state of this.states.values()) {
+      if (state.profile.workspace) continue;
+      try {
+        state.profile = this.host.prepare(state.profile);
+        this.store.save(state.profile);
+      } catch (error) {
+        this.log(`could not give group ${state.profile.id} a workspace: ${(error as Error).message}`);
+      }
+    }
+  }
+
   groups(): GroupProfile[] {
     return [...this.states.values()].map((state) => state.profile);
   }
@@ -156,6 +178,11 @@ export class GroupManager {
       lastAt: recent.at(-1)?.at ?? profile.createdAt,
       working: profile.members.filter((id) => pending.has(id) || this.host.working(profile.id, id)),
       queued: [],
+      workspace: profile.workspace,
+      workspaceCreated: profile.workspaceCreated,
+      extraWorkspaces: profile.extraWorkspaces,
+      memberWorkspaces: profile.memberWorkspaces,
+      skills: profile.skills,
     }));
   }
 
@@ -172,8 +199,11 @@ export class GroupManager {
   async create(input: unknown, id: string): Promise<GroupProfile> {
     if (this.states.size >= MAX_GROUPS) throw new Error(`最多只能创建 ${MAX_GROUPS} 个群组。`);
     if (this.states.has(id)) throw new Error("群组标识重复。");
-    const profile = normalizeGroup({ ...(input as object), createdAt: Date.now() }, id);
+    const { workspaceCreated: _ignored, ...fields } = input as Record<string, unknown>;
+    void _ignored;
+    let profile = normalizeGroup({ ...fields, createdAt: Date.now() }, id);
     this.checkMembers(profile);
+    profile = this.host.prepare(profile);
     this.store.save(profile);
     this.load(profile);
     await this.host.membersChanged(profile, []);
@@ -184,8 +214,18 @@ export class GroupManager {
 
   async update(id: string, input: unknown): Promise<GroupProfile> {
     const state = this.require(id);
-    const profile = normalizeGroup({ ...(input as object), createdAt: state.profile.createdAt }, id);
+    const previous = state.profile;
+    const fields = input as Record<string, unknown>;
+    // Without a choice the group keeps its workspace; the server alone knows whether it created it.
+    const workspace = typeof fields.workspace === "string" && fields.workspace ? fields.workspace : previous.workspace;
+    let profile = normalizeGroup({
+      ...fields,
+      workspace,
+      workspaceCreated: workspace === previous.workspace && previous.workspaceCreated,
+      createdAt: previous.createdAt,
+    }, id);
     this.checkMembers(profile);
+    profile = this.host.prepare(profile);
     const removed = state.profile.members.filter((member) => !profile.members.includes(member));
     this.store.save(profile);
     state.profile = profile;
@@ -195,12 +235,15 @@ export class GroupManager {
     return profile;
   }
 
-  async delete(id: string): Promise<void> {
+  /** Delete a group; `deleteWorkspace`: also its workspace, if it was created with the group and nothing else uses it. */
+  async delete(id: string, { deleteWorkspace = false } = {}): Promise<void> {
     const state = this.require(id);
     await this.stop(id, { notice: false });
     this.states.delete(id);
     await this.host.membersChanged({ ...state.profile, members: [] }, state.profile.members);
     const trashed = this.store.trash(id);
+    const { workspace, workspaceCreated } = state.profile;
+    if (deleteWorkspace && workspace && workspaceCreated) this.host.deleteGroupWorkspace(workspace);
     for (const [client, groupId] of this.subscribers) if (groupId === id) this.subscribers.delete(client);
     this.log(`deleted group ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
     this.host.changed();
@@ -211,6 +254,22 @@ export class GroupManager {
     state.plans.delete(agentId);
     delete state.delivered[agentId];
     this.store.saveDelivery(state.profile.id, state.delivered);
+  }
+
+  /** A library skill was renamed (`after`) or deleted (null): groups that load it follow. Returns the groups changed. */
+  renameSkill(before: string, after: string | null): GroupProfile[] {
+    const changed: GroupProfile[] = [];
+    for (const state of this.states.values()) {
+      const skills = state.profile.skills ?? [];
+      if (!skills.includes(before)) continue;
+      const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
+      state.profile = { ...state.profile, skills: next.length ? [...new Set(next)] : undefined };
+      if (!state.profile.skills) delete state.profile.skills;
+      this.store.save(state.profile);
+      changed.push(state.profile);
+    }
+    if (changed.length) this.host.changed();
+    return changed;
   }
 
   /** An agent was deleted: it leaves every group. */
@@ -467,6 +526,7 @@ export class GroupManager {
         const agent = this.host.agent(id);
         return agent ? [agent] : [];
       }),
+      workspace: state.profile.workspace ? this.host.workspaceInfo(state.profile.workspace) : null,
     });
   }
 

@@ -96,11 +96,15 @@ export function Workspace() {
   const own = (agents ?? []).filter((item) => !item.group);
   const panelWorkspaces = useMemo(() => {
     if (groupSummary && !showingMember) {
-      const members = (agents ?? []).filter((item) => item.group?.id === groupSummary.id);
-      return panelOf(members.flatMap((item) => item.workspaces), hub.workspaces);
+      // The group's own workspaces: the group workspace (NOTES.md first) and the others.
+      const grants = [
+        ...(groupSummary.workspace ? [{ id: groupSummary.workspace, access: "write" as const, primary: true }] : []),
+        ...(groupSummary.extraWorkspaces ?? []),
+      ];
+      return panelOf(grants, hub.workspaces);
     }
     return panelOf(summary?.workspaces ?? [], hub.workspaces);
-  }, [groupSummary, showingMember, agents, summary, hub.workspaces]);
+  }, [groupSummary, showingMember, summary, hub.workspaces]);
 
   const switcher = (
     <AgentSwitcher
@@ -273,6 +277,8 @@ export function Workspace() {
           creating
           initial={defaultGroupInput()}
           agents={own}
+          workspaces={hub.workspaces}
+          skills={hub.skills}
           onSave={async (group) => {
             const { groupId } = await hub.request<{ groupId: string }>({ type: "create_group", group });
             setDialog(null);
@@ -286,12 +292,16 @@ export function Workspace() {
           key={groupSummary.id}
           initial={groupInputOf(groupSummary)}
           agents={own}
+          workspaces={hub.workspaces}
+          skills={hub.skills}
+          canDeleteWorkspace={Boolean(groupSummary.workspaceCreated && hub.workspaces.find((item) => item.id === groupSummary.workspace)?.usedBy
+            .every((user) => user.kind === "group" && user.id === groupSummary.id))}
           onSave={async (group) => {
             await hub.request({ type: "update_group", groupId: groupSummary.id, group });
             setDialog(null);
           }}
-          onDelete={async () => {
-            await hub.request({ type: "delete_group", groupId: groupSummary.id });
+          onDelete={async (deleteWorkspace) => {
+            await hub.request({ type: "delete_group", groupId: groupSummary.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) });
             setDialog(null);
             hub.openGroup(null);
             setMemberView(null);
@@ -318,6 +328,10 @@ function groupInputOf(group: GroupSummary): GroupInput {
     host: group.host,
     replyMode: group.replyMode,
     limits: group.limits,
+    ...(group.workspace ? { workspace: group.workspace } : {}),
+    ...(group.extraWorkspaces ? { extraWorkspaces: group.extraWorkspaces } : {}),
+    ...(group.memberWorkspaces ? { memberWorkspaces: true } : {}),
+    ...(group.skills ? { skills: group.skills } : {}),
   };
 }
 

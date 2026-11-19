@@ -35,6 +35,7 @@ function setup(t: TestContext, dir = temp(t)) {
   const delivered: { agentId: string; prompt?: string }[] = [];
   const stopped: string[] = [];
   const working = new Set<string>();
+  const deletedWorkspaces: string[] = [];
   let failNext: string | null = null;
   const host: GroupHost = {
     agent: (id) => AGENTS.find((agent) => agent.id === id),
@@ -55,12 +56,15 @@ function setup(t: TestContext, dir = temp(t)) {
     membersChanged: async () => {},
     changed: () => {},
     storeImage: (image) => ({ url: `/agent-images/${"0".repeat(64)}.png`, mimeType: image.mimeType }),
+    prepare: (group) => (group.workspace ? group : { ...group, workspace: "ws-0000000g".replace("g", "1"), workspaceCreated: true }),
+    workspaceInfo: (id) => ({ name: "群工作区", path: `/w/${id}` }),
+    deleteGroupWorkspace: (id) => { deletedWorkspaces.push(id); },
   };
   const manager = new GroupManager(new GroupStore(dir), host);
   const messages: ServerMessage[] = [];
   const client: AgentClient = { send: (message) => { messages.push(message); } };
   return {
-    dir, manager, delivered, stopped, working, client, messages,
+    dir, manager, delivered, stopped, working, client, messages, deletedWorkspaces,
     failNext: (id: string) => { failNext = id; },
     posted: () => messages.filter((m): m is Extract<ServerMessage, { type: "group_message" }> => m.type === "group_message").map((m) => m.message),
   };
@@ -337,4 +341,76 @@ test("registry: a group's members get instances with their own sessions; only th
   await registry.handle({ type: "delete_group", requestId: "d", groupId }, client);
   assert.equal(registry.get(memberInstanceId(groupId, "agent-b")), undefined);
   assert.ok(fs.readdirSync(path.join(dir, "trash")).some((name) => name.startsWith(`group-${groupId}`)));
+});
+
+test("shared content: the group workspace with NOTES.md, group skills only in the group, own workspaces only if allowed", async (t) => {
+  const dir = temp(t);
+  for (const name of ["shared-skill", "own-skill"]) {
+    fs.mkdirSync(path.join(dir, "skills", name), { recursive: true });
+    fs.writeFileSync(path.join(dir, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: test\n---\nbody\n`);
+  }
+  saveProfile(dir, { id: "agent-a", name: "研究员", desktop: { mode: "none" }, skills: ["own-skill"], createdAt: 1 });
+  saveProfile(dir, { id: "agent-b", name: "开发者", desktop: { mode: "none" }, createdAt: 2 });
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  registry.addClient(client);
+  const reply = (requestId: string) => messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
+  const launch = (id: string) => (registry as unknown as { launchWorkspaces(p: unknown): { id: string; path: string; access: string; primary?: boolean }[] })
+    .launchWorkspaces(registry.get(id)!.profile);
+  const base = { replyMode: "host", limits: { perRound: 6, depth: 4 } } as const;
+
+  await registry.handle({ type: "create_group", requestId: "g", group: { ...base, name: "发布准备", goal: "周五发布", members: ["agent-a", "agent-b"], skills: ["shared-skill"] } }, client);
+  const { groupId } = reply("g").data as { groupId: string };
+  const group = registry.groups.get(groupId)!;
+  const workspace = registry.workspaces.get(group.workspace!)!;
+  assert.equal(workspace.name, "发布准备 群工作区");
+  assert.equal(group.workspaceCreated, true);
+  const notes = fs.readFileSync(path.join(workspace.path, "NOTES.md"), "utf8");
+  assert.match(notes, /^# 发布准备 群笔记/);
+  assert.match(notes, /周五发布/);
+
+  // Both members work in the group workspace: what one writes, the other reads.
+  const a = memberInstanceId(groupId, "agent-a");
+  const b = memberInstanceId(groupId, "agent-b");
+  assert.equal(launch(a)[0].path, launch(b)[0].path);
+  assert.equal(fs.realpathSync(launch(a)[0].path), fs.realpathSync(workspace.path));
+  assert.deepEqual(launch(a).map((w) => w.id), [group.workspace]);
+  // Group skills load in the group only, on top of the agent's own.
+  assert.deepEqual(registry.get(a)!.profile.skills, ["own-skill", "shared-skill"]);
+  assert.deepEqual(registry.get("agent-a")!.profile.skills, ["own-skill"]);
+  assert.deepEqual(registry.get(b)!.profile.skills, ["shared-skill"]);
+  const context = (await (registry as unknown as { serverRequest(id: string, r: unknown): Promise<{ prompt: string }> })
+    .serverRequest(a, { op: "group_context" })).prompt;
+  assert.match(context, /The group's goal: 周五发布/);
+  assert.match(context, /NOTES\.md in the group workspace/);
+
+  // The members' own workspaces join only when the group allows it.
+  const own = registry.get("agent-b")!.profile.workspaces;
+  assert.equal(own, undefined);
+  await registry.handle({ type: "update_group", requestId: "u", groupId, group: { ...base, name: "发布准备", members: ["agent-a", "agent-b"], memberWorkspaces: true, skills: ["shared-skill"] } }, client);
+  assert.deepEqual(launch(b).map((w) => [w.id, w.access]), [[group.workspace, "write"], ["home", "write"]]);
+  // The group kept the workspace it was created with.
+  assert.equal(registry.groups.get(groupId)!.workspace, group.workspace);
+  assert.equal(registry.groups.get(groupId)!.workspaceCreated, true);
+
+  // A skill renamed in the library is renamed in the group; the workspace can't be deleted while the group uses it.
+  await registry.handle({ type: "save_skill", requestId: "s", skill: { name: "team-skill", description: "test", body: "body" }, previousName: "shared-skill" }, client);
+  assert.deepEqual(registry.groups.get(groupId)!.skills, ["team-skill"]);
+  assert.deepEqual(registry.get(b)!.profile.skills, ["team-skill"]);
+  await registry.handle({ type: "delete_workspace", requestId: "dw", workspaceId: group.workspace! }, client);
+  assert.match(reply("dw").error ?? "", /群/);
+
+  // Deleting the group can take its workspace along.
+  await registry.handle({ type: "delete_group", requestId: "d", groupId, deleteWorkspace: true }, client);
+  assert.equal(registry.workspaces.get(group.workspace!), undefined);
+
+  // A group can also work in a chosen workspace, which stays when the group goes.
+  await registry.handle({ type: "create_group", requestId: "g2", group: { ...base, name: "代码", members: ["agent-b"], workspace: "home" } }, client);
+  const second = registry.groups.get((reply("g2").data as { groupId: string }).groupId)!;
+  assert.equal(second.workspace, "home");
+  assert.equal(second.workspaceCreated, undefined);
+  await registry.handle({ type: "delete_group", requestId: "d2", groupId: second.id, deleteWorkspace: true }, client);
+  assert.ok(registry.workspaces.get("home"));
 });

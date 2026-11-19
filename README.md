@@ -147,7 +147,11 @@ work to each other with `@`. Each member works in its own session for the
 group (separate from its private chat); 查看工作过程 opens it, and approvals
 arrive in the inbox as usual. A user message triggers at most a set number of
 member replies (6 by default) and @ chains stop after 4 levels, so agents
-can't keep replying to each other; ■ stops the whole group.
+can't keep replying to each other; ■ stops the whole group. Members share a
+group workspace (a new folder per group, or one you pick) with a `NOTES.md`
+for conclusions and to-dos, the group's own extra workspaces and skills, and
+the group's goal in their instructions; their own workspaces stay out unless
+the group settings allow them.
 
 ### Approval modes
 

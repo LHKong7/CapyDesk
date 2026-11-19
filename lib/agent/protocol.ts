@@ -288,7 +288,8 @@ export type ClientMessage =
 export type GroupClientMessage =
   | { type: "create_group"; requestId: string; group: GroupInput }
   | { type: "update_group"; requestId: string; groupId: string; group: GroupInput }
-  | { type: "delete_group"; requestId: string; groupId: string }
+  /** `deleteWorkspace`: also delete the group workspace if it was created with the group and nothing else uses it. */
+  | { type: "delete_group"; requestId: string; groupId: string; deleteWorkspace?: boolean }
   /** Receive this group's messages (null: stop). */
   | { type: "subscribe_group"; groupId: string | null }
   /** The user posts to the group; "@名称" is resolved on the server. */

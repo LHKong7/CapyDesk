@@ -4,9 +4,10 @@ import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
-import { Button, Field, inputClass, Modal } from "@/components/agents/agent-settings";
+import { Button, Field, inputClass, Modal, WorkspacePicker } from "@/components/agents/agent-settings";
 import { GROUP_LIMITS, type GroupInput, type GroupReplyMode } from "@/lib/group/group-config";
-import type { AgentSummary } from "@/lib/agent/protocol";
+import type { AgentSummary, SkillSummary } from "@/lib/agent/protocol";
+import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 const REPLY_MODES: { value: GroupReplyMode; label: string; description: string }[] = [
   { value: "host", label: "由主持人回答", description: "主持人可以再 @ 别的成员分工" },
@@ -22,13 +23,72 @@ export function defaultGroupInput(): GroupInput {
   };
 }
 
-/** Create or edit a group: name, goal, members and their order, host, who answers, limits. */
+/** Shared content: the group workspace and others, the members' own workspaces, group skills. */
+function SharedFields({ draft, set, workspaces, skills, creating }: {
+  draft: GroupInput;
+  set: (patch: Partial<GroupInput>) => void;
+  workspaces: WorkspaceSummary[];
+  skills: SkillSummary[];
+  creating?: boolean;
+}) {
+  const toggle = (name: string, on: boolean) => {
+    const next = on ? [...(draft.skills ?? []), name] : (draft.skills ?? []).filter((item) => item !== name);
+    set({ skills: next.length ? next : undefined });
+  };
+  const names = [...new Set([...skills.map((skill) => skill.name), ...(draft.skills ?? [])])];
+  return (
+    <>
+      <Field label="群工作区" hint="所有成员在群里的工作目录，大家读写同一批文件；里面的 NOTES.md 记录结论、分工和待办。其他工作区可以设为只读。">
+        <WorkspacePicker
+          primary={draft.workspace ?? ""}
+          extra={draft.extraWorkspaces ?? []}
+          workspaces={workspaces}
+          primaryLabel="群工作区"
+          newOption={creating ? `新建托管工作区“${draft.name.trim() || "新群组"} 群工作区”` : undefined}
+          onChange={(workspace, extra) => set({ workspace: workspace || undefined, extraWorkspaces: extra.length ? extra : undefined })}
+        />
+        <label className="flex cursor-pointer items-start gap-2">
+          <input type="checkbox" className="mt-0.5 accent-sky-500" checked={draft.memberWorkspaces === true} onChange={(e) => set({ memberWorkspaces: e.target.checked || undefined })} />
+          <span>
+            <span className="block text-zinc-200">成员也能用自己的工作区</span>
+            <span className="block text-xs text-zinc-500">默认关闭，免得私聊里的文件被带进群里。</span>
+          </span>
+        </label>
+      </Field>
+      <Field label="群技能" hint="成员在这个群里额外加载的技能（在它自己的技能之外），只在群里生效。">
+        {names.length === 0 ? (
+          <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">技能库还是空的。</p>
+        ) : (
+          <div className="space-y-1.5 rounded-lg border border-white/10 p-3">
+            {names.map((name) => {
+              const skill = skills.find((item) => item.name === name);
+              return (
+                <label key={name} className="flex cursor-pointer items-start gap-2">
+                  <input type="checkbox" className="mt-0.5 accent-sky-500" checked={draft.skills?.includes(name) ?? false} onChange={(e) => toggle(name, e.target.checked)} />
+                  <span className="min-w-0">
+                    <span className="block font-mono text-zinc-200">{name}</span>
+                    <span className="block text-xs text-zinc-500">{skill ? <span className="line-clamp-2">{skill.description}</span> : <span className="text-amber-300">已从技能库删除</span>}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </Field>
+    </>
+  );
+}
+
+/** Create or edit a group: name, goal, members and their order, host, who answers, shared content, limits. */
 export function GroupSettingsDialog({
   initial,
   agents,
+  workspaces,
+  skills,
   creating,
   onSave,
   onDelete,
+  canDeleteWorkspace,
   onClose,
   extra,
   usage,
@@ -36,11 +96,16 @@ export function GroupSettingsDialog({
   initial: GroupInput;
   /** Agents that can be members (not member instances). */
   agents: AgentSummary[];
+  workspaces: WorkspaceSummary[];
+  skills: SkillSummary[];
   creating?: boolean;
   onSave: (group: GroupInput) => Promise<void>;
-  onDelete?: () => Promise<void>;
+  /** Delete the group; `deleteWorkspace`: also its workspace. */
+  onDelete?: (deleteWorkspace: boolean) => Promise<void>;
+  /** The group workspace was created with the group and nothing else uses it: offer to delete it too. */
+  canDeleteWorkspace?: boolean;
   onClose: () => void;
-  /** More fields (workspaces, skills, boundary), rendered after the members. */
+  /** More fields (e.g. the members' boundary), rendered after the shared content. */
   extra?: (draft: GroupInput, set: (patch: Partial<GroupInput>) => void) => ReactNode;
   /** Tokens and cost of all member instances. */
   usage?: ReactNode;
@@ -49,6 +114,7 @@ export function GroupSettingsDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteWorkspace, setDeleteWorkspace] = useState(false);
   const set = (patch: Partial<GroupInput>) => setDraft((current) => ({ ...current, ...patch }));
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const others = agents.filter((agent) => !draft.members.includes(agent.id));
@@ -79,7 +145,7 @@ export function GroupSettingsDialog({
       footer={
         <>
           {onDelete && (
-            <Button danger disabled={busy} onClick={() => (confirmDelete ? void run(onDelete) : setConfirmDelete(true))}>
+            <Button danger disabled={busy} onClick={() => (confirmDelete ? void run(() => onDelete(deleteWorkspace)) : setConfirmDelete(true))}>
               <Trash2 className="size-3.5" /> {confirmDelete ? "再点一次确认删除" : "删除群组"}
             </Button>
           )}
@@ -143,14 +209,15 @@ export function GroupSettingsDialog({
           </select>
         )}
       </Field>
+      <SharedFields draft={draft} set={set} workspaces={workspaces} skills={skills} creating={creating} />
       {extra?.(draft, set)}
       <Field label="上限" hint="一条消息最多引发多少次成员回复，成员之间 @ 的链条最长几层。达到上限后不再触发，回复群里即可继续。">
-        <div className="flex gap-3">
-          <label className="flex items-center gap-2 text-xs text-zinc-400">
+        <div className="flex flex-wrap gap-3">
+          <label className="flex items-center gap-2 whitespace-nowrap text-xs text-zinc-400">
             每轮
             <input
               type="number"
-              className={`${inputClass} w-20`}
+              className={`${inputClass} !w-20`}
               min={GROUP_LIMITS.perRound.min}
               max={GROUP_LIMITS.perRound.max}
               value={draft.limits.perRound}
@@ -158,11 +225,11 @@ export function GroupSettingsDialog({
             />
             次回复
           </label>
-          <label className="flex items-center gap-2 text-xs text-zinc-400">
+          <label className="flex items-center gap-2 whitespace-nowrap text-xs text-zinc-400">
             @ 链
             <input
               type="number"
-              className={`${inputClass} w-20`}
+              className={`${inputClass} !w-20`}
               min={GROUP_LIMITS.depth.min}
               max={GROUP_LIMITS.depth.max}
               value={draft.limits.depth}
@@ -173,7 +240,19 @@ export function GroupSettingsDialog({
         </div>
       </Field>
       {usage}
-      {confirmDelete && <p className="text-xs text-red-200">删除后，群消息和成员在群里的会话会移到 .anywhere/trash/。</p>}
+      {confirmDelete && (
+        <div className="space-y-2 text-xs text-red-200">
+          <p>删除后，群消息和成员在群里的会话会移到 .anywhere/trash/。</p>
+          {canDeleteWorkspace ? (
+            <label className="flex cursor-pointer items-center gap-2 text-zinc-300">
+              <input type="checkbox" className="accent-red-400" checked={deleteWorkspace} onChange={(e) => setDeleteWorkspace(e.target.checked)} />
+              也删除随群新建的群工作区（文件移到 .anywhere/trash/）
+            </label>
+          ) : (
+            <p className="text-zinc-400">群工作区会保留。</p>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }
