@@ -120,7 +120,7 @@ from a template (desktop assistant, web researcher, developer, read-only
 advisor, blank). Each agent has its own conversations, model, approval mode
 and settings: instructions appended to (or replacing) the system prompt,
 tools, whether it uses the shared desktop, a dedicated desktop of its own or
-none, skills, thinking level and working directory. Agents run side by side; those on the shared desktop take
+none, skills, thinking level and workspaces. Agents run side by side; those on the shared desktop take
 turns with the mouse and keyboard, and the desktop view marks which agent is
 doing what. Approvals from agents you aren't looking at collect in the inbox
 in the chat header.
@@ -130,6 +130,15 @@ write one in the editor or upload a `.zip` with a skill folder (or a single
 `SKILL.md`), then tick it in an agent's settings. How many agents can run at
 once follows the machine's memory (3 on a 2 GiB server); set
 `ANYWHERE_MAX_RUNNING_AGENTS` to override.
+
+**工作区** (workspaces) are the folders agents work in. A new agent gets a
+folder of its own under `.anywhere/workspaces/`; you can also attach an
+existing directory (a git checkout, say) under your home directory, give an
+agent extra workspaces read-only or writable, and share one workspace between
+agents. The **文件** tab next to the desktop browses the selected agent's
+workspaces: view text, Markdown and images, drag files in to upload, create
+folders, rename and delete (into the workspace's trash). The default agent
+keeps working in `ANYWHERE_AGENT_CWD` (your home directory) as before.
 
 ### Approval modes
 
@@ -215,7 +224,8 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_VNC_PORT`        | `5900 + display`   | Local x11vnc port, always bound to 127.0.0.1                    |
 | `ANYWHERE_VNC_PASSWORD`    | none               | Require a VNC password. Classic VNC auth uses only the first 8 characters |
 | `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files, logs and agent settings are kept               |
-| `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the agent                                 |
+| `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
+| `ANYWHERE_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
 | `ANYWHERE_PI_AGENT_DIR`    | `./.anywhere/pi`   | pi's config directory: `auth.json`, `models.json`, sessions     |
 | `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point                          |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |

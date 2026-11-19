@@ -30,6 +30,7 @@ import { askDesktop } from "./desktop-channel";
 import { displaySize } from "./desktop";
 import { AgentTerminal } from "./terminal";
 import { registerDesktopTools } from "./tools";
+import { launchWorkspaces, workspaceGuide } from "./workspaces";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.ANYWHERE_STATE_DIR ?? path.join(process.cwd(), ".anywhere");
@@ -130,12 +131,15 @@ export default function anywhere(pi: ExtensionAPI) {
     if (note) terminal.note(note).catch(() => {});
   });
 
+  const workspaces = workspaceGuide(launchWorkspaces());
   pi.on("before_agent_start", async (event) => {
+    const { sections } = event.systemPromptOptions;
+    if (workspaces) sections.anywhere_workspaces = workspaces;
     if (!hasDesktop) {
-      event.systemPromptOptions.sections.anywhere_desktop = noDesktopGuide();
+      sections.anywhere_desktop = noDesktopGuide();
       return;
     }
     const size = await displaySize().catch(() => null);
-    event.systemPromptOptions.sections.anywhere_desktop = desktopGuide(size);
+    sections.anywhere_desktop = desktopGuide(size);
   });
 }

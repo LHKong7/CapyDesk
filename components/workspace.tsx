@@ -1,7 +1,7 @@
 "use client";
 
-import { Monitor, Settings2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { FolderTree, Monitor, Settings2 } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
@@ -14,8 +14,12 @@ import { ApprovalInbox } from "@/components/agents/approval-inbox";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
+import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
 import { useAgents } from "@/components/use-agents";
+import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
+import type { AgentProfile } from "@/lib/agent/agent-config";
 import type { AgentSummary, DesktopWindowInfo } from "@/lib/agent/protocol";
+import { HOME_WORKSPACE_ID, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 /** Agents on the left (wide screens), the selected agent's chat, and the live desktop on the right. */
 export function Workspace() {
@@ -24,7 +28,8 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "create" | "skills" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "create" | "skills" | "workspaces" | null>(null);
+  const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   const dedicated = (agents ?? []).filter((item) => item.desktop.mode === "dedicated");
   // The desktop view follows the selected agent to the desktop it works on: when
@@ -56,6 +61,7 @@ export function Workspace() {
 
   const profile = state?.profile;
   const summary = agents?.find((item) => item.id === selectedId);
+  const panelWorkspaces = useMemo(() => agentWorkspaces(profile, hub.workspaces), [profile, hub.workspaces]);
 
   return (
     <div className="flex h-dvh overflow-hidden bg-zinc-950 text-zinc-100">
@@ -67,6 +73,7 @@ export function Workspace() {
           onSelect={select}
           onCreate={() => setDialog("create")}
           onOpenSkills={() => setDialog("skills")}
+          onOpenWorkspaces={() => setDialog("workspaces")}
         />
       </div>
       <aside
@@ -84,6 +91,7 @@ export function Workspace() {
               onSelect={select}
               onCreate={() => setDialog("create")}
               onOpenSkills={() => setDialog("skills")}
+              onOpenWorkspaces={() => setDialog("workspaces")}
             />
           }
           headerActions={
@@ -101,20 +109,33 @@ export function Workspace() {
           }
         />
       </aside>
-      <section className={`h-full min-w-0 flex-1 ${mobileView === "desktop" ? "block" : "hidden"} md:block`}>
-        <DesktopApp
-          key={shownDesktop}
-          desktopId={shownDesktop}
-          tabs={
-            dedicated.length > 0 ? (
-              <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
-            ) : undefined
-          }
-          agent={desktopAgent}
-          chatOpen={chatOpen}
-          onToggleChat={() => setChatOpen(!chatOpen)}
-          onShowChat={() => setMobileView("chat")}
-        />
+      <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex`}>
+        <RightTabs current={rightTab} onPick={setRightTab} />
+        <div className={`min-h-0 flex-1 ${rightTab === "desktop" ? "" : "hidden"}`}>
+          <DesktopApp
+            key={shownDesktop}
+            desktopId={shownDesktop}
+            tabs={
+              dedicated.length > 0 ? (
+                <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
+              ) : undefined
+            }
+            agent={desktopAgent}
+            chatOpen={chatOpen}
+            onToggleChat={() => setChatOpen(!chatOpen)}
+            onShowChat={() => setMobileView("chat")}
+          />
+        </div>
+        {rightTab === "files" && (
+          <div className="min-h-0 flex-1">
+            <FilePanel
+              key={selectedId}
+              workspaces={panelWorkspaces}
+              request={hub.request}
+              onShowChat={() => setMobileView("chat")}
+            />
+          </div>
+        )}
       </section>
 
       {dialog === "settings" && profile && (
@@ -124,8 +145,10 @@ export function Workspace() {
           pendingRestart={Boolean(summary?.pendingRestart)}
           skills={hub.skills}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
+          workspaces={hub.workspaces}
           usage={summary?.usage}
           onOpenSkills={() => setDialog("skills")}
+          onOpenWorkspaces={() => setDialog("workspaces")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
           }}
@@ -142,6 +165,7 @@ export function Workspace() {
         <CreateAgentDialog
           skills={hub.skills}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
+          workspaces={hub.workspaces}
           onCreate={(input) => {
             if (hub.createAgent(input)) setDialog(null);
           }}
@@ -151,11 +175,43 @@ export function Workspace() {
       {dialog === "skills" && (
         <SkillLibraryDialog skills={hub.skills} agents={agents} request={hub.request} onClose={() => setDialog(null)} />
       )}
+      {dialog === "workspaces" && (
+        <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} onClose={() => setDialog(null)} />
+      )}
     </div>
   );
 }
 
 const SHARED_DESKTOP = "main";
+
+/** The workspaces an agent uses, as the file panel offers them. */
+function agentWorkspaces(profile: AgentProfile | undefined, all: WorkspaceSummary[]): PanelWorkspace[] {
+  if (!profile) return [];
+  const grants = profile.workspaces
+    ? [{ id: profile.workspaces.primary, access: "write" as const, primary: true }, ...(profile.workspaces.extra ?? [])]
+    : [{ id: HOME_WORKSPACE_ID, access: "write" as const, primary: true }];
+  return grants.flatMap((grant) => {
+    const workspace = all.find((item) => item.id === grant.id);
+    return workspace ? [{ id: workspace.id, name: workspace.name, access: grant.access, primary: "primary" in grant ? grant.primary : undefined }] : [];
+  });
+}
+
+/** Desktop or files, on the right. */
+function RightTabs({ current, onPick, extra }: { current: "desktop" | "files"; onPick: (tab: "desktop" | "files") => void; extra?: ReactNode }) {
+  const tab = (active: boolean) =>
+    `flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs ${active ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`;
+  return (
+    <div role="tablist" aria-label="右侧视图" className="flex h-9 shrink-0 items-center gap-1 border-b border-white/10 bg-zinc-900 px-2">
+      <button type="button" role="tab" aria-selected={current === "desktop"} onClick={() => onPick("desktop")} className={tab(current === "desktop")}>
+        <Monitor className="size-3.5" /> 桌面
+      </button>
+      <button type="button" role="tab" aria-selected={current === "files"} onClick={() => onPick("files")} className={tab(current === "files")}>
+        <FolderTree className="size-3.5" /> 文件
+      </button>
+      {extra}
+    </div>
+  );
+}
 
 /** One tab per desktop: the shared one and each dedicated desktop. */
 function DesktopTabs({ current, dedicated, onPick }: {

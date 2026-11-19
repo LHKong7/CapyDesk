@@ -1,8 +1,9 @@
 /**
  * Agent configuration shared by the browser, the server and the pi
  * extension: the profile type, validation and the built-in templates.
- * Client-safe: no imports.
+ * Client-safe: imports only other client-safe modules.
  */
+import { normalizeAgentWorkspaces, type AgentWorkspaces } from "../workspace/workspace-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -58,7 +59,13 @@ export interface AgentProfile {
   installedSkills?: boolean;
   /** Load AGENTS.md / CLAUDE.md from the working directory. Default true. */
   contextFiles?: boolean;
-  /** Working directory; defaults to ANYWHERE_AGENT_CWD or the home directory. */
+  /**
+   * Where the agent works: its primary workspace (the working directory) and
+   * extra ones, read-only or writable. Without it the agent works in the
+   * home workspace (ANYWHERE_AGENT_CWD or the home directory).
+   */
+  workspaces?: AgentWorkspaces;
+  /** Working directory from before workspaces existed; turned into a workspace when the server starts. */
   cwd?: string;
   /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
@@ -201,6 +208,11 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     profile.cwd = cwd;
   }
 
+  if (input.workspaces !== undefined && input.workspaces !== null) {
+    profile.workspaces = normalizeAgentWorkspaces(input.workspaces);
+    delete profile.cwd; // replaced by the workspace
+  }
+
   if (input.desktop !== undefined) {
     if (!isObject(input.desktop) || !DESKTOP_MODES.includes(input.desktop.mode as DesktopMode)) {
       throw new Error("桌面设置无效。");
@@ -216,7 +228,7 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
 export function needsRestart(before: AgentProfile, after: AgentProfile): boolean {
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
-    p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p),
+    p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null,
   ]);
   return launch(before) !== launch(after);
 }

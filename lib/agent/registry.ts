@@ -16,6 +16,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 
 import { DEFAULT_DESKTOP_ID, desktopStateDir, resolveStateDir } from "../desktop/config";
 import { DesktopLease, USER_ACTOR } from "../desktop/lease";
@@ -40,9 +41,24 @@ import type { DesktopReply, DesktopRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
-import type { AgentCommand, AgentSummary, ClientMessage, ServerMessage, SkillSummary } from "./protocol";
+import {
+  type AgentCommand,
+  type AgentSummary,
+  type ClientMessage,
+  type ServerMessage,
+  type SkillSummary,
+  type WorkspaceRequest,
+} from "./protocol";
 import { deleteSkill, importSkill, listSkills, readSkill, saveSkill, skillExists } from "./skills";
 import { readAgentSettings } from "./settings";
+import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, type FileScope } from "../workspace/files";
+import { WorkspaceManager } from "../workspace/manager";
+import {
+  HOME_WORKSPACE_ID,
+  type LaunchWorkspace,
+  type WorkspaceAccess,
+  type WorkspaceSummary,
+} from "../workspace/workspace-config";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
 export interface AgentHub {
@@ -69,6 +85,10 @@ interface RegistryOptions {
   limits?: MemoryLimits;
   /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
   idleStopMs?: number;
+  /** Where existing folders may be attached as workspaces (default ANYWHERE_WORKSPACE_ROOTS or the home directory). */
+  workspaceRoots?: string[];
+  /** The home workspace's directory (default ANYWHERE_AGENT_CWD or the home directory). */
+  homePath?: string;
 }
 
 const GiB = 1024 ** 3;
@@ -85,6 +105,8 @@ export class AgentRegistry implements AgentHub {
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  /** The workspaces agents work in. */
+  readonly workspaces: WorkspaceManager;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -105,7 +127,13 @@ export class AgentRegistry implements AgentHub {
       onUpdate: (windows) => this.sendToWatchers({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows }),
       log: this.log,
     });
-    for (const profile of listProfiles(this.stateDir, this.log)) this.add(profile);
+    this.workspaces = new WorkspaceManager({
+      stateDir: this.stateDir,
+      log: this.log,
+      roots: options.workspaceRoots,
+      homePath: options.homePath,
+    });
+    for (const profile of listProfiles(this.stateDir, this.log)) this.add(this.upgrade(profile));
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
 
@@ -119,9 +147,32 @@ export class AgentRegistry implements AgentHub {
       onDesktopRequest: (request) => this.desktopRequest(profile.id, request),
       onRunEnded: () => this.lease.release(profile.id),
       prepareDesktop: (current) => this.prepareDesktop(current),
+      launchWorkspaces: (current) => this.launchWorkspaces(current),
     });
     this.bridges.set(profile.id, bridge);
     return bridge;
+  }
+
+  /**
+   * An agent configured with a working directory before workspaces existed:
+   * that directory becomes its primary workspace (attached, or the home one).
+   */
+  private upgrade(profile: AgentProfile): AgentProfile {
+    if (profile.workspaces || !profile.cwd) return profile;
+    const workspace = this.workspaces.adopt(profile.cwd, path.basename(profile.cwd) || profile.cwd);
+    if (!workspace) return profile; // keeps cwd; pi reports a missing directory as before
+    const { cwd: _cwd, ...rest } = profile;
+    void _cwd;
+    const next: AgentProfile = { ...rest, workspaces: { primary: workspace.id } };
+    saveProfile(this.stateDir, next);
+    this.log(`agent ${profile.id}: working directory ${profile.cwd} is now workspace ${workspace.id}`);
+    return next;
+  }
+
+  /** The workspaces an agent's pi starts with: its own, or the home workspace. */
+  private launchWorkspaces(profile: AgentProfile): LaunchWorkspace[] {
+    if (!profile.workspaces) return profile.cwd ? [] : this.workspaces.launch(HOME_WORKSPACE_ID);
+    return this.workspaces.launch(profile.workspaces.primary, profile.workspaces.extra);
   }
 
   get(id: string): AgentBridge | undefined {
@@ -137,6 +188,7 @@ export class AgentRegistry implements AgentHub {
     this.clients.set(client, state);
     client.send(this.roster());
     client.send(this.skillList());
+    client.send(this.workspaceList());
     return () => {
       for (const remove of state.subscriptions.values()) remove();
       if (state.watchingDesktop) this.windows.setWatching(false);
@@ -258,6 +310,26 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "create_workspace":
+      case "attach_workspace":
+      case "update_workspace":
+      case "delete_workspace":
+      case "browse_roots":
+      case "list_dir":
+      case "read_file":
+      case "upload_file":
+      case "make_dir":
+      case "move_path":
+      case "delete_path": {
+        const { requestId } = message;
+        try {
+          const data = await this.workspaceRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "create_agent": {
         const profile = this.create(message.profile);
         client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
@@ -307,7 +379,12 @@ export class AgentRegistry implements AgentHub {
     for (const name of profile.skills ?? []) {
       if (!skillExists(this.stateDir, name)) throw new Error(`技能“${name}”不在技能库里。`);
     }
-    if (profile.cwd) {
+    if (profile.workspaces) {
+      for (const id of [profile.workspaces.primary, ...(profile.workspaces.extra ?? []).map((grant) => grant.id)]) {
+        if (!this.workspaces.has(id)) throw new Error("所选的工作区已不存在。");
+      }
+    }
+    if (profile.cwd && !profile.workspaces) {
       let directory = false;
       try {
         directory = fs.statSync(profile.cwd).isDirectory();
@@ -328,8 +405,13 @@ export class AgentRegistry implements AgentHub {
   private create(input: unknown, initialSettings?: Record<string, unknown>): AgentProfile {
     if (this.bridges.size >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
     const id = this.newId();
-    const profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
+    let profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
     this.checkProfile(profile);
+    if (!profile.workspaces) {
+      // A new agent gets a workspace of its own.
+      const workspace = this.workspaces.create({ name: `${profile.name} 的工作区` });
+      profile = { ...profile, workspaces: { primary: workspace.id } };
+    }
     // A new agent starts on the model the default agent uses, so it works with the same credentials.
     const main = readAgentSettings(agentPaths(this.stateDir, DEFAULT_AGENT_ID).settingsFile);
     saveProfile(this.stateDir, profile, initialSettings ?? (main.model ? { model: main.model } : {}));
@@ -337,6 +419,7 @@ export class AgentRegistry implements AgentHub {
     this.log(`created agent ${id} (${profile.name})`);
     this.scheduleRoster();
     if (profile.skills?.length) this.broadcastSkills();
+    this.broadcastWorkspaces();
     return profile;
   }
 
@@ -347,7 +430,8 @@ export class AgentRegistry implements AgentHub {
     const name = [...`${source.profile.name} 副本`].slice(0, PROFILE_LIMITS.name).join("");
     const settings = readAgentSettings(agentPaths(this.stateDir, id).settingsFile);
     return this.create(
-      { ...source.profile, name },
+      // The copy works in the same workspaces.
+      { ...source.profile, name, workspaces: source.profile.workspaces ?? { primary: HOME_WORKSPACE_ID } },
       { approvalMode: settings.approvalMode, ...(settings.model ? { model: settings.model } : {}) },
     );
   }
@@ -364,6 +448,7 @@ export class AgentRegistry implements AgentHub {
       await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
     }
     this.broadcastSkills();
+    this.broadcastWorkspaces();
   }
 
   private async delete(id: string) {
@@ -385,6 +470,98 @@ export class AgentRegistry implements AgentHub {
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
     this.scheduleRoster();
     this.broadcastSkills();
+    this.broadcastWorkspaces();
+  }
+
+  // -------------------------------------------------------------------------
+  // Workspaces and the file panel
+  // -------------------------------------------------------------------------
+
+  /** Who uses a workspace: agents (primary or extra). */
+  private workspaceUsers(id: string): WorkspaceSummary["usedBy"] {
+    const users: WorkspaceSummary["usedBy"] = [];
+    for (const bridge of this.bridges.values()) {
+      const { profile } = bridge;
+      let access: WorkspaceAccess | undefined;
+      if (!profile.workspaces) access = !profile.cwd && id === HOME_WORKSPACE_ID ? "write" : undefined;
+      else if (profile.workspaces.primary === id) access = "write";
+      else access = profile.workspaces.extra?.find((grant) => grant.id === id)?.access;
+      if (access) users.push({ kind: "agent", id: profile.id, name: profile.name, access });
+    }
+    return users;
+  }
+
+  private workspaceList(): ServerMessage {
+    const workspaces: WorkspaceSummary[] = this.workspaces.list().map((workspace) => ({
+      ...workspace,
+      size: this.workspaces.size(workspace.id),
+      usedBy: this.workspaceUsers(workspace.id),
+    }));
+    return { type: "workspaces", workspaces };
+  }
+
+  private broadcastWorkspaces() {
+    const message = this.workspaceList();
+    for (const client of this.clients.keys()) {
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
+
+  /** One workspace as the file operations see it. */
+  private fileScope(id: string): FileScope {
+    return {
+      root: this.workspaces.root(id),
+      stateDir: this.workspaces.realState,
+      trashDir: path.join(this.workspaces.recordDir(id), "trash"),
+    };
+  }
+
+  private async workspaceRequest(message: WorkspaceRequest): Promise<unknown> {
+    switch (message.type) {
+      case "create_workspace": {
+        const workspace = this.workspaces.create(message);
+        this.broadcastWorkspaces();
+        return workspace;
+      }
+      case "attach_workspace": {
+        const workspace = this.workspaces.attach(message);
+        this.broadcastWorkspaces();
+        return workspace;
+      }
+      case "update_workspace": {
+        const workspace = this.workspaces.update(message.workspaceId, message);
+        this.broadcastWorkspaces();
+        return workspace;
+      }
+      case "delete_workspace": {
+        const users = this.workspaceUsers(message.workspaceId);
+        if (users.length) {
+          throw new Error(`这个工作区正被 ${users.map((user) => user.name).join("、")} 使用，请先在设置里换掉它。`);
+        }
+        const trashed = this.workspaces.delete(message.workspaceId);
+        this.broadcastWorkspaces();
+        return { trashed };
+      }
+      case "browse_roots":
+        return this.workspaces.browse(message.path);
+      case "list_dir":
+        return listDir(this.fileScope(message.workspaceId), message.path);
+      case "read_file":
+        return readFile(this.fileScope(message.workspaceId), message.path);
+      case "upload_file":
+        return { path: uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite) };
+      case "make_dir":
+        return { path: makeDir(this.fileScope(message.workspaceId), message.path, message.name) };
+      case "move_path":
+        return { path: movePath(this.fileScope(message.workspaceId), message.from, message.to) };
+      case "delete_path":
+        deletePath(this.fileScope(message.workspaceId), message.path);
+        return {};
+    }
   }
 
   // -------------------------------------------------------------------------

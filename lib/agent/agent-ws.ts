@@ -17,9 +17,12 @@ import {
   type AgentCommand,
   type ClientMessage,
   type ServerMessage,
+  type WorkspaceRequest,
 } from "./protocol";
+import { isWorkspaceId } from "../workspace/workspace-config";
 
-const MAX_MESSAGE_BYTES = 25 * 1024 * 1024; // room for pasted screenshots
+// Room for pasted screenshots and file uploads (25 MiB, base64-encoded).
+const MAX_MESSAGE_BYTES = 36 * 1024 * 1024;
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -88,6 +91,18 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         && typeof data.data === "string"
         ? { type: "upload_skill", requestId: data.requestId as string, filename: data.filename, data: data.data }
         : null;
+    case "create_workspace":
+    case "attach_workspace":
+    case "update_workspace":
+    case "delete_workspace":
+    case "browse_roots":
+    case "list_dir":
+    case "read_file":
+    case "upload_file":
+    case "make_dir":
+    case "move_path":
+    case "delete_path":
+      return parseWorkspaceRequest(data);
     case "watch_desktop":
       return data.desktopId === null || (typeof data.desktopId === "string" && isDesktopId(data.desktopId))
         ? { type: "watch_desktop", desktopId: data.desktopId }
@@ -96,6 +111,43 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (data.agentId !== undefined && !isId(data.agentId)) return null;
   const command = parseAgentCommand(data);
   return command && (data.agentId === undefined ? command : { ...command, agentId: data.agentId as string });
+}
+
+/** Workspace requests: field types only; the workspace manager checks names, paths and ids. */
+function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest | null {
+  if (!isRequestId(data.requestId)) return null;
+  const text = (key: string, max = 4096, optional = false) =>
+    data[key] === undefined ? optional : typeof data[key] === "string" && (data[key] as string).length <= max;
+  const workspace = isWorkspaceId(data.workspaceId);
+  const ok = (() => {
+    switch (data.type) {
+      case "create_workspace":
+        return text("name", 200) && text("description", 1000, true);
+      case "attach_workspace":
+        return text("path") && text("name", 200, true) && text("description", 1000, true);
+      case "update_workspace":
+        return workspace && text("name", 200, true) && text("description", 1000, true)
+          && (data.snapshots === undefined || typeof data.snapshots === "boolean");
+      case "delete_workspace":
+        return workspace;
+      case "browse_roots":
+        return text("path", 4096, true);
+      case "list_dir":
+      case "read_file":
+      case "delete_path":
+        return workspace && text("path");
+      case "upload_file":
+        return workspace && text("path") && text("name", 255) && typeof data.data === "string"
+          && (data.overwrite === undefined || typeof data.overwrite === "boolean");
+      case "make_dir":
+        return workspace && text("path") && text("name", 255);
+      case "move_path":
+        return workspace && text("from") && text("to");
+      default:
+        return false;
+    }
+  })();
+  return ok ? (data as unknown as WorkspaceRequest) : null;
 }
 
 /** One agent's command, without its agentId. */

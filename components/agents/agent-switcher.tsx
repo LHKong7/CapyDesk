@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, ChevronDown, Plus } from "lucide-react";
+import { BookOpen, ChevronDown, FolderTree, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
@@ -15,12 +15,14 @@ export function AgentSwitcher({
   onSelect,
   onCreate,
   onOpenSkills,
+  onOpenWorkspaces,
 }: {
   agents: AgentSummary[] | null;
   selectedId: string;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onOpenSkills: () => void;
+  onOpenWorkspaces: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -105,6 +107,17 @@ export function AgentSwitcher({
             className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
           >
             <BookOpen className="size-4" /> 技能库
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenWorkspaces();
+              setOpen(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            <FolderTree className="size-4" /> 工作区
           </button>
         </div>
       )}

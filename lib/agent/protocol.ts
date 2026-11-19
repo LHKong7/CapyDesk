@@ -11,6 +11,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-config";
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
+import type { WorkspaceSummary } from "../workspace/workspace-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -274,7 +275,30 @@ export type ClientMessage =
   | { type: "save_skill"; requestId: string; skill: SkillInput; previousName?: string }
   | { type: "delete_skill"; requestId: string; name: string }
   /** A .zip with one skill or a single SKILL.md, base64-encoded. */
-  | { type: "upload_skill"; requestId: string; filename: string; data: string };
+  | { type: "upload_skill"; requestId: string; filename: string; data: string }
+  | WorkspaceRequest;
+
+/** Workspace and file panel requests; each gets a `reply` with the same requestId. */
+export type WorkspaceRequest =
+  | { type: "create_workspace"; requestId: string; name: string; description?: string }
+  | { type: "attach_workspace"; requestId: string; path: string; name?: string; description?: string }
+  | { type: "update_workspace"; requestId: string; workspaceId: string; name?: string; description?: string; snapshots?: boolean }
+  | { type: "delete_workspace"; requestId: string; workspaceId: string }
+  /** Directories under which folders can be attached (no path), or the subfolders of one. */
+  | { type: "browse_roots"; requestId: string; path?: string }
+  /** Paths are relative to the workspace root ("" is the root). */
+  | { type: "list_dir"; requestId: string; workspaceId: string; path: string }
+  | { type: "read_file"; requestId: string; workspaceId: string; path: string }
+  /** One file into folder `path`, base64-encoded. */
+  | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean }
+  | { type: "make_dir"; requestId: string; workspaceId: string; path: string; name: string }
+  | { type: "move_path"; requestId: string; workspaceId: string; from: string; to: string }
+  | { type: "delete_path"; requestId: string; workspaceId: string; path: string };
+
+export const WORKSPACE_REQUEST_TYPES = [
+  "create_workspace", "attach_workspace", "update_workspace", "delete_workspace", "browse_roots",
+  "list_dir", "read_file", "upload_file", "make_dir", "move_path", "delete_path",
+] as const satisfies readonly WorkspaceRequest["type"][];
 
 // --- server -> browser -------------------------------------------------------
 
@@ -298,6 +322,8 @@ export type ServerMessage =
   | { type: "desktop_windows"; desktopId: string; windows: DesktopWindowInfo[] }
   /** The skill library, sent on connect and whenever it changes. */
   | { type: "skills"; skills: SkillSummary[] }
+  /** Every workspace, sent on connect and whenever one changes. */
+  | { type: "workspaces"; workspaces: WorkspaceSummary[] }
   /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
   | { type: "reply"; requestId: string; error?: string; data?: unknown };
 

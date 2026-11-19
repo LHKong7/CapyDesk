@@ -15,11 +15,15 @@ import {
   type ResourceInfo,
   type ServerMessage,
   type SkillSummary,
+  type WorkspaceRequest,
 } from "@/lib/agent/protocol";
+import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 /** Client messages that get a `reply`; their requestId is filled in by `request`. */
-type RequestMessage = Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>;
-type WithoutRequestId<T> = T extends unknown ? Omit<T, "requestId"> : never;
+export type RequestMessage =
+  | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
+  | WorkspaceRequest;
+export type WithoutRequestId<T> = T extends unknown ? Omit<T, "requestId"> : never;
 
 /** The selected agent, as the chat panel uses it. */
 export interface AgentConnection {
@@ -52,7 +56,9 @@ export interface AgentsConnection {
   windows: DesktopWindowInfo[];
   /** The skill library. */
   skills: SkillSummary[];
-  /** Send a request that gets a reply (skill library); rejects with the server's message. */
+  /** Every workspace on the server. */
+  workspaces: WorkspaceSummary[];
+  /** Send a request that gets a reply (skill library, workspaces, files); rejects with the server's message. */
   request<T = unknown>(message: WithoutRequestId<RequestMessage>): Promise<T>;
   /** Send any message, e.g. an approval for another agent or an agent change. */
   sendRaw(message: ClientMessage): boolean;
@@ -86,6 +92,7 @@ export function useAgents(): AgentsConnection {
   const [resources, setResources] = useState<ResourceInfo | null>(null);
   const [windows, setWindows] = useState<DesktopWindowInfo[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   /** Requests waiting for their reply, by request id. */
   const replies = useRef(new Map<string, { resolve: (data: unknown) => void; reject: (error: Error) => void }>());
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
@@ -194,6 +201,9 @@ export function useAgents(): AgentsConnection {
           case "skills":
             setSkills(message.skills);
             return;
+          case "workspaces":
+            setWorkspaces(message.workspaces);
+            return;
           case "reply": {
             const pending = replies.current.get(message.requestId);
             replies.current.delete(message.requestId);
@@ -291,6 +301,7 @@ export function useAgents(): AgentsConnection {
     resources,
     windows,
     skills,
+    workspaces,
     request,
     sendRaw,
     createAgent,

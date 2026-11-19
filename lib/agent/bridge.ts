@@ -62,6 +62,7 @@ import {
   writeAgentSettings,
 } from "./settings";
 import { applyEvent, emptyTranscript, transcriptFromMessages } from "./transcript";
+import type { LaunchWorkspace } from "../workspace/workspace-config";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -89,6 +90,12 @@ interface BridgeOptions {
   onRunEnded?: () => void;
   /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
   prepareDesktop?: (profile: AgentProfile) => Promise<DesktopStatus | null>;
+  /**
+   * The workspaces the agent works with; the primary one is pi's working
+   * directory. Without it the agent works in `profile.cwd`, ANYWHERE_AGENT_CWD
+   * or the home directory.
+   */
+  launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
 }
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
@@ -103,6 +110,7 @@ export class AgentBridge {
   private readonly onDesktopRequest?: BridgeOptions["onDesktopRequest"];
   private readonly onRunEnded?: () => void;
   private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
+  private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
@@ -131,6 +139,7 @@ export class AgentBridge {
     this.onRunEnded = options.onRunEnded;
     this.prepareDesktop = options.prepareDesktop
       ?? ((profile) => (desktopMode(profile) === "none" ? Promise.resolve(null) : startDesktop({ stateDir: this.stateDir })));
+    this.launchWorkspaces = options.launchWorkspaces;
     this.meta = {
       profile: this._profile,
       status: "stopped",
@@ -323,8 +332,10 @@ export class AgentBridge {
         sessionFile: this.sessionFile,
       });
 
+      const workspaces = this.launchWorkspaces?.(profile);
+      const primary = workspaces?.find((workspace) => workspace.primary);
       const pi = new PiProcess({
-        cwd: profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
+        cwd: primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
         args,
         env: {
           // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
@@ -335,6 +346,7 @@ export class AgentBridge {
           PI_CODING_AGENT_DIR: piAgentDir(stateDir),
           ANYWHERE_STATE_DIR: stateDir,
           ...agentEnv(profile, paths),
+          ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
         },
       });
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });

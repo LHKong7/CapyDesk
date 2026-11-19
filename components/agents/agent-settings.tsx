@@ -20,6 +20,7 @@ import {
 } from "@/lib/agent/agent-config";
 import type { AgentUsage, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
+import { HOME_WORKSPACE_ID, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
 import { AgentAvatar } from "./agent-avatar";
 
@@ -164,7 +165,9 @@ interface Draft {
   installedSkills: boolean;
   thinking: ThinkingLevel | "";
   contextFiles: boolean;
-  cwd: string;
+  /** Primary workspace id; "" creates a new managed workspace (new agents only). */
+  primary: string;
+  extra: WorkspaceGrant[];
 }
 
 function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
@@ -182,7 +185,8 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     installedSkills: profile.installedSkills ?? true,
     thinking: profile.thinking ?? "",
     contextFiles: profile.contextFiles ?? true,
-    cwd: profile.cwd ?? "",
+    primary: profile.workspaces?.primary ?? (profile.id ? HOME_WORKSPACE_ID : ""),
+    extra: profile.workspaces?.extra ?? [],
   };
 }
 
@@ -200,8 +204,16 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     installedSkills: draft.installedSkills ? undefined : false,
     thinking: draft.thinking || undefined,
     contextFiles: draft.contextFiles ? undefined : false,
-    cwd: draft.cwd.trim() || undefined,
+    workspaces: draftWorkspaces(draft, base),
   };
+}
+
+/** The draft's workspaces; an agent that never chose any keeps none while it stays in the home workspace. */
+function draftWorkspaces(draft: Draft, base: AgentProfileInput): AgentProfileInput["workspaces"] {
+  if (!draft.primary) return undefined;
+  const extra = draft.extra.filter((grant) => grant.id !== draft.primary);
+  if (!base.workspaces && draft.primary === HOME_WORKSPACE_ID && !extra.length && !base.cwd) return undefined;
+  return { primary: draft.primary, ...(extra.length ? { extra } : {}) };
 }
 
 function Check({ checked, onChange, label, hint, disabled }: {
@@ -222,7 +234,80 @@ function Check({ checked, onChange, label, hint, disabled }: {
   );
 }
 
-function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills }: {
+/** The primary workspace and the extra ones (read-only or writable). */
+export function WorkspacePicker({ primary, extra, workspaces, onChange, newOption, primaryLabel = "主工作区", onOpenWorkspaces }: {
+  primary: string;
+  extra: WorkspaceGrant[];
+  workspaces: WorkspaceSummary[];
+  onChange: (primary: string, extra: WorkspaceGrant[]) => void;
+  /** Label of the "create a new managed workspace" choice ("" as the primary id); omitted: not offered. */
+  newOption?: string;
+  primaryLabel?: string;
+  onOpenWorkspaces?: () => void;
+}) {
+  const name = (id: string) => workspaces.find((workspace) => workspace.id === id)?.name ?? "（已删除的工作区）";
+  const addable = workspaces.filter((workspace) => workspace.id !== primary && !extra.some((grant) => grant.id === workspace.id));
+  return (
+    <div className="space-y-2 rounded-lg border border-white/10 p-3">
+      <label className="block space-y-1">
+        <span className="text-xs text-zinc-400">{primaryLabel}（工作目录，可写）</span>
+        <select className={inputClass} value={primary} onChange={(e) => onChange(e.target.value, extra)}>
+          {newOption !== undefined && <option value="">{newOption}</option>}
+          {workspaces.map((workspace) => (
+            <option key={workspace.id} value={workspace.id}>
+              {workspace.name}（{workspace.builtin ? "默认" : workspace.kind === "managed" ? "托管" : "关联"}）
+            </option>
+          ))}
+          {primary && !workspaces.some((workspace) => workspace.id === primary) && <option value={primary}>{name(primary)}</option>}
+        </select>
+      </label>
+      {extra.length > 0 && (
+        <ul className="space-y-1">
+          {extra.map((grant) => (
+            <li key={grant.id} className="flex items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 truncate text-zinc-200">{name(grant.id)}</span>
+              <select
+                aria-label={`${name(grant.id)} 的权限`}
+                className="rounded border border-white/10 bg-zinc-950 px-1.5 py-1 text-xs text-zinc-200"
+                value={grant.access}
+                onChange={(e) => onChange(primary, extra.map((item) => (item.id === grant.id ? { ...item, access: e.target.value as WorkspaceGrant["access"] } : item)))}
+              >
+                <option value="read">只读</option>
+                <option value="write">可写</option>
+              </select>
+              <button
+                type="button"
+                aria-label={`移除 ${name(grant.id)}`}
+                onClick={() => onChange(primary, extra.filter((item) => item.id !== grant.id))}
+                className="text-zinc-500 hover:text-white"
+              >
+                <X className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-center gap-2">
+        {addable.length > 0 && (
+          <select
+            aria-label="添加附加工作区"
+            className="min-w-0 flex-1 rounded border border-white/10 bg-zinc-950 px-1.5 py-1 text-xs text-zinc-300"
+            value=""
+            onChange={(e) => e.target.value && onChange(primary, [...extra, { id: e.target.value, access: "read" }])}
+          >
+            <option value="">添加附加工作区…</option>
+            {addable.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+          </select>
+        )}
+        {onOpenWorkspaces && (
+          <button type="button" onClick={onOpenWorkspaces} className="shrink-0 text-xs text-sky-300 hover:text-sky-200">管理工作区</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, workspaces, creating, legacyCwd, onOpenWorkspaces }: {
   draft: Draft;
   onChange: (draft: Draft) => void;
   /** The skill library to choose from. */
@@ -230,6 +315,12 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills }: {
   /** How many dedicated desktops this machine allows (0: none). */
   maxDesktops: number;
   onOpenSkills?: () => void;
+  workspaces: WorkspaceSummary[];
+  /** A new agent: it may get a new managed workspace. */
+  creating?: boolean;
+  /** A working directory from before workspaces that could not be turned into one. */
+  legacyCwd?: string;
+  onOpenWorkspaces?: () => void;
 }) {
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...draft, [key]: value });
   const toggle = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((item) => item !== name));
@@ -343,6 +434,24 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills }: {
       </Field>
 
       <Field
+        label="工作区"
+        hint={
+          legacyCwd && draft.primary === HOME_WORKSPACE_ID
+            ? <span className="text-amber-200">原来的工作目录 {legacyCwd} 不存在，选择一个工作区代替它。</span>
+            : "主工作区是 agent 的工作目录；附加工作区它也能访问，可以设为只读。"
+        }
+      >
+        <WorkspacePicker
+          primary={draft.primary}
+          extra={draft.extra}
+          workspaces={workspaces}
+          newOption={creating ? `新建托管工作区“${draft.name.trim() || "新 Agent"} 的工作区”` : undefined}
+          onChange={(primary, extra) => onChange({ ...draft, primary, extra })}
+          onOpenWorkspaces={onOpenWorkspaces}
+        />
+      </Field>
+
+      <Field
         label="技能"
         hint={
           <>
@@ -398,19 +507,10 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills }: {
               ))}
             </select>
           </Field>
-          <Field label="工作目录" hint="agent 的命令和文件操作从这里开始。留空表示服务器默认（ANYWHERE_AGENT_CWD 或主目录）。">
-            <input
-              className={`${inputClass} font-mono`}
-              value={draft.cwd}
-              placeholder="/home/me/project"
-              maxLength={PROFILE_LIMITS.cwd}
-              onChange={(e) => set("cwd", e.target.value)}
-            />
-          </Field>
           <Check
             checked={draft.contextFiles}
             onChange={(on) => set("contextFiles", on)}
-            label="读取工作目录里的 AGENTS.md / CLAUDE.md"
+            label="读取工作区里的 AGENTS.md / CLAUDE.md"
           />
         </div>
       </details>
@@ -424,8 +524,10 @@ export function AgentSettingsDialog({
   pendingRestart,
   skills,
   maxDesktops,
+  workspaces,
   usage,
   onOpenSkills,
+  onOpenWorkspaces,
   onSave,
   onDuplicate,
   onDelete,
@@ -435,6 +537,8 @@ export function AgentSettingsDialog({
   pendingRestart: boolean;
   skills: SkillSummary[];
   maxDesktops: number;
+  workspaces: WorkspaceSummary[];
+  onOpenWorkspaces: () => void;
   /** Tokens and cost of its current conversation. */
   usage?: AgentUsage;
   onOpenSkills: () => void;
@@ -471,10 +575,19 @@ export function AgentSettingsDialog({
         </>
       }
     >
-      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} onOpenSkills={onOpenSkills} />
+      <ProfileForm
+        draft={draft}
+        onChange={setDraft}
+        skills={skills}
+        maxDesktops={maxDesktops}
+        onOpenSkills={onOpenSkills}
+        workspaces={workspaces}
+        legacyCwd={profile.workspaces ? undefined : profile.cwd}
+        onOpenWorkspaces={onOpenWorkspaces}
+      />
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}
       <p className="text-xs leading-relaxed text-zinc-500">
-        修改指令、工具、桌面、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
+        修改指令、工具、桌面、工作区、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .anywhere/trash/。</span>}
       </p>
@@ -486,11 +599,13 @@ export function AgentSettingsDialog({
 export function CreateAgentDialog({
   skills,
   maxDesktops,
+  workspaces,
   onCreate,
   onClose,
 }: {
   skills: SkillSummary[];
   maxDesktops: number;
+  workspaces: WorkspaceSummary[];
   onCreate: (profile: AgentProfileInput) => void;
   onClose: () => void;
 }) {
@@ -540,7 +655,7 @@ export function CreateAgentDialog({
           ))}
         </div>
       </Field>
-      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} />
+      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} workspaces={workspaces} creating />
     </Modal>
   );
 }
