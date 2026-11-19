@@ -119,17 +119,17 @@ interface BridgeOptions {
   /** The agent started working (a run began). */
   onRunStarted?: () => void;
   /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
-  onCredentialsSaved?: () => void;
+  onCredentialsSaved?: () => void | Promise<void>;
   /** Igor's model gateway (needed when the agent runs on Igor). */
   gateway?: ModelGateway;
 }
 
 /**
- * Which engine runs agents: ANYWHERE_ENGINE ("igor" or "pi"). Every agent of
- * a server uses the same one.
+ * Which engine runs agents: Igor, or pi with ANYWHERE_ENGINE=pi (kept for
+ * now as a way back). Every agent of a server uses the same one.
  */
 export function agentEngine(): AgentEngine {
-  return process.env.ANYWHERE_ENGINE === "igor" ? "igor" : "pi";
+  return process.env.ANYWHERE_ENGINE === "pi" ? "pi" : "igor";
 }
 
 export interface BridgeGroup {
@@ -156,7 +156,7 @@ export class AgentBridge {
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
   private readonly onSettled?: BridgeOptions["onSettled"];
   private readonly onRunStarted?: () => void;
-  private readonly onCredentialsSaved?: () => void;
+  private readonly onCredentialsSaved?: () => void | Promise<void>;
   private readonly gateway?: ModelGateway;
   /** This agent's token at the model gateway (Igor), revoked when the process ends. */
   private gatewayToken: string | null = null;
@@ -1042,7 +1042,13 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改 API Key。");
         }
         saveApiKey(message.provider, message.key);
-        this.onCredentialsSaved?.();
+        if (this.engine === "igor") {
+          // The gateway reads the new key; every agent's model list is refreshed, no restart.
+          await this.onCredentialsSaved?.();
+          this.notify("info", `已保存 ${message.provider} 的 API Key。`);
+          return;
+        }
+        void this.onCredentialsSaved?.();
         this.notify("info", `已保存 ${message.provider} 的 API Key，正在重启 Agent…`);
         await this.restartPi();
         return;
@@ -1052,9 +1058,16 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改服务商。");
         }
         const config = saveCustomProvider(message.config);
-        this.onCredentialsSaved?.();
         writeAgentSettings({ model: { provider: config.provider, id: config.modelId } }, this.paths.settingsFile);
         this.setMeta({ customProviders: readCustomProviders() });
+        if (this.engine === "igor") {
+          await this.onCredentialsSaved?.();
+          // Switch to the saved model now; a stopped agent starts on it.
+          if (this.pi?.alive && !this.starting) await this.applySavedModel(this.pi);
+          this.notify("info", `已保存 ${config.provider} 的模型配置。`);
+          return;
+        }
+        void this.onCredentialsSaved?.();
         this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
         await this.restartPi();
         return;

@@ -6,7 +6,8 @@ and steer it from a chat.
 `anywhere` is a Next.js app. On an Ubuntu machine it starts a virtual desktop
 with no monitor or GPU (Xvfb draws into RAM, Xfce runs on top, x11vnc serves the
 framebuffer) and streams it to your browser with
-[noVNC](https://github.com/novnc/noVNC). Next to it is a chat with the
+[noVNC](https://github.com/novnc/noVNC). Next to it is a chat with the agent,
+which runs on Igor, anywhere's own agent runtime modeled on the
 [pi](https://github.com/earendil-works/pi) agent. The agent's shell commands run
 in a visible "Agent Terminal" window, and it can see the screen and use the
 mouse and keyboard. You see every step live, can interrupt or redirect it, and
@@ -15,14 +16,14 @@ can take over the desktop at any time.
 ```
  Browser:  chat panel ──── WS /agent ────┐      desktop (noVNC) ── WS /websockify ──┐
                                          ▼                                          ▼
- server.ts:  AgentBridge ⇄ pi --mode rpc (+ agent/extension.ts)     VNC proxy ⇄ x11vnc
+ server.ts:  AgentBridge ⇄ Igor (igor/worker.ts) ⇄ model gateway    VNC proxy ⇄ x11vnc
                                  │  bash → tmux "Agent Terminal" window              │
                                  │  screenshot / click / type → xdotool, ImageMagick │
                                  ▼                                                    ▼
                       Virtual desktop DISPLAY=:99  (Xvfb + Xfce, rendered on the CPU)
 ```
 
-Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md).
+Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); Igor, the agent runtime: [docs/agent-runtime-design.md](docs/agent-runtime-design.md).
 
 ## Requirements
 
@@ -50,15 +51,16 @@ npm run desktop:doctor
 npm run dev
 ```
 
-On first use the chat asks for an API key (stored in `.anywhere/pi/auth.json`,
+On first use the chat asks for an API key (stored in `.anywhere/igor/auth.json`,
 mode 600). You can instead export the provider's variable before starting, for
 example `ANTHROPIC_API_KEY`. The desktop starts automatically with the agent.
 
-The API Key panel includes 37 built-in providers supported by the bundled pi
-version, including Kimi, Moonshot, MiniMax, Qwen, Z.AI, NVIDIA, Together,
+The API Key panel includes the built-in providers of pi's model layer, which
+Igor uses, including Kimi, Moonshot, MiniMax, Qwen, Z.AI, NVIDIA, Together,
 Fireworks, Cerebras and Hugging Face. Pick a provider and save its key; its
-available models appear after the agent restarts. Providers requiring OAuth
-or extra cloud configuration still need pi's provider-specific setup.
+models appear right away. Providers with a subscription sign-in (OAuth) offer
+**订阅登录** there. Providers that need extra cloud configuration still need
+pi's provider-specific setup (environment variables of the server).
 
 Choose **自定义接口** for an OpenAI Chat Completions, OpenAI Responses,
 Anthropic Messages or Google Gemini compatible endpoint. Enter a unique
@@ -69,15 +71,15 @@ refers to that server, not to the computer viewing the page. The local model
 server must already be running and support tool calls. Enable image input
 only for vision-capable models; desktop screenshots require that capability.
 
-Custom model definitions are kept in the configured pi directory's
+Custom model definitions are kept in the Igor directory's
 `models.json`; credentials stay in `auth.json` with mode 600 and are never
 returned to the browser. Saved models can be selected for editing, and
 leaving the key blank preserves the existing credential. Models with the
 same provider ID share its credential; use separate IDs for different
 accounts. Adding a model preserves the other providers and models. The
 no-key option supplies a non-secret placeholder for compatible local servers
-that ignore authentication. Saving selects the custom model and restarts
-the agent, so wait for any current task to finish first.
+that ignore authentication. Saving selects the custom model, so wait for any
+current task to finish first.
 
 You can also start the desktop from the CLI before opening the page. The UI
 picks up whatever is running:
@@ -88,8 +90,12 @@ npm run desktop:start
 
 ## The agent
 
-The agent is [pi](https://github.com/earendil-works/pi) running as a child
-process in RPC mode, plus anywhere's pi extension (`agent/extension.ts`):
+Each agent is an Igor process (`igor/`). Igor is anywhere's own agent
+runtime, modeled on [pi](https://github.com/earendil-works/pi): the same agent
+loop, file and shell tools, skills, session files and compaction, and pi's
+model layer, so the same providers and models work. One model gateway process
+holds the stored credentials and makes the model calls for every agent, so
+the agent processes don't load them. Its tools:
 
 | Tool | What you see on the desktop |
 | ---- | --------------------------- |
@@ -102,6 +108,11 @@ process in RPC mode, plus anywhere's pi extension (`agent/extension.ts`):
 
 Screenshots are scaled to fit 1280×800. The model gives coordinates in
 screenshot pixels and the tools map them back to the desktop.
+
+`ANYWHERE_ENGINE=pi` runs the agents on pi itself instead (`pi --mode rpc`
+with anywhere's extension, `agent/extension.ts`), with the same tools,
+conversations and settings; the per-agent choice of MCP servers and the run
+limits apply only on Igor. This way back will be removed in a later version.
 
 In the chat you can:
 
@@ -128,7 +139,7 @@ in the chat header.
 The **技能库** (skill library) holds [Agent Skills](https://agentskills.io/specification):
 write one in the editor or upload a `.zip` with a skill folder (or a single
 `SKILL.md`), then tick it in an agent's settings. How many agents can run at
-once follows the machine's memory (3 on a 2 GiB server); set
+once follows the machine's memory (5 on a 2 GiB server); set
 `ANYWHERE_MAX_RUNNING_AGENTS` to override.
 
 **工作区** (workspaces) are the folders agents work in. A new agent gets a
@@ -230,7 +241,8 @@ answers are links that open the file in the 文件 tab.
 Every decision appears as a badge on the tool card. The mode applies to the
 next tool call immediately.
 
-Conversations are pi sessions stored in `.anywhere/pi/sessions`. After a restart
+Conversations are stored in pi's session format in `.anywhere/igor/sessions`
+(other agents: in their own folders). After a restart
 the chat continues the latest one. **浏览历史** opens an older page; use **更早**
 and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
 message returns to the live conversation. Approvals remain available while
@@ -239,11 +251,11 @@ reading history.
 ### Try it without an API key
 
 `scripts/mock-llm.mjs` is a stand-in model: an OpenAI-compatible endpoint
-that replays scripted tool calls. Everything else is real: pi, the tools,
+that replays scripted tool calls. Everything else is real: Igor, the tools,
 approvals and the desktop. Only the model's decisions are canned.
 
 ```bash
-npm run mock:llm -- --install   # registers mock/mock-agent with pi, then serves on :4010
+npm run mock:llm -- --install   # registers mock/mock-agent in .anywhere/igor, then serves on :4010
 ```
 
 Start (or restart) `npm run dev` in another terminal, pick **mock-agent** in the
@@ -305,12 +317,13 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files, logs and agent settings are kept               |
 | `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
 | `ANYWHERE_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
-| `ANYWHERE_PI_AGENT_DIR`    | `./.anywhere/pi`   | pi's config directory: `auth.json`, `models.json`, sessions     |
-| `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point                          |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, passed through to pi                      |
+| `ANYWHERE_IGOR_DIR`        | `./.anywhere/igor` | Igor's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. `ANYWHERE_PI_AGENT_DIR` still works. A `.anywhere/pi` from an older version is moved here on the first start |
+| `ANYWHERE_ENGINE`          | `igor`             | `pi` runs the agents on pi instead of Igor                      |
+| `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point (with `ANYWHERE_ENGINE=pi`) |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
-| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (3 on 2 GiB, more on larger machines); idle ones are stopped to make room |
-| `ANYWHERE_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (none on 2 GiB, 4 on 4 GiB) |
+| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines; 3 with pi); idle ones are stopped to make room |
+| `ANYWHERE_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
 | `ANYWHERE_DEDICATED_SESSION` / `ANYWHERE_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `ANYWHERE_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
@@ -340,11 +353,13 @@ On a 2 GiB server also running the desktop, build on a separate Linux machine
 with the same architecture, or enforce resource limits on the entire build
 process group. A Node heap limit alone does not cover Turbopack's native
 allocations or child processes. Run `npm run lint`, `npm run test:providers`,
-`npm run test:memory`, `npm run test:history` and `npm run test:agents` before
-deployment.
+`npm run test:memory`, `npm run test:history`, `npm run test:agents` and
+`npm run test:igor` before deployment.
 
 Production starts the custom server directly with `node --import tsx`, without
-the extra tsx CLI process. For a lightweight desktop, install with `--minimal`
+the extra tsx CLI process, and runs Igor and its model gateway from the bundles
+the build writes to `build/igor/` (about 60 MB less per process than running
+the TypeScript sources). For a lightweight desktop, install with `--minimal`
 and set `ANYWHERE_SESSION=openbox` and `ANYWHERE_RESOLUTION=1280x720x24`.
 The web UI's **服务器默认** resolution respects that setting; an explicitly
 selected or previously saved resolution takes precedence.
@@ -360,9 +375,11 @@ branch, instead of loading the entire conversation through RPC.
 Screenshots are served on demand from private files under
 `ANYWHERE_STATE_DIR/history-images`; WebSocket messages carry URLs instead of
 base64 image copies. Session history and original screenshots are preserved.
-This bounds anywhere's retained transcript, but pi itself still keeps its
-session entries in memory, so total agent memory can grow with a long session.
-Start a new conversation to release that session. Desktop log reads inspect
+Igor keeps only what the model still sees in memory: older screenshots are
+replaced by a note in batches, and everything before a compaction is released,
+so an agent's memory stays bounded in a long session. (pi, with
+`ANYWHERE_ENGINE=pi`, keeps all session entries in memory; start a new
+conversation to release them.) Desktop log reads inspect
 at most the last 256 KiB instead of loading the entire log file.
 
 ## Accessing it from another machine
@@ -427,7 +444,13 @@ few percent of one core.
 app/
   page.tsx               UI entry (static shell)
   api/desktop/route.ts   GET status / POST start|stop|restart
-agent/                   pi extension, loaded into the pi process
+igor/                    Igor, the agent runtime (one process per agent)
+  worker.ts              the agent process: session, tools, modules
+  gateway.ts             the model gateway (pi's ModelRuntime, credentials)
+  loop.ts, session.ts    agent loop; runs, queue, retries, compaction
+  tools/, modules/       file and shell tools; permissions, desktop, MCP, …
+agent/                   desktop tools and the Agent Terminal (shared with
+                         pi's extension, used with ANYWHERE_ENGINE=pi)
   extension.ts           registers tools, approvals and the desktop prompt
   tools.ts, desktop.ts   computer-use tools (xdotool, ImageMagick)
   terminal.ts            bash backend that runs in the visible Agent Terminal
@@ -441,14 +464,16 @@ components/
   desktop-app.tsx        desktop toolbar, start screen, take over / hand back
   vnc-viewer.tsx         noVNC (RFB) wrapper
 lib/agent/
-  bridge.ts              owns the pi process; state shared with every tab
+  bridge.ts              owns the agent process; state shared with every tab
+  igor-process.ts        JSONL client for an Igor process
+  model-gateway.ts       starts the model gateway, tokens, provider sign-in
   pi-process.ts          JSONL client for `pi --mode rpc`
   agent-ws.ts            /agent WebSocket endpoint
   protocol.ts            browser ⇄ server message types
   transcript.ts          event reducer shared by server and browser
   coords.ts, tool-meta.ts  screenshot scaling, tool labels for the UI
   settings.ts            approval mode, model and API key storage
-  profile.ts             per-agent file locations and pi arguments
+  profile.ts             per-agent file locations, Igor config, pi arguments
 lib/desktop/
   config.ts              Defaults + ANYWHERE_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files
@@ -471,7 +496,7 @@ types/novnc.d.ts         Typings for @novnc/novnc
 - **Black screen with a cursor**: the session exited. Run
   `npm run desktop -- logs session`. The status pill also shows
   "session exited" in this case.
-- **Agent errors**: the chat shows pi's error output with a restart button.
+- **Agent errors**: the chat shows the agent's error output with a restart button.
   Apps started with `open_app` log to `.anywhere/logs/apps.log`.
 - **Agent can't see the screen**: the selected model must accept images; the
   model picker shows a warning icon otherwise.

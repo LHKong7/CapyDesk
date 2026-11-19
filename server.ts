@@ -5,7 +5,7 @@
  * endpoints Next can't serve on its own:
  *
  *   /websockify  bridges the browser's noVNC client to the desktop's x11vnc
- *   /agent       connects the chat UI to the pi agents (lib/agent/registry.ts)
+ *   /agent       connects the chat UI to the agents (lib/agent/registry.ts)
  */
 import { createServer } from "node:http";
 
@@ -14,6 +14,7 @@ import next from "next";
 import { createAgentSocket } from "./lib/agent/agent-ws";
 import { HistoryMedia } from "./lib/agent/history-media";
 import { AgentRegistry } from "./lib/agent/registry";
+import { migrateIgorDir } from "./lib/agent/settings";
 import { resolveStateDir } from "./lib/desktop/config";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
 import { allowedOriginsFromEnv } from "./lib/desktop/origin";
@@ -34,6 +35,7 @@ async function main() {
 
   const allowedOrigins = allowedOriginsFromEnv();
   const vncProxy = createVncProxy({ allowedOrigins, log });
+  if (migrateIgorDir()) log(`moved ${resolveStateDir()}/pi to igor/ (Igor's directory; pi → igor stays as a link)`);
   const agents = new AgentRegistry({ log });
   const agentSocket = createAgentSocket(agents, { allowedOrigins, log });
   const media = new HistoryMedia(resolveStateDir());

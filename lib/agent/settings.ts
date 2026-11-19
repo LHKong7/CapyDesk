@@ -29,11 +29,46 @@ export function agentSettingsPath(stateDir = resolveStateDir()): string {
   return agentPaths(stateDir, DEFAULT_AGENT_ID).settingsFile;
 }
 
-/** pi's config directory (auth.json, models.json, sessions). Project-local by default. */
-export function piAgentDir(stateDir = resolveStateDir()): string {
-  return path.resolve(
-    /*turbopackIgnore: true*/ process.env.ANYWHERE_PI_AGENT_DIR ?? path.join(stateDir, "pi"),
-  );
+/**
+ * The Igor directory (docs/agent-runtime-design.md, "Igor 目录"): auth.json,
+ * models.json, settings.json, AGENTS.md, skills/, mcp.json and main's
+ * sessions. Project-local by default; ANYWHERE_IGOR_DIR (or the older
+ * ANYWHERE_PI_AGENT_DIR) moves it. pi, when it still runs, uses the same one.
+ */
+export function igorDir(stateDir = resolveStateDir()): string {
+  const configured = process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR;
+  return path.resolve(/*turbopackIgnore: true*/ configured ?? path.join(stateDir, "igor"));
+}
+
+/** pi's config directory: the Igor directory. */
+export const piAgentDir = igorDir;
+
+/**
+ * The first start after the switch to Igor: `<stateDir>/pi/` becomes
+ * `<stateDir>/igor/` (one rename, sessions included), and a `pi → igor`
+ * link stays so an older version still finds its files. Nothing happens
+ * when the directory is configured, already moved, or never existed.
+ * Returns whether it moved.
+ */
+export function migrateIgorDir(stateDir = resolveStateDir()): boolean {
+  if (process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR) return false;
+  const oldDir = path.join(stateDir, "pi");
+  const newDir = path.join(stateDir, "igor");
+  if (fs.existsSync(newDir)) return false;
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(oldDir);
+  } catch {
+    return false;
+  }
+  if (!stat.isDirectory()) return false;
+  fs.renameSync(oldDir, newDir);
+  try {
+    fs.symlinkSync("igor", oldDir, "dir");
+  } catch {
+    // The link only helps going back to an older version.
+  }
+  return true;
 }
 
 function readSettingsObject(file: string): Record<string, unknown> {

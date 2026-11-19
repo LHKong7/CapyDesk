@@ -1,8 +1,8 @@
 # 设计说明：Igor —— anywhere 自研的 agent（替换 pi）
 
-本文设计 anywhere 自己的 agent，名字叫 **Igor**：参照 pi 的源码（`@earendil-works/pi-coding-agent` 1.5.2 和它下面的 `pi-agent-core`、`pi-ai`），自己实现 agent loop、工具、技能、MCP、会话、上下文压缩和系统提示词，替换现在作为子进程运行的 pi。尚未实现。
+本文设计 anywhere 自己的 agent，名字叫 **Igor**：参照 pi 的源码（`@earendil-works/pi-coding-agent` 1.5.2 和它下面的 `pi-agent-core`、`pi-ai`），自己实现 agent loop、工具、技能、MCP、会话、上下文压缩和系统提示词，替换现在作为子进程运行的 pi。已经实现，是默认的引擎；实现和本文原设计不同的地方见文末“实现记录”。
 
-Igor 由两部分组成：每个 agent 一个的 Igor 进程（下文也叫“运行时”，代码在 `igor/`），和全机共用一个的模型网关。开发完成后所有 agent 一起切换到 Igor，pi agent 的代码全部删除（见“实施阶段”）。
+Igor 由两部分组成：每个 agent 一个的 Igor 进程（下文也叫“运行时”，代码在 `igor/`），和全机共用一个的模型网关。所有 agent 已经切换到 Igor；pi agent 暂时保留，设 `ANYWHERE_ENGINE=pi` 仍可用，删除另行安排（见“实施阶段”）。
 
 相关文档：现有 agent 的设计见 [agent-design.md](agent-design.md)，多 agent 见 [custom-agents-design.md](custom-agents-design.md)，群组和工作区见 [agent-team-design.md](agent-team-design.md)。下文的“现在”指 pi 1.5.2 加 `agent/extension.ts` 的实现。
 
@@ -42,6 +42,8 @@ anywhere 只用到 pi 的 RPC 模式。pi 的交互式终端界面（TUI）、�
 | 同上，用 esbuild 打包并摇树 | 95 MB |
 | pi 1.5.2 `--mode rpc` | 100 MB |
 | pi 1.5.2 `--mode rpc -e agent/extension.ts` | 111 MB |
+| 实现后：模型网关（`build/igor/gateway.mjs`，npm 包不打进去） | 125 MB |
+| 实现后：Igor 进程（`build/igor/worker.mjs`，空闲） | 59–62 MB |
 
 pi 还会把整个会话的条目留在内存里，包括截图的 base64，所以会话越长占用越多；`lib/system/memory.ts` 按每个 pi 进程 300 MiB 估算。
 
@@ -53,10 +55,10 @@ pi 还会把整个会话的条目留在内存里，包括截图的 base64，所�
 - **厂商兼容和 pi 完全一致**：pi 支持的每个厂商、每种接入方式（API Key、环境变量、云平台凭据、OAuth 订阅登录、`models.json` 自定义端点、本地模型），Igor 都支持，而且发给厂商的请求相同，只有客户端标识换成 Igor 自己的。做法是直接用 pi 的同一份代码（pi-ai 和 pi 的 `ModelRuntime`），不重写。
 - **对其余部分透明**：浏览器、`transcript.ts`、`ui-event.ts`、`history-store.ts`、会话文件格式、`auth.json` / `models.json` 不变或只做小改。用 pi 时留下的会话可以直接接着用。
 - **正式的双向协议**：审批、桌面租约、群消息、文件记录都是有类型的请求，不再借对话框标题传 JSON。一次运行结束时直接报告用量和最后的回答。
-- **更轻**：每个 agent 的空闲进程目标是 60 MB 以内，模型网关全机一个（约 95 MB）；内存里只留当前上下文，不留整个会话。
+- **更轻**：每个 agent 的空闲进程目标是 60 MB 以内，模型网关全机一个（原估约 95 MB，实测 125 MB，见“实现记录”）；内存里只留当前上下文需要的图片，不留整个会话的截图。
 - **存储的凭据不进 agent 进程**：`auth.json` 里的 API Key、模型厂商和 MCP 的 OAuth token 只在模型网关里。进程的环境变量照旧完整地传给 agent 和它的终端（包括写在环境变量里的厂商 Key），agent 写的脚本可以照常使用。
 - **可测试**：agent loop 用脚本化的模型做单元测试；同一组场景在 pi 和 Igor 上各跑一遍，比较事件序列和会话文件（一致性测试）。
-- **开发完成后一次切换**：开发期间 pi 照常工作，Igor 只在设了 `ANYWHERE_ENGINE=igor` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 Igor，同时删除 pi agent：pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
+- **开发完成后一次切换**：开发期间 pi 照常工作，Igor 只在设了 `ANYWHERE_ENGINE=igor` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 Igor（已完成）。删除 pi agent（pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量）按最新的决定暂缓：现在 `ANYWHERE_ENGINE=pi` 仍能切回 pi。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
 - **读取原来 pi 目录里的用户文件**：`.anywhere/pi/` 改名为 `.anywhere/igor/`，其中的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 等由 Igor 按 pi 的规则读取（见“Igor 目录”）。
 
 **不做**：
@@ -106,8 +108,8 @@ server.ts
 │                             OAuth、远程目录缓存）+ llama.cpp provider + 代理和超时设置
 │                                ▲ Unix socket（每个运行时一个 token）
 └─ AgentRegistry                 │
-   └─ AgentBridge ── AgentProcess（开发期间由 ANYWHERE_ENGINE 选择）
-                     ├─ PiProcess     ⇄ pi --mode rpc + agent/extension.ts   切换时删除
+   └─ AgentBridge ── AgentProcess（默认 Igor；ANYWHERE_ENGINE=pi 时用 pi）
+                     ├─ PiProcess     ⇄ pi --mode rpc + agent/extension.ts   暂时保留，以后删除
                      └─ IgorProcess   ⇄ node build/igor/worker.mjs
                                          └─ AgentSession
                                              ├─ loop.ts            agent loop
@@ -151,7 +153,7 @@ server.ts
 
 下文的 `<igorDir>` 指 `<stateDir>/igor/`，也就是现在的 `<stateDir>/pi/`（`piAgentDir()`）改名后的位置；`ANYWHERE_IGOR_DIR` 可以指定别的位置，旧的 `ANYWHERE_PI_AGENT_DIR` 仍然认。
 
-- **改名的时机**：切换到 Igor 的那个版本第一次启动时，如果 `igor/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `igor/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → igor` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。开发期间目录不动，网关和 pi 进程都读 `pi/`。
+- **改名的时机**：切换到 Igor 的那个版本第一次启动时（`server.ts` 调 `migrateIgorDir()`），如果 `igor/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `igor/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → igor` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `ANYWHERE_IGOR_DIR` 或 `ANYWHERE_PI_AGENT_DIR` 时不动。用 `ANYWHERE_ENGINE=pi` 时 pi 也读 `igor/`。
 - `main` 的会话在这个目录的 `sessions/` 下，随目录一起移动，切换后直接接续。
 
 目录里的文件，Igor 按 pi 的规则读取：
@@ -348,14 +350,15 @@ loop 本身不知道审批、桌面、群组，只提供这些钩子，由会话
 pi 的 `sendMessage` 有五种投递方式，anywhere 只用到两种。运行时只提供一个命令：
 
 ```ts
-inject { messages: { customType, content, display, details? }[], deliver: "store" | "run" | "steer" }
+inject { messages: { customType, content, display, details? }[], deliver: "context" | "followUp", budget? }
 ```
 
 | `deliver` | 空闲时 | 运行中 |
 |---|---|---|
-| `store` | 立即写入会话，不请求模型 | 推迟到当前这一轮结束（不会插在工具调用和它的结果之间） |
-| `run` | 以这些消息开始一次运行 | 进 follow-up 队列 |
-| `steer` | 同 `run` | 进 steering 队列 |
+| `context` | 立即写入会话，不请求模型 | 作为插话进入当前运行（在这一轮的工具调用之后、下一次请求模型之前） |
+| `followUp` | 以这些消息开始一次运行（带 `budget` 时按它限制） | 进 follow-up 队列 |
+
+（原设计是 `store` / `run` / `steer` 三种；群组只用到“作为背景”和“请它回答”两种，实现时合并成这两种。）
 
 群组投递改成：bridge 从 `GroupManager` 取出成员该收到的消息（就是现在 `group_sync` 返回的内容），直接发 `inject`。不再需要 `/anywhere-group-sync` 命令和扩展里的往返。
 
@@ -394,7 +397,7 @@ pi 的厂商兼容分两层，两层都直接复用：
 - **存储的凭据只在网关里**：只有网关读 `auth.json`、执行 `!command`、持有模型厂商和 MCP 的 OAuth token；agent 进程不读这些文件。进程的环境变量不受影响：按已确定的决定，服务器的完整环境照旧传给 Igor 进程和 Agent 终端，写在环境变量里的厂商 Key 和云凭据变量在 agent 里仍然可用，和现在一样。
 - **OAuth 刷新只在一处**：所有 agent 共用一个 token，在一个进程里加锁刷新，不会多个进程同时刷新。
 - **不影响网页服务**：网关要像 pi 一样设置进程级的 HTTP 客户端（代理、超时），放在 Next 服务器进程里会影响它自己的请求；网关崩溃也不会拖垮网页服务（服务器负责重启它）。
-- **统一计量**：每个请求都经过网关，用量按 agent 和群组记账；群组的轮次预算可以在网关直接拦下新请求，运行中途也能生效。
+- **统一计量**：每个请求都经过网关，用量按 agent 和群组记账。（群组的轮次预算最后没有放在网关：`GroupManager` 在每次运行开始时把这一轮剩下的预算随 `prompt` / `inject` 交给 Igor，Igor 在达到预算的那一轮之后结束运行，见“实现记录”。）
 
 考虑过的另外两种做法：每个运行时进程各自加载 `ModelRuntime`（内存不划算）；把 `ModelRuntime` 照搬进运行时（约 2500 行，会和 pi 走样，违背“兼容性一致”的目标）。
 
@@ -457,7 +460,6 @@ Unix socket `<stateDir>/run/gateway.sock`，所在目录权限 700（沙箱里�
 | `mcp.login` / `mcp.logout { server }` | 服务器 | MCP 服务器的 OAuth 登录（两段式，提示转给界面）和退出 |
 | `mcp.save { … }` | 服务器 | 增删改 `mcp.json` 里的条目，保留无关内容 |
 | `usage` 事件 | 网关 → 服务器 | 每个请求结束时报告 agent、群组、模型和用量 |
-| `budget.set { scope, limits }` | 服务器 | 群组轮次预算；超出后该范围内的新请求直接返回错误 |
 
 单元测试不起网关进程：运行时接受一个进程内的 `ModelGateway` 实现（用 pi-ai 的 `fauxProvider`），接口和 socket 客户端相同。
 
@@ -566,7 +568,7 @@ interface TerminalBackend {
 
 ### 桌面工具
 
-`agent/tools.ts` 和 `agent/desktop.ts` 的 screenshot、click、type_text、press_keys、scroll、drag、move_mouse、open_app、wait 原样搬进 `igor/modules/desktop.ts`，只换注册方式（`defineTool` → `ToolDef`）。坐标换算仍用 `lib/agent/coords.ts`。每个桌面动作之前通过 `host.request({ kind: "desktop.acquire" })` 排队（现在的 `takeDesktopTurn`）；截图后报告 `desktop.saw`。
+`agent/tools.ts` 和 `agent/desktop.ts` 的 screenshot、click、type_text、press_keys、scroll、drag、move_mouse、open_app、wait 原样搬进 `igor/modules/desktop.ts`，只换注册方式（`defineTool` → `ToolDef`）。坐标换算仍用 `lib/agent/coords.ts`。每个桌面动作之前通过 `host.server({ op: "acquire", … })` 排队（`HostRequest` 的 `server` 类，和扩展的 `takeDesktopTurn` 发同样的请求）；截图后报告 `saw`。
 
 ### 选择工具集
 
@@ -815,7 +817,7 @@ interface IgorModule {
 
 ### 内存
 
-pi 把整个会话的条目留在内存里。运行时启动时流式扫描一遍文件，只在内存里保留：每个条目的 `{ id, parentId, type, 文件偏移 }` 索引，和当前上下文需要的消息（最后一次压缩之后的部分）。截图裁剪后，旧截图的 base64 不再留在内存里。
+pi 把整个会话的条目留在内存里。原设计是只保留条目索引和当前上下文。实现时先做了占内存最多的部分：条目仍都在内存里，但模型不会再看到的图片被换成一行文字（文件里不变）——被截图裁剪掉的截图（裁剪直接改上下文里的消息，和会话文件的条目是同一个对象），压缩之前的条目和被 `context_edit` 替换的条目里的图片（打开会话时和每次压缩后，`SessionFile.releaseImages`）。文字条目通常不大，以后需要时再改成索引。
 
 ## 上下文压缩和截图（`igor/compaction.ts`）
 
@@ -833,7 +835,7 @@ pi 把整个会话的条目留在内存里。运行时启动时流式扫描一�
 
 ### 截图裁剪（新增）
 
-agent-design.md 列的已知限制：截图一直留在上下文里，占 token，也让会话越来越大。运行时在 `transformContext` 里裁剪，只影响发给模型的请求，会话文件不变：
+agent-design.md 列的已知限制：截图一直留在上下文里，占 token，也让会话越来越大。运行时在 `transformContext` 里裁剪（`releasePrunedScreenshots`），改的是内存里的上下文，会话文件不变：
 
 - 保留最近 3 张工具结果里的图片，更早的换成一行文字：“[Earlier screenshot removed to save context. Take a new screenshot if you need to see the screen.]”。
 - 为了不让每张新截图都改变请求的前缀、破坏提示词缓存，按批裁剪：图片数达到 6 张时一次裁到 3 张。
@@ -866,7 +868,7 @@ stdin / stdout 上的 JSONL，只按 LF 分行（JSON 字符串里可能有 U+20
 | `init` | `config: IgorConfig` | 状态 | 启动后的第一条命令，见下节 |
 | `configure` | `config` 的部分字段 | 状态 | 运行中可改的配置，下一轮生效 |
 | `prompt` | `message`、`images?`、`streamingBehavior?`、`budget?` | `disposition` | 同 pi，多了 `budget` |
-| `inject` | `messages`、`deliver` | — | 代替 `/anywhere-group-sync` |
+| `inject` | `messages`、`deliver`（`context` / `followUp`）、`budget?` | — | 代替 `/anywhere-group-sync` |
 | `abort` | — | — | 等完全停下才答复 |
 | `clear_queue` | — | — | |
 | `new_session` | — | 状态 | |
@@ -876,27 +878,26 @@ stdin / stdout 上的 JSONL，只按 LF 分行（JSON 字符串里可能有 U+20
 | `get_state` | — | `sessionFile`、`sessionId`、`model`、`thinkingLevel`、`status` | |
 | `get_entries` | `since?` | `entries`、`leafId` | 同 pi，history 刷新用 |
 
-不再需要：`get_session_stats`、`get_last_assistant_text`（由运行报告代替）、`extension_ui_response`（由 `host_response` 代替）、`get_available_models`（服务器直接问网关，不必经过某个 agent 进程）。
+不再需要：`extension_ui_response`（由 `host_response` 代替）。原计划由运行报告和网关代替的 `get_session_stats`、`get_last_assistant_text`、`get_available_models` 仍然保留：pi 还在，bridge 对两个引擎走同一条路径；Igor 的 `get_available_models` 问网关。
 
 ### 运行时向服务器的请求
 
 把现在 `SERVER_TITLE_PREFIX` 和 `APPROVAL_TITLE_PREFIX` 的各种用途变成有类型的请求：
 
+实现的形状（`lib/agent/igor-protocol.ts`）：
+
 ```ts
 type HostRequest =
   | { kind: "permission"; toolCallId: string; toolName: string; args: unknown;
-      reason: "approval" | "boundary" | "app"; title: string; choices: ("allow" | "allow_session" | "deny")[] }
-  | { kind: "desktop.acquire"; tool: string; force?: boolean }  // 现在的 op "acquire"
-  | { kind: "desktop.saw" }                                     // "saw"
-  | { kind: "desktop.opened"; pid: number }                     // "opened"
-  | { kind: "files.read"; path: string }                        // "file_read"，绝对路径
-  | { kind: "files.changed"; paths: string[]; tool: string }    // "files_changed"
-  | { kind: "files.check_write"; path: string }                 // "check_write"
-  | { kind: "group.context" };                                  // "group_context"
+      reason: "approval" | "boundary" | "app"; title: string; choices: PermissionChoice[] }
+  | { kind: "server"; request: ServerRequest }   // approval-shared.ts 的 ServerRequest：acquire、saw、opened、
+                                                 // file_read、files_changed、check_write、group_sync、group_context
+  | { kind: "dialog"; … };                       // 只有 PiProcess 用：pi 扩展的其他对话框
+type HostReply = { choice } | { server: ServerReply } | { value?, confirmed? } | { cancelled: true };
 ```
 
-- 答复的形状沿用 `approval-shared.ts` 里的 `DesktopReply`、`ActivityReply`、`GroupReply`（例如 `{ ok: true, stale: true, by }`），这些类型连同请求一起移进 `igor-protocol.ts`。
-- `group_sync` 不再需要（服务器直接 `inject`）。
+- 原设计把每种服务器请求拆成单独的 `kind`（`desktop.acquire`、`files.read`……）。实现时保留了扩展已经在用的 `ServerRequest` / `ServerReply`（`approval-shared.ts`），包在一个 `server` 类里：registry 的 `serverRequest` 对两个引擎是同一段代码，Igor 的桌面、文件记录和群组模块发的请求和扩展完全相同。
+- `group_sync` 保留：bridge 投递群消息时先用它取出等待的消息，再发 `inject`（pi 仍走 `/anywhere-group-sync`）。
 - 运行被中止时，运行时对所有未答复的请求发 `host_cancel`；服务器收起对应的审批卡片、退出桌面排队。反过来，服务器在接管桌面、重启时也可以取消请求，运行时把它当作拒绝。
 - `ui.notify` 之类只是显示一条提示的，作为事件发出，不需要答复。
 
@@ -941,10 +942,10 @@ interface IgorConfig {
 - **`AgentProcess` 接口**：`start()`、`request(command)`、`onEvent`、`onHostRequest`、`stop()`。
 - **`PiProcess` 先适配到这个接口**（只在开发期间存在）：在它内部把 `extension_ui_request` 的标题前缀解析成 `HostRequest`，把 `get_session_stats` 相减和 `get_last_assistant_text` 拼成 `RunReport`。这样 bridge 只认一套接口，开发期间两个引擎走同一条代码路径，切换时删掉 `PiProcess` 就行，bridge 不用再改。
 - **`IgorProcess`**：启动 `build/igor/worker.mjs`，等 `ready`，发 `init`。停止方式和现在一样：关 stdin，SIGTERM，3 秒后 SIGKILL。
-- **`AgentBridge`**：开发期间按服务器的 `ANYWHERE_ENGINE`（`pi` 默认，`igor` 用于开发和测试）选择进程，所有 agent 用同一个引擎；切换后只有 Igor，这个变量删除。群组投递改为 `inject`；审批卡片由 `HostRequest` 生成。transcript、history 刷新、图片投影不变。
+- **`AgentBridge`**：按服务器的 `ANYWHERE_ENGINE` 选择进程（`agentEngine()`：默认 Igor，`pi` 切回 pi），所有 agent 用同一个引擎；删除 pi 时这个变量一起删除。群组投递改为 `inject`；审批卡片由 `HostRequest` 生成。transcript、history 刷新、图片投影不变。
 - **`AgentProfile`** 增加 `limits?: { maxTurnsPerRun?: number }` 和 `mcp?: { servers?: string[] }`，`normalizeProfile` 校验（轮数是 1 到 10000 的整数）；agent 设置界面加“每次运行最多轮数（留空不限）”和 MCP 服务器选择。不加引擎字段：引擎是全局的，切换时一起换。
 - **状态目录**：`piAgentDir()` 改名为 `igorDir()`，读 `ANYWHERE_IGOR_DIR`（兼容 `ANYWHERE_PI_AGENT_DIR`）；切换版本第一次启动时把 `pi/` 改名为 `igor/`（见“Igor 目录”）。
-- **内存估算**：`MEMORY_BUDGET.agent` 改成 Igor 进程的实测值（阶段 R3 测），加上它的 MCP 子进程；`base` 加上网关的约 100 MiB。
+- **内存估算**：`memoryBudget()` 按引擎给出：Igor 每个 agent 160 MiB（空闲实测约 60 MB，加上上下文、工具输出和图片），`base` 加 128 MiB 给网关；pi 仍是 300 MiB。MCP 子进程没有单独估算，由启动前对可用内存的检查（`hasRoomFor`）覆盖。
 - **界面文案**：设置页里提到 pi 的说明（“pi 默认的工作方式说明”“pi 的技能目录”）在切换时改成 Igor。README、`CLAUDE.md`、`AGENTS.md` 和 `docs/` 里关于 pi 的说明同时更新。
 
 ## 测试
@@ -1003,7 +1004,7 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 1. **名字**：新的 agent 叫 Igor。代码目录 `igor/`，状态目录 `<stateDir>/igor/`，开场白以 “You are Igor” 开头，界面文案里的 pi 改成 Igor。
 2. **原 pi 目录里的用户文件照样读**：`.anywhere/pi/` 改名为 `.anywhere/igor/`，`AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 按 pi 的规则读取（见“Igor 目录”）；扩展、提示模板、主题不读。
 3. **做 MCP**：放在 R5，见“MCP”。
-4. **开发完成后一次切换**：开发期间 pi 照常工作；全部阶段完成后所有 agent 一起切到 Igor，同时删除 pi agent（R6）。pi-ai、pi-coding-agent 的 `ModelRuntime` 和 pi-mcp 作为库保留，为了厂商兼容一致。
+4. **开发完成后一次切换**：开发期间 pi 照常工作；全部阶段完成后所有 agent 一起切到 Igor（R6）。删除 pi agent 暂缓（“完成后先不删除 pi agent”）：`ANYWHERE_ENGINE=pi` 可以切回。pi-ai、pi-coding-agent 的 `ModelRuntime` 和 pi-mcp 作为库保留，为了厂商兼容一致。
 5. **每次运行的轮数上限**：默认不限，是 agent 的参数，用户在 agent 设置里自己填（`profile.limits.maxTurnsPerRun`）。
 6. **客户端标识不沿用 pi 的**：User-Agent 是 `Igor/<版本> (…)`，不带署名头，厂商 OAuth 登录以 Igor 的名字登记，MCP 的 OAuth 用 Igor 的名字动态注册（见“请求参数”和“MCP”）。
 7. **不从 agent 的环境里去掉凭据变量**：服务器的完整环境照旧传给 Igor 进程和 Agent 终端，和现在一样；存储的凭据（`auth.json`、OAuth token）只在网关里。
@@ -1011,3 +1012,28 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 ## 待决定的问题
 
 1. **提示词里是否加日期**：pi 不加。桌面任务（日程、文件按日期整理）可能需要；加了会让每天第一次请求的提示词缓存失效，但用补丁消息的话影响很小。
+
+## 实现记录
+
+### 进度
+
+| 阶段 | 状态 |
+|---|---|
+| R0 准备 | 完成（`AgentProcess`、`PiProcess` 适配、技能目录的边界修正） |
+| R1 网关 | 完成（网关进程、设置页的厂商列表、Key 和订阅登录） |
+| R2 内核 | 完成 |
+| R3 进程 | 完成（`worker.ts`、esbuild 打包到 `build/igor/`、权限管线、终端后端、重试、压缩、图片缩放） |
+| R4 模块 | 完成（桌面、工作区、群组 `inject`、运行预算、截图裁剪） |
+| R5 MCP | 完成 |
+| R6 切换 | 切换部分完成：Igor 是默认引擎，`pi/` 改名为 `igor/`，文档和界面文案已改。删除 pi agent 暂缓，`ANYWHERE_ENGINE=pi` 可以切回 |
+| R7 改进 | 未开始 |
+
+### 和原设计不同的地方
+
+- **主机请求**：服务器请求没有拆成 `desktop.*`、`files.*`、`group.*`，而是把扩展已有的 `ServerRequest` 包进 `HostRequest` 的 `server` 类（见“运行时向服务器的请求”）。
+- **注入消息**：`deliver` 只有 `context` 和 `followUp` 两种（见“注入消息”）。
+- **群组预算**：不在网关拦截，而是每次运行带上这一轮剩下的预算（`GroupManager.remainingBudget`），Igor 在达到预算的那一轮之后结束运行（`stopReason: "budget"`）；pi 没有这个参数，仍然只在两次运行之间检查。
+- **保留的命令**：`get_session_stats`、`get_last_assistant_text`、`get_available_models` 仍在，两个引擎共用 bridge 的同一条路径。
+- **内存**：网关打包时 npm 包不打进去。把 pi-coding-agent 一起打包并摇树并没有去掉 pi-tui、pi-mcp 等（包的入口有副作用），反而让它自己的嵌套依赖（如 minimatch）解析到错误的版本，所以网关实测 125 MB，而不是估计的 95 MB。Igor 进程空闲 59–62 MB。会话条目仍都在内存里，但模型不会再看到的图片会被释放（见“会话文件”的“内存”）。
+- **凭据变化**：在聊天里保存 API Key 或自定义模型、在设置页登录厂商之后，网关重读 `auth.json` / `models.json`，所有 Igor agent 刷新模型列表，不再重启（pi 仍然重启保存的那个 agent）。
+- **`configure`**：命令已有，但 bridge 还没有用它：改了需要重启的 profile 字段（`needsRestart`）时，Igor 和 pi 一样带着同一个会话重启（空闲时立即，否则等这一轮结束）。改用 `configure`、缩小 `needsRestart` 留到以后。

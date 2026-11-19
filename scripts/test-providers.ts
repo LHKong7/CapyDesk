@@ -14,18 +14,21 @@ import {
 import { readCustomProviders, saveApiKey, saveCustomProvider } from "../lib/agent/settings";
 
 let stateDir: string;
-let previousPiDir: string | undefined;
+const DIR_VARIABLES = ["ANYWHERE_IGOR_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
+let previousDirs: Record<string, string | undefined> = {};
 
 beforeEach(() => {
-  previousPiDir = process.env.ANYWHERE_PI_AGENT_DIR;
-  delete process.env.ANYWHERE_PI_AGENT_DIR;
+  previousDirs = Object.fromEntries(DIR_VARIABLES.map((name) => [name, process.env[name]]));
+  for (const name of DIR_VARIABLES) delete process.env[name];
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-providers-"));
 });
 
 afterEach(() => {
   fs.rmSync(stateDir, { recursive: true, force: true });
-  if (previousPiDir === undefined) delete process.env.ANYWHERE_PI_AGENT_DIR;
-  else process.env.ANYWHERE_PI_AGENT_DIR = previousPiDir;
+  for (const name of DIR_VARIABLES) {
+    if (previousDirs[name] === undefined) delete process.env[name];
+    else process.env[name] = previousDirs[name];
+  }
 });
 
 const input = (patch: Partial<CustomProviderInput> = {}): CustomProviderInput => ({
@@ -41,7 +44,7 @@ const input = (patch: Partial<CustomProviderInput> = {}): CustomProviderInput =>
   ...patch,
 });
 
-const configPath = (name: "auth" | "models") => path.join(stateDir, "pi", `${name}.json`);
+const configPath = (name: "auth" | "models") => path.join(stateDir, "igor", `${name}.json`);
 const contents = () => ["auth", "models"].map((name) => {
   const file = configPath(name as "auth" | "models");
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
@@ -184,7 +187,7 @@ test("effective model overrides are displayed and updated without dropping other
 });
 
 test("pi-compatible BOM, comments, and trailing commas survive configuration edits", async () => {
-  fs.mkdirSync(path.join(stateDir, "pi"));
+  fs.mkdirSync(path.join(stateDir, "igor"));
   fs.writeFileSync(configPath("auth"), '\uFEFF{"test-gateway":{"type":"api_key","key":"existing-test-key","env":{"TEST_REGION":"test-region"}}}');
   fs.writeFileSync(configPath("models"), `\uFEFF{
     // A hand-written pi configuration.

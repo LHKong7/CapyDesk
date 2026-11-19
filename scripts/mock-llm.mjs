@@ -225,7 +225,10 @@ function replyTool(res, step) {
 
 function install() {
   const stateDir = path.resolve(process.env.ANYWHERE_STATE_DIR ?? ".anywhere");
-  const dir = path.resolve(opts.dir ?? process.env.ANYWHERE_PI_AGENT_DIR ?? path.join(stateDir, "pi"));
+  // The Igor directory; before the server's first start on Igor it may still be pi/ (moved then).
+  const legacy = path.join(stateDir, "pi");
+  const fallback = !fs.existsSync(path.join(stateDir, "igor")) && fs.existsSync(legacy) ? legacy : path.join(stateDir, "igor");
+  const dir = path.resolve(opts.dir ?? process.env.ANYWHERE_IGOR_DIR ?? process.env.ANYWHERE_PI_AGENT_DIR ?? fallback);
   fs.mkdirSync(dir, { recursive: true });
   const modelsFile = path.join(dir, "models.json");
   let models = {};

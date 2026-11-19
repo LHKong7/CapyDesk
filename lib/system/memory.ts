@@ -12,16 +12,34 @@ import os from "node:os";
 
 const MiB = 1024 * 1024;
 
-export const MEMORY_BUDGET = {
-  /** Operating system, the Next server and the default desktop. */
-  base: 1024 * MiB,
-  /** One pi Node process; grows with the session. */
-  agent: 300 * MiB,
+export interface MemoryBudget {
+  /** Operating system, the Next server and the default desktop (and Igor's model gateway). */
+  base: number;
+  /** One agent process. */
+  agent: number;
   /** An Openbox desktop with a browser. */
-  desktop: 512 * MiB,
+  desktop: number;
   /** Kept free on top of a new process's budget. */
-  margin: 256 * MiB,
-};
+  margin: number;
+}
+
+/**
+ * The budgets for the engine agents run on (docs/agent-runtime-design.md,
+ * "实测内存"). Igor: an idle process measured about 60 MB, and it keeps only
+ * the current context (old screenshots pruned); the one model gateway,
+ * about 125 MB, counts in `base`. pi keeps the whole session and grows with it.
+ */
+export function memoryBudget(env: Record<string, string | undefined> = process.env): MemoryBudget {
+  const pi = env.ANYWHERE_ENGINE === "pi";
+  return {
+    base: (pi ? 1024 : 1152) * MiB,
+    agent: (pi ? 300 : 160) * MiB,
+    desktop: 512 * MiB,
+    margin: 256 * MiB,
+  };
+}
+
+export const MEMORY_BUDGET = memoryBudget();
 
 export interface MemoryLimits {
   /** Total memory the limits were computed from (machine or cgroup). */
@@ -86,7 +104,7 @@ export function memoryLimits(
   total = machineMemory(),
   env: Record<string, string | undefined> = process.env,
 ): MemoryLimits {
-  const { base, agent, desktop } = MEMORY_BUDGET;
+  const { base, agent, desktop } = memoryBudget(env);
   const agents = clamp(Math.floor((total - base) / agent), 1, 16);
   // Leave room for at least two agents before giving memory to dedicated desktops.
   const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, 8);
