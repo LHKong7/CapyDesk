@@ -1,4 +1,3 @@
-/* eslint-disable */
 // Vendored from @earendil-works/pi-coding-agent 1.5.2, dist/extensions/llama/client.js (MIT license).
 // pi registers this llama.cpp provider from a built-in extension and does not export it; the model gateway
 // registers it on its ModelRuntime so llama.cpp works as it does in pi. Keep in sync when upgrading pi.

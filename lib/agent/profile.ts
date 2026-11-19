@@ -12,6 +12,9 @@
 import os from "node:os";
 import path from "node:path";
 
+import type { IgorConfig } from "./igor-protocol";
+import type { LaunchWorkspace } from "../workspace/workspace-config";
+
 import {
   DEFAULT_AGENT_ID,
   desktopMode,
@@ -205,5 +208,82 @@ export function agentEnv(profile: AgentProfile, paths: AgentPaths, group?: { id:
     ANYWHERE_AGENT_SETTINGS: paths.settingsFile,
     ANYWHERE_AGENT_DESKTOP: desktopMode(profile),
     ...(group ? { ANYWHERE_GROUP_ID: group.id } : {}),
+  };
+}
+
+/**
+ * The directory pi (and Igor) keep a working directory's sessions in when the
+ * agent has no session directory of its own (the default agent).
+ */
+export function defaultSessionDir(agentDir: string, cwd: string): string {
+  const resolved = path.resolve(cwd);
+  const safe = `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+  return path.join(path.resolve(agentDir), "sessions", safe);
+}
+
+export interface IgorLaunch {
+  profile: AgentProfile;
+  paths: AgentPaths;
+  stateDir: string;
+  /** Igor's directory (the former pi directory: auth.json, models.json, settings.json, AGENTS.md, skills/, mcp.json). */
+  igorDir: string;
+  skillsDir: string;
+  /** The working directory (the primary workspace). */
+  cwd: string;
+  workspaces: LaunchWorkspace[];
+  /** Shell commands can run in bubblewrap here. */
+  sandbox: boolean;
+  /** The X display number, when the agent has a desktop. */
+  display?: number;
+  group?: { id: string; name: string };
+  /** Reopen this session (after a restart); otherwise continue the latest one. */
+  sessionFile?: string;
+  gateway: { socket: string; token: string };
+  terminalRunner: string;
+}
+
+/** An agent profile as Igor's configuration (sent with `init`); the counterpart of buildPiArgs. */
+export function buildIgorConfig(launch: IgorLaunch): IgorConfig {
+  const { profile, paths } = launch;
+  const boundary = profile.boundary ?? "off";
+  const sandboxBase = path.dirname(paths.instructionsFile);
+  const skills = [...new Set(profile.skills ?? [])];
+  for (const name of skills) {
+    if (!isSkillName(name)) throw new Error(`Invalid skill name "${name}".`);
+  }
+  if (profile.thinking && !THINKING_LEVELS.includes(profile.thinking)) throw new Error(`Invalid thinking level "${profile.thinking}".`);
+  const displayName = launch.group ? `${profile.name} · ${launch.group.name}` : profile.name;
+  const instructions = instructionsText(profile);
+  return {
+    protocol: 1,
+    agent: { id: profile.id, name: displayName, ...(launch.group ? { groupId: launch.group.id } : {}) },
+    gateway: launch.gateway,
+    paths: {
+      stateDir: launch.stateDir,
+      igorDir: launch.igorDir,
+      sessionDir: paths.sessionDir ?? defaultSessionDir(launch.igorDir, launch.cwd),
+      settingsFile: paths.settingsFile,
+      terminalDir: paths.terminalDir,
+      terminalRunner: launch.terminalRunner,
+      tmuxSocket: paths.tmuxSocket,
+      tmp: path.join(sandboxBase, "tmp"),
+      home: path.join(sandboxBase, "home"),
+    },
+    session: launch.sessionFile ? { mode: "open", file: launch.sessionFile } : { mode: "continue" },
+    cwd: launch.cwd,
+    workspaces: launch.workspaces,
+    boundary: { mode: boundary, allowedApps: profile.allowedApps ?? [], sandbox: boundary !== "off" && launch.sandbox },
+    desktop: {
+      mode: desktopMode(profile),
+      ...(launch.display === undefined ? {} : { display: `:${launch.display}` }),
+      terminalTitle: terminalTitle(profile.id, displayName),
+    },
+    ...(profile.thinking ? { thinking: profile.thinking } : {}),
+    ...(instructions ? { instructions: { mode: profile.instructions!.mode, text: instructions } } : {}),
+    ...(profile.tools ? { tools: profile.tools } : {}),
+    skills: { dirs: skills.map((name) => path.join(launch.skillsDir, name)), installed: profile.installedSkills !== false },
+    contextFiles: profile.contextFiles !== false,
+    mcp: profile.mcp?.servers ? { servers: profile.mcp.servers } : {},
+    limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
   };
 }

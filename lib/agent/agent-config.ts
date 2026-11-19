@@ -73,6 +73,10 @@ export interface AgentProfile {
   allowedApps?: string[];
   /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
+  /** Limits for one run; unset means none (Igor only). */
+  limits?: { maxTurnsPerRun?: number };
+  /** The MCP servers (names in Igor's mcp.json) the agent uses; unset: every enabled one, empty: none (Igor only). */
+  mcp?: { servers?: string[] };
   createdAt?: number;
 }
 
@@ -238,6 +242,28 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     profile.desktop = { mode: input.desktop.mode as DesktopMode };
   }
 
+  if (input.limits !== undefined && input.limits !== null) {
+    if (!isObject(input.limits)) throw new Error("运行限制无效。");
+    const turns = input.limits.maxTurnsPerRun;
+    if (turns !== undefined && turns !== null && turns !== "") {
+      if (!Number.isInteger(turns) || (turns as number) < 1 || (turns as number) > 10_000) throw new Error("每次运行的轮数上限需为 1 到 10000 的整数。");
+      profile.limits = { maxTurnsPerRun: turns as number };
+    }
+  }
+
+  if (input.mcp !== undefined && input.mcp !== null) {
+    if (!isObject(input.mcp)) throw new Error("MCP 设置无效。");
+    const servers = input.mcp.servers;
+    if (servers !== undefined && servers !== null) {
+      if (!Array.isArray(servers) || servers.length > 64) throw new Error("MCP 服务器列表无效。");
+      const names = [...new Set(servers)];
+      for (const name of names) {
+        if (typeof name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Error(`MCP 服务器名“${String(name)}”无效。`);
+      }
+      profile.mcp = { servers: names as string[] };
+    }
+  }
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
@@ -247,6 +273,7 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
+    p.limits ?? null, p.mcp ?? null,
   ]);
   return launch(before) !== launch(after);
 }

@@ -26,7 +26,10 @@ import {
   type ServerRequest,
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
-import type { HostRequestRecord, PermissionChoice } from "./igor-protocol";
+import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
+import type { AgentEngine, HostRequestRecord, PermissionChoice } from "./igor-protocol";
+import { IgorProcess } from "./igor-process";
+import type { ModelGateway } from "./model-gateway";
 import { PiProcess } from "./pi-process";
 import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
@@ -35,6 +38,7 @@ import { agentColor, desktopMode, needsRestart } from "./agent-config";
 import {
   agentEnv,
   agentPaths,
+  buildIgorConfig,
   buildPiArgs,
   defaultAgentProfile,
   instructionsText,
@@ -116,6 +120,16 @@ interface BridgeOptions {
   onRunStarted?: () => void;
   /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
   onCredentialsSaved?: () => void;
+  /** Igor's model gateway (needed when the agent runs on Igor). */
+  gateway?: ModelGateway;
+}
+
+/**
+ * Which engine runs agents: ANYWHERE_ENGINE ("igor" or "pi"). Every agent of
+ * a server uses the same one.
+ */
+export function agentEngine(): AgentEngine {
+  return process.env.ANYWHERE_ENGINE === "igor" ? "igor" : "pi";
 }
 
 export interface BridgeGroup {
@@ -143,6 +157,11 @@ export class AgentBridge {
   private readonly onSettled?: BridgeOptions["onSettled"];
   private readonly onRunStarted?: () => void;
   private readonly onCredentialsSaved?: () => void;
+  private readonly gateway?: ModelGateway;
+  /** This agent's token at the model gateway (Igor), revoked when the process ends. */
+  private gatewayToken: string | null = null;
+  /** The engine this bridge runs its agent on. */
+  readonly engine: AgentEngine = agentEngine();
   private _group: BridgeGroup | undefined;
   /** The session's totals when last read: a run's usage is the difference. */
   private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
@@ -174,6 +193,7 @@ export class AgentBridge {
     this.onSettled = options.onSettled;
     this.onRunStarted = options.onRunStarted;
     this.onCredentialsSaved = options.onCredentialsSaved;
+    this.gateway = options.gateway;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -338,6 +358,15 @@ export class AgentBridge {
    * (after the current run); a stopped agent picks them up when it starts.
    */
   async credentialsChanged() {
+    const pi = this.pi;
+    // Igor asks the gateway for models on every request: refresh the list, no restart needed.
+    if (this.engine === "igor" && pi?.alive && !this.starting) {
+      const { models } = await pi.send<{ models: Json[] }>({ type: "get_available_models" });
+      const modelRefs = (models ?? []).map(toModelRef);
+      this.setMeta({ models: modelRefs, configuredProviders: [...new Set(modelRefs.map((m) => m.provider))] });
+      if (!this.meta.model) await this.applySavedModel(pi);
+      return;
+    }
     await this.requestRestart();
   }
 
@@ -347,6 +376,7 @@ export class AgentBridge {
     const pi = this.pi;
     this.pi = null;
     await pi.stop();
+    this.revokeToken();
     this.onRunEnded?.();
     this.setMeta({ status: "stopped" });
     this.log(`pi agent ${this.id} stopped to free memory`);
@@ -398,45 +428,76 @@ export class AgentBridge {
       const display = desktop?.state?.display;
       if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
-      this.writeInstructions();
-      // Reopen the conversation after a restart; otherwise continue the latest one.
-      const args = buildPiArgs({
-        extensionPath: path.join(process.cwd(), "agent", "extension.ts"),
-        profile,
-        paths,
-        skillsDir: skillsDir(stateDir),
-        sessionFile: this.sessionFile,
-      });
-
       const workspaces = this.launchWorkspaces?.(profile);
       const primary = workspaces?.find((workspace) => workspace.primary);
+      const cwd = primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir();
       const boundary = profile.boundary ?? "off";
       // Sandboxed commands get their own /tmp and (strict) home next to the agent's other files.
       const sandboxBase = path.dirname(paths.instructionsFile);
       if (boundary !== "off") {
         for (const dir of ["tmp", "home"]) fs.mkdirSync(path.join(sandboxBase, dir), { recursive: true, mode: 0o700 });
       }
-      const pi = new PiProcess({
-        cwd: primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
-        args,
-        env: {
-          // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
-          ...withUtf8Locale({ ...process.env }),
-          NODE_ENV: undefined,
-          // No DISPLAY at all without a desktop, not even one inherited from the server.
-          DISPLAY: display === undefined ? undefined : `:${display}`,
-          PI_CODING_AGENT_DIR: piAgentDir(stateDir),
-          ANYWHERE_STATE_DIR: stateDir,
-          ...agentEnv(profile, paths, this._group),
-          ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
-          ANYWHERE_AGENT_BOUNDARY: boundary,
-          ANYWHERE_AGENT_ALLOWED_APPS: (profile.allowedApps ?? []).join(","),
-          ANYWHERE_AGENT_SANDBOX: boundary !== "off" && sandboxAvailable() ? "1" : "0",
-          ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
-          ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),
-          ANYWHERE_AGENT_READONLY: JSON.stringify(loadedSkillDirs(profile, stateDir, piAgentDir(stateDir))),
-        },
-      });
+      const baseEnv = {
+        // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
+        ...withUtf8Locale({ ...process.env }),
+        NODE_ENV: undefined,
+        // No DISPLAY at all without a desktop, not even one inherited from the server.
+        DISPLAY: display === undefined ? undefined : `:${display}`,
+      };
+
+      let pi: AgentProcess;
+      if (this.engine === "igor") {
+        if (!this.gateway) throw new Error("模型网关不可用。");
+        this.revokeToken();
+        const token = await this.gateway.issueToken(profile.id, this._group?.id);
+        this.gatewayToken = token;
+        pi = new IgorProcess({
+          cwd,
+          env: baseEnv,
+          config: buildIgorConfig({
+            profile,
+            paths,
+            stateDir,
+            igorDir: piAgentDir(stateDir),
+            skillsDir: skillsDir(stateDir),
+            cwd,
+            workspaces: workspaces ?? [],
+            sandbox: boundary !== "off" && sandboxAvailable(),
+            display,
+            group: this._group,
+            sessionFile: this.sessionFile,
+            gateway: { socket: this.gateway.socket, token },
+            terminalRunner: path.join(process.cwd(), "agent", "terminal-runner.sh"),
+          }),
+        });
+      } else {
+        this.writeInstructions();
+        // Reopen the conversation after a restart; otherwise continue the latest one.
+        const args = buildPiArgs({
+          extensionPath: path.join(process.cwd(), "agent", "extension.ts"),
+          profile,
+          paths,
+          skillsDir: skillsDir(stateDir),
+          sessionFile: this.sessionFile,
+        });
+        pi = new PiProcess({
+          cwd,
+          args,
+          env: {
+            ...baseEnv,
+            PI_CODING_AGENT_DIR: piAgentDir(stateDir),
+            ANYWHERE_STATE_DIR: stateDir,
+            ...agentEnv(profile, paths, this._group),
+            ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
+            ANYWHERE_AGENT_BOUNDARY: boundary,
+            ANYWHERE_AGENT_ALLOWED_APPS: (profile.allowedApps ?? []).join(","),
+            ANYWHERE_AGENT_SANDBOX: boundary !== "off" && sandboxAvailable() ? "1" : "0",
+            ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
+            ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),
+            ANYWHERE_AGENT_READONLY: JSON.stringify(loadedSkillDirs(profile, stateDir, piAgentDir(stateDir))),
+          },
+        });
+      }
       pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
       pi.on("host_request", (record) => { if (this.pi === pi) this.onHostRequest(record); });
       pi.on("exit", (exit) => this.onPiExit(pi, exit.stderr, exit.code));
@@ -447,7 +508,7 @@ export class AgentBridge {
       await this.applySavedModel(pi);
       void this.refreshUsage();
       this.setMeta({ status: "idle" });
-      this.log(`pi agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
+      this.log(`${this.engine} agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
       return pi;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -504,9 +565,16 @@ export class AgentBridge {
     fs.renameSync(`${file}.tmp`, file);
   }
 
+  /** Give up this agent's gateway token (its Igor process ended). */
+  private revokeToken() {
+    if (this.gatewayToken) this.gateway?.revokeToken(this.gatewayToken);
+    this.gatewayToken = null;
+  }
+
   private onPiExit(pi: AgentProcess, stderr: string, code: number | null) {
     if (this.pi !== pi) return; // An intentional restart.
     this.pi = null;
+    this.revokeToken();
     this.onRunEnded?.();
     this.log(`pi agent exited (code ${code})`);
     this.setMeta({
@@ -684,6 +752,9 @@ export class AgentBridge {
       case "module_error":
         this.notify("error", `Igor 模块出错（${event.module}）：${event.error}`);
         break;
+      case "host_request_cancelled":
+        this.dropRequest(String(event.id));
+        break;
       case "notice": {
         const level = event.level === "error" || event.level === "warning" ? event.level : "info";
         this.notify(level, String(event.message ?? ""));
@@ -746,7 +817,19 @@ export class AgentBridge {
   async deliverGroup(prompt?: { text: string; images?: ImageContent[] }) {
     this.lastActiveAt = Date.now();
     const pi = await this.ensureStarted();
-    await pi.send({ type: "prompt", message: GROUP_SYNC_PROMPT });
+    if (pi.engine === "igor") {
+      // Igor takes the messages directly, delivered the way pi's sendMessage does.
+      const reply = (await this.onServerRequest?.({ op: "group_sync" })) as GroupReply | undefined;
+      if (reply?.ok && "content" in reply && reply.content) {
+        await pi.send({
+          type: "inject",
+          messages: [{ customType: GROUP_MESSAGE_TYPE, content: reply.content, display: true, details: reply.details }],
+          deliver: reply.trigger ? "followUp" : "context",
+        });
+      }
+    } else {
+      await pi.send({ type: "prompt", message: GROUP_SYNC_PROMPT });
+    }
     if (prompt) await this.handle({ type: "prompt", text: prompt.text, images: prompt.images, behavior: "followUp" });
   }
 
@@ -1043,6 +1126,7 @@ export class AgentBridge {
     const pi = this.pi;
     this.pi = null;
     await pi?.stop();
+    this.revokeToken();
   }
 }
 

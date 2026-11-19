@@ -202,9 +202,9 @@ export class AgentTerminal {
 
     const id = randomUUID();
     const file = (ext: string) => path.join(this.jobDir, `${id}.${ext}`);
-    // Pass DISPLAY and pi's PI_* session variables to the command.
+    // Pass DISPLAY and the session variables (pi's PI_*, Igor's IGOR_*) to the command.
     const exports = Object.entries(env ?? {})
-      .filter(([key, value]) => value !== undefined && (key === "DISPLAY" || key.startsWith("PI_")))
+      .filter(([key, value]) => value !== undefined && (key === "DISPLAY" || key.startsWith("PI_") || key.startsWith("IGOR_")))
       .map(([key, value]) => `export ${key}=${shellQuote(String(value))}`)
       .join("\n");
     fs.writeFileSync(file("cmd"), exports ? `${exports}\n${command}` : command);

@@ -1,0 +1,757 @@
+/**
+ * Igor's session layer (docs/agent-runtime-design.md, "会话层"): one agent's
+ * conversation — its session file, model, tools, modules and queues — and the
+ * life of a run around the agent loop: system prompt patches, automatic
+ * retries, compaction, the turn limit and budgets, and the run report.
+ *
+ * Commands keep the names and results of pi's RPC mode (prompt, abort,
+ * get_state, get_entries, …), so the bridge talks to Igor as it talks to pi.
+ */
+import fs from "node:fs";
+
+import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
+
+import type { IgorConfig, IgorConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/igor-protocol";
+import * as compaction from "./compaction";
+import type { LlmEvent, ModelGateway } from "./llm";
+import { runLoop, type LoopEvent, type LoopHooks, type ToolCallInfo } from "./loop";
+import { addUsage, EMPTY_USAGE, messageText, type AgentMessage, type CustomMessage } from "./messages";
+import type { HostClient, IgorModule, ModuleContext, ModuleFactory, ModuleSession } from "./modules/types";
+import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from "./prompt";
+import { SessionFile, type SessionEntry } from "./session-file";
+import { readIgorSettings, type IgorSettings } from "./settings";
+import { expandSkillCommand, loadSkills, type Skill } from "./skills";
+import { createBuiltinTools } from "./tools/index";
+import { DEFAULT_IMAGE_LIMITS, type ImageResizeLimits, type TerminalBackend, type ToolContext, type ToolDef, type ToolResult } from "./tools/types";
+
+type Json = Record<string, unknown>;
+type ThinkingLevel = NonNullable<IgorConfig["thinking"]>;
+
+/** pi's default thinking level. */
+const DEFAULT_THINKING: ThinkingLevel = "medium";
+
+export interface SessionDeps {
+  gateway: ModelGateway;
+  host: HostClient;
+  /** Events for the server, pi-shaped. */
+  emit(event: Json): void;
+  terminal: TerminalBackend;
+  modules?: ModuleFactory[];
+  log?(message: string): void;
+  /** Transform the context sent to the model (screenshot pruning). */
+  transformContext?(messages: AgentMessage[]): AgentMessage[];
+  /** Resize a new image for the model; default: unchanged. */
+  normalizeImage?(image: ImageContent, limits: ImageResizeLimits): Promise<ImageContent>;
+  /** Sleep that the run's abort cuts short (tests replace it). */
+  sleep?(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+export type PromptDisposition = "started" | "queued";
+
+interface Queued {
+  message: AgentMessage;
+  /** The user's text, shown in the queue list (user prompts only). */
+  text?: string;
+}
+
+const sleepFor = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal.aborted) return resolve();
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => {
+    clearTimeout(timer);
+    resolve();
+  }, { once: true });
+});
+
+function matches(pattern: string, name: string): boolean {
+  if (!pattern.includes("*")) return pattern === name;
+  const regex = new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+  return regex.test(name);
+}
+
+const PRESETS: Record<string, string[]> = {
+  terminal: ["read", "bash", "edit", "write"],
+  readonly: ["read", "grep", "find", "ls", "screenshot"],
+};
+
+/**
+ * The tools an agent gets, with pi's `--tools` rules: a preset or list is an
+ * allowlist with `*` patterns; MCP tools stay unless an entry starts with `mcp__`.
+ */
+export function selectTools(all: ToolDef[], selection: IgorConfig["tools"]): ToolDef[] {
+  if (!selection || ("preset" in selection && selection.preset === "full")) return all;
+  const names = "preset" in selection ? PRESETS[selection.preset] ?? [] : selection.custom;
+  const filtersMcp = names.some((name) => name.startsWith("mcp__"));
+  return all.filter((tool) => {
+    if (tool.name.startsWith("mcp__") && !filtersMcp) return true;
+    return names.some((pattern) => matches(pattern, tool.name));
+  });
+}
+
+export class AgentSession implements ModuleSession {
+  private config: IgorConfig;
+  private file!: SessionFile;
+  private readonly context: AgentMessage[] = [];
+  private model: Model<Api> | null = null;
+  private thinking: ThinkingLevel = DEFAULT_THINKING;
+  private readonly builtins: ToolDef[];
+  private modules: IgorModule[] = [];
+  private skills: Skill[] = [];
+  private sections: Record<string, string> = {};
+  private steering: Queued[] = [];
+  private followUps: Queued[] = [];
+  private run: { controller: AbortController; done: Promise<void> } | null = null;
+  private entryIds = new WeakMap<object, string>();
+  private settingsCache: IgorSettings;
+  private budget: RunBudget | null = null;
+  private runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop" as RunStopReason, errorMessage: undefined as string | undefined };
+
+  constructor(config: IgorConfig, private readonly deps: SessionDeps) {
+    this.config = config;
+    this.builtins = createBuiltinTools();
+    this.settingsCache = readIgorSettings(config.paths.igorDir);
+  }
+
+  // --- setup -----------------------------------------------------------------
+
+  async init() {
+    const { session, paths, cwd } = this.config;
+    this.file = session.mode === "open" && session.file && fs.existsSync(session.file)
+      ? SessionFile.open(session.file)
+      : session.mode === "new"
+        ? SessionFile.create(paths.sessionDir, cwd)
+        : SessionFile.continueRecent(paths.sessionDir, cwd);
+    const context: ModuleContext = { config: this.config, host: this.deps.host, session: this, log: (message) => this.log(message), gateway: this.deps.gateway };
+    this.modules = (this.deps.modules ?? []).map((factory) => {
+      try {
+        return factory(context);
+      } catch (error) {
+        this.moduleError("init", error);
+        return null;
+      }
+    }).filter((mod): mod is IgorModule => mod !== null);
+    await this.loadConversation();
+  }
+
+  /** Read the conversation from the session file and settle the model and thinking level. */
+  private async loadConversation() {
+    const projection = this.file.projection();
+    this.context.splice(0, this.context.length, ...projection.messages);
+    const wanted = this.config.model ?? (projection.model ? { provider: projection.model.provider, id: projection.model.modelId } : undefined);
+    this.model = null;
+    if (wanted) {
+      const { model, available } = await this.deps.gateway.getModel(wanted.provider, wanted.id).catch(() => ({ model: null, available: false }));
+      if (model && available) this.model = model;
+    }
+    const thinking = (this.config.thinking ?? projection.thinkingLevel ?? DEFAULT_THINKING) as ThinkingLevel;
+    this.thinking = this.model ? (clampThinkingLevel(this.model, thinking) as ThinkingLevel) : thinking;
+    // A new session records its model and thinking level so it reopens with them (pi does too).
+    if (!this.file.entries().length) {
+      if (this.model) this.file.appendModelChange(this.model.provider, this.model.id);
+      this.file.appendThinkingLevelChange(this.thinking);
+    }
+    for (const mod of this.modules) this.safe(mod, () => mod.onSessionStart?.());
+  }
+
+  private log(message: string) {
+    this.deps.log?.(message);
+  }
+
+  private settings(): IgorSettings {
+    this.settingsCache = readIgorSettings(this.config.paths.igorDir);
+    return this.settingsCache;
+  }
+
+  private moduleError(mod: string, error: unknown) {
+    this.deps.emit({ type: "module_error", mod, error: error instanceof Error ? error.message : String(error) });
+  }
+
+  private safe(mod: IgorModule, run: () => void) {
+    try {
+      run();
+    } catch (error) {
+      this.moduleError(mod.name, error);
+    }
+  }
+
+  // --- what modules see ---------------------------------------------------------
+
+  get id(): string {
+    return this.file.id;
+  }
+
+  get messages(): readonly AgentMessage[] {
+    return this.context;
+  }
+
+  appendCustomEntry(customType: string, data: unknown) {
+    const entry = this.file.appendCustom(customType, data);
+    this.deps.emit({ type: "entry_appended", entry });
+  }
+
+  async complete(request: { systemPrompt: string; prompt: string; maxTokens?: number; signal?: AbortSignal }): Promise<string> {
+    const model = this.requireModel();
+    const stream = this.deps.gateway.stream(model, {
+      systemPrompt: request.systemPrompt,
+      messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }],
+    }, { maxTokens: request.maxTokens, sessionId: `${this.file.id}-review` }, request.signal ?? new AbortController().signal);
+    const message = await stream.result();
+    if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage ?? "request failed");
+    return message.content.filter((block): block is TextContent => block.type === "text").map((block) => block.text).join("");
+  }
+
+  notify(level: "info" | "warning" | "error", message: string) {
+    this.deps.emit({ type: "notice", level, message });
+  }
+
+  // --- tools, prompt ------------------------------------------------------------
+
+  private allTools(): ToolDef[] {
+    const tools = [...this.builtins];
+    for (const mod of this.modules) {
+      try {
+        tools.push(...(mod.tools?.() ?? []));
+      } catch (error) {
+        this.moduleError(mod.name, error);
+      }
+    }
+    const seen = new Set<string>();
+    return tools.filter((tool) => !seen.has(tool.name) && seen.add(tool.name));
+  }
+
+  private activeTools(): ToolDef[] {
+    return selectTools(this.allTools(), this.config.tools);
+  }
+
+  /** Recompute the prompt sections (a run starts): skills, context files, mod sections. */
+  private async refreshSections() {
+    const { config } = this;
+    this.skills = loadSkills({ igorDir: config.paths.igorDir, dirs: config.skills.dirs, installed: config.skills.installed }).skills;
+    const moduleSections: Record<string, string | null> = {};
+    for (const mod of this.modules) {
+      try {
+        Object.assign(moduleSections, (await mod.promptSections?.()) ?? {});
+      } catch (error) {
+        this.moduleError(mod.name, error);
+      }
+    }
+    const igorDir = config.paths.igorDir;
+    const instructions = config.instructions?.text.trim() ? config.instructions : undefined;
+    this.sections = buildSections({
+      customPrompt: instructions?.mode === "replace" ? instructions.text : readPromptFile(igorDir, "SYSTEM.md"),
+      appendPrompt: instructions?.mode === "append" ? instructions.text : readPromptFile(igorDir, "APPEND_SYSTEM.md"),
+      tools: this.activeTools(),
+      contextFiles: config.contextFiles ? loadContextFiles(igorDir, config.cwd) : [],
+      skills: this.skills,
+      cwd: config.cwd,
+      sections: moduleSections,
+    });
+  }
+
+  private requireModel(): Model<Api> {
+    if (!this.model) throw new Error("没有可用的模型：请先选择模型并配置 API Key。");
+    return this.model;
+  }
+
+  private imageLimits(): ImageResizeLimits {
+    const resize = (this.model as { inputLimits?: { images?: { resize?: Partial<ImageResizeLimits> } } } | null)?.inputLimits?.images?.resize;
+    return { ...DEFAULT_IMAGE_LIMITS, ...(resize ?? {}) };
+  }
+
+  private toolContext(signal: AbortSignal, onUpdate: (partial: ToolResult) => void): ToolContext {
+    const { config } = this;
+    const env: Record<string, string> = {
+      IGOR_SESSION_ID: this.file.id,
+      IGOR_SESSION_FILE: this.file.file,
+      IGOR_PROVIDER: this.model?.provider ?? "",
+      IGOR_MODEL: this.model?.id ?? "",
+      IGOR_REASONING_LEVEL: this.thinking,
+    };
+    if (config.desktop.display) env.DISPLAY = config.desktop.display;
+    fs.mkdirSync(config.paths.tmp, { recursive: true, mode: 0o700 });
+    return {
+      cwd: config.cwd,
+      signal,
+      onUpdate,
+      env,
+      tmpDir: config.paths.tmp,
+      tmpDirShown: config.boundary.sandbox ? "/tmp" : config.paths.tmp,
+      terminal: this.deps.terminal,
+      modelAcceptsImages: Boolean(this.model?.input.includes("image")),
+      imageLimits: this.imageLimits(),
+    };
+  }
+
+  // --- events -------------------------------------------------------------------
+
+  private queueUpdate() {
+    this.deps.emit({
+      type: "queue_update",
+      steering: this.steering.filter((item) => item.text !== undefined).map((item) => item.text!),
+      followUp: this.followUps.filter((item) => item.text !== undefined).map((item) => item.text!),
+    });
+  }
+
+  /** Persist a finished message, so it is on disk before anyone hears of it. */
+  private persist(message: AgentMessage) {
+    if (message.role === "compactionSummary" || message.role === "branchSummary") return;
+    const id = this.file.appendMessage(message);
+    this.entryIds.set(message, id);
+  }
+
+  private async onLoopEvent(event: LoopEvent) {
+    switch (event.type) {
+      case "message_end":
+        this.persist(event.message);
+        if (event.message.role === "assistant") addUsage(this.runState.usage, event.message.usage);
+        this.deps.emit({ type: "message_end", message: event.message });
+        break;
+      case "message_start":
+        this.deps.emit({ type: "message_start", message: event.message });
+        break;
+      case "message_update":
+        this.deps.emit({ type: "message_update", assistantMessageEvent: event.assistantMessageEvent });
+        break;
+      case "turn_end":
+        this.deps.emit({ type: "turn_end" });
+        break;
+      case "agent_end":
+        this.deps.emit({ type: "agent_end" });
+        break;
+      case "tool_execution_update":
+        this.deps.emit({ ...event, partialResult: { content: event.partialResult.content, details: event.partialResult.details } });
+        break;
+      case "tool_execution_end":
+        this.deps.emit({ ...event, result: { content: event.result.content, details: event.result.details } });
+        break;
+      default:
+        this.deps.emit(event as Json);
+    }
+    for (const mod of this.modules) this.safe(mod, () => mod.onEvent?.(event));
+  }
+
+  // --- runs -----------------------------------------------------------------------
+
+  get running(): boolean {
+    return this.run !== null;
+  }
+
+  private takeQueue(queue: Queued[], mode: "all" | "one-at-a-time"): AgentMessage[] {
+    const taken = mode === "all" ? queue.splice(0) : queue.splice(0, 1);
+    if (taken.length) this.queueUpdate();
+    return taken.map((item) => item.message);
+  }
+
+  private hooks(signal: AbortSignal): LoopHooks {
+    let requests = 0;
+    return {
+      tools: () => this.activeTools(),
+      model: () => this.requireModel(),
+      stream: (context, abort) => {
+        const model = this.requireModel();
+        return this.deps.gateway.stream(model, context, {
+          sessionId: this.file.id,
+          ...(model.reasoning && this.thinking !== "off" ? { reasoning: this.thinking } : {}),
+        }, abort);
+      },
+      transformContext: (messages) => {
+        let visible = this.deps.transformContext ? this.deps.transformContext(messages) : messages;
+        if (this.settingsCache.images.blockImages) visible = withoutImages(visible);
+        return visible;
+      },
+      beforeRequest: async (messages) => {
+        // Between turns: compact when the context grew past the threshold (pi does it too).
+        if (requests++ > 0) await this.compactIfNeeded("threshold", signal);
+        const update = systemUpdate(messages, this.sections, this.activeTools());
+        return update ? [update] : [];
+      },
+      beforeToolCall: async (call, abort) => {
+        for (const mod of this.modules) {
+          if (!mod.beforeToolCall) continue;
+          try {
+            const blocked = await mod.beforeToolCall(call, abort);
+            if (blocked) return blocked;
+          } catch (error) {
+            // A failing check blocks the call rather than letting it through (as pi does).
+            this.moduleError(mod.name, error);
+            return { block: true, reason: `The call was blocked: ${(error as Error).message}` };
+          }
+        }
+        return undefined;
+      },
+      afterToolCall: async (call: ToolCallInfo, result, isError) => {
+        let current: Partial<ToolResult> & { isError?: boolean } | undefined;
+        for (const mod of this.modules) {
+          if (!mod.afterToolCall) continue;
+          try {
+            const override = await mod.afterToolCall(call, { ...result, ...current }, current?.isError ?? isError);
+            if (override) current = { ...current, ...override };
+          } catch (error) {
+            this.moduleError(mod.name, error);
+          }
+        }
+        return current;
+      },
+      finishTurn: async (message) => {
+        this.runState.turns++;
+        if (message.stopReason === "error" || message.stopReason === "aborted") return undefined;
+        const limit = this.config.limits.maxTurnsPerRun;
+        if (limit && this.runState.turns >= limit && message.content.some((block) => block.type === "toolCall")) {
+          this.runState.stopReason = "max_turns";
+          return "end";
+        }
+        const { budget } = this;
+        if (budget && ((budget.maxTokens && this.runState.usage.totalTokens >= budget.maxTokens)
+          || (budget.maxCost && this.runState.usage.cost.total >= budget.maxCost))) {
+          this.runState.stopReason = "budget";
+          return "end";
+        }
+        return undefined;
+      },
+      pollSteering: () => this.takeQueue(this.steering, this.settingsCache.steeringMode),
+      pollFollowUp: () => this.takeQueue(this.followUps, this.settingsCache.followUpMode),
+      toolContext: (_id, abort, onUpdate) => this.toolContext(abort, onUpdate),
+      emit: (event) => this.onLoopEvent(event),
+    };
+  }
+
+  /** Start a run with these messages; resolves when it has settled. */
+  private startRun(prompts: AgentMessage[], budget?: RunBudget): Promise<void> {
+    const controller = new AbortController();
+    this.budget = budget ?? null;
+    this.runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop", errorMessage: undefined };
+    const done = this.execute(prompts, controller).finally(() => {
+      this.run = null;
+    });
+    this.run = { controller, done };
+    return done;
+  }
+
+  private async execute(prompts: AgentMessage[], controller: AbortController) {
+    const { signal } = controller;
+    const settings = this.settings();
+    let attempt = 0;
+    let overflowRecovered = false;
+    try {
+      this.requireModel();
+      await this.compactIfNeeded("threshold", signal);
+      for (const mod of this.modules) {
+        try {
+          await mod.beforeRun?.();
+        } catch (error) {
+          this.moduleError(mod.name, error);
+        }
+      }
+      await this.refreshSections();
+      // The system prompt (or its patch) comes before the prompt, as pi orders its starting messages.
+      const update = systemUpdate(this.context, this.sections, this.activeTools());
+      let next = update ? [update, ...prompts] : prompts;
+      for (;;) {
+        await runLoop(this.context, next, this.hooks(signal), signal);
+        next = [];
+        if (signal.aborted) break;
+        const last = this.lastAssistant();
+        if (!last || this.runState.stopReason !== "stop") break;
+
+        if (last.stopReason === "error" && this.model && isContextOverflow(last, this.model.contextWindow)) {
+          if (overflowRecovered) {
+            this.deps.emit({ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false, errorMessage: "Context overflow recovery failed after one compact-and-retry attempt." });
+            break;
+          }
+          overflowRecovered = true;
+          this.hide(last);
+          if (await this.compactNow("overflow", signal, true)) continue;
+          break;
+        }
+        if (last.stopReason === "error" && settings.retry.enabled && isRetryableAssistantError(last)) {
+          if (attempt >= settings.retry.maxRetries) {
+            this.deps.emit({ type: "auto_retry_end", success: false, attempt, finalError: last.errorMessage });
+            break;
+          }
+          attempt++;
+          const delayMs = Math.min(settings.retry.baseDelayMs * 2 ** (attempt - 1), settings.retry.maxAgentDelayMs);
+          this.deps.emit({ type: "auto_retry_start", attempt, maxAttempts: settings.retry.maxRetries, delayMs, errorMessage: last.errorMessage });
+          this.hide(last);
+          await (this.deps.sleep ?? sleepFor)(delayMs, signal);
+          if (signal.aborted) {
+            this.deps.emit({ type: "auto_retry_end", success: false, attempt, finalError: "Retry cancelled" });
+            break;
+          }
+          continue;
+        }
+        if (attempt > 0 && last.stopReason !== "error") {
+          this.deps.emit({ type: "auto_retry_end", success: true, attempt });
+          attempt = 0;
+        }
+        await this.compactIfNeeded("threshold", signal);
+        // Messages queued while the run was finishing.
+        const queued = [...this.takeQueue(this.steering, "all"), ...this.takeQueue(this.followUps, settings.followUpMode)];
+        if (queued.length) {
+          next = queued;
+          continue;
+        }
+        break;
+      }
+    } catch (error) {
+      this.runState.stopReason = "error";
+      this.runState.errorMessage = error instanceof Error ? error.message : String(error);
+      this.deps.emit({ type: "notice", level: "error", message: this.runState.errorMessage });
+    } finally {
+      const last = this.lastAssistant();
+      const aborted = signal.aborted;
+      if (aborted) this.runState.stopReason = "aborted";
+      else if (this.runState.stopReason === "stop" && last?.stopReason === "error") {
+        this.runState.stopReason = "error";
+        this.runState.errorMessage = last.errorMessage;
+      }
+      const report: RunReport = {
+        sessionId: this.file.id,
+        turns: this.runState.turns,
+        usage: this.runState.usage,
+        lastAssistantText: last ? messageText(last).trim() || null : null,
+        stopReason: this.runState.stopReason,
+        ...(this.runState.errorMessage ? { errorMessage: this.runState.errorMessage } : {}),
+      };
+      this.deps.emit({ type: "agent_settled", aborted, report });
+    }
+  }
+
+  private lastAssistant(): AssistantMessage | null {
+    for (let i = this.context.length - 1; i >= 0; i--) {
+      const message = this.context[i];
+      if (message.role === "assistant") return message;
+    }
+    return null;
+  }
+
+  /** Take a failed reply out of the model's context (it stays in the session file). */
+  private hide(message: AssistantMessage) {
+    const index = this.context.lastIndexOf(message);
+    if (index !== -1) this.context.splice(index, 1);
+    const id = this.entryIds.get(message);
+    if (id) {
+      try {
+        this.file.appendContextEdit(id, null);
+      } catch (error) {
+        this.log(`could not hide a failed reply: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  // --- compaction -------------------------------------------------------------------
+
+  private async compactIfNeeded(reason: "threshold", signal: AbortSignal) {
+    const settings = this.settingsCache;
+    if (!settings.compaction.enabled || !this.model) return;
+    // pi's check: the projected context, which sees context edits (hidden retries).
+    const tokens = compaction.projectedContextTokens(this.file.projection().entries);
+    if (!compaction.shouldCompact(tokens, this.model.contextWindow, settings.compaction)) return;
+    await this.compactNow(reason, signal, false);
+  }
+
+  /** Summarize older messages into a compaction entry; returns whether it happened. */
+  private async compactNow(reason: "threshold" | "overflow" | "manual", signal: AbortSignal, willRetry: boolean, customInstructions?: string): Promise<boolean> {
+    const settings = this.settingsCache.compaction;
+    const preparation = compaction.prepareCompaction(this.file.projection().entries, settings);
+    if (!preparation) return false;
+    this.deps.emit({ type: "compaction_start", reason });
+    try {
+      const model = this.requireModel();
+      const result = await compaction.compact(preparation, async (request) => {
+        const stream = this.deps.gateway.stream(model, request, {
+          cacheRetention: "none",
+          maxTokens: request.maxTokens,
+          ...(model.reasoning && this.thinking !== "off" ? { reasoning: this.thinking } : {}),
+        }, request.signal ?? signal);
+        return stream.result();
+      }, { customInstructions, signal });
+      this.file.appendCompaction({ ...result, systemMessage: getCurrentSystemMessage(this.context as never) });
+      this.context.splice(0, this.context.length, ...this.file.projection().messages);
+      this.deps.emit({ type: "compaction_end", reason, result: { summary: result.summary, tokensBefore: result.tokensBefore }, aborted: false, willRetry });
+      return true;
+    } catch (error) {
+      this.deps.emit({ type: "compaction_end", reason, aborted: signal.aborted, willRetry: false, errorMessage: (error as Error).message });
+      return false;
+    }
+  }
+
+  // --- commands (pi's RPC names) -----------------------------------------------------
+
+  private userMessage(text: string, images: ImageContent[] = []): AgentMessage {
+    return { role: "user", content: [{ type: "text", text }, ...images] as (TextContent | ImageContent)[], timestamp: Date.now() };
+  }
+
+  async prompt(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp" | undefined, budget?: RunBudget): Promise<PromptDisposition> {
+    const expanded = expandSkillCommand(text, this.skills.length ? this.skills : loadSkills({
+      igorDir: this.config.paths.igorDir, dirs: this.config.skills.dirs, installed: this.config.skills.installed,
+    }).skills);
+    const normalized = await this.normalizeImages(images ?? []);
+    const message = this.userMessage(expanded, normalized);
+    if (this.run) {
+      if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
+      (behavior === "steer" ? this.steering : this.followUps).push({ message, text });
+      this.queueUpdate();
+      return "queued";
+    }
+    this.requireModel();
+    void this.startRun([message], budget);
+    return "started";
+  }
+
+  private async normalizeImages(images: ImageContent[]): Promise<ImageContent[]> {
+    if (!images.length || !this.deps.normalizeImage || !this.settingsCache.images.autoResize) return images;
+    const limits = this.imageLimits();
+    return Promise.all(images.map((image) => this.deps.normalizeImage!(image, limits).catch(() => image)));
+  }
+
+  /**
+   * Add messages for the app (group messages), as pi's sendMessage:
+   * `context` — idle: stored at once; working: steered in.
+   * `followUp` — idle: starts a run; working: after the current run.
+   */
+  inject(messages: InjectedMessage[], deliver: InjectDelivery) {
+    const custom: CustomMessage[] = messages.map((message) => ({
+      role: "custom",
+      customType: message.customType,
+      content: message.content as CustomMessage["content"],
+      display: message.display,
+      details: message.details,
+      timestamp: Date.now(),
+    }));
+    if (this.run) {
+      (deliver === "followUp" ? this.followUps : this.steering).push(...custom.map((message) => ({ message })));
+      return;
+    }
+    if (deliver === "followUp") {
+      void this.startRun(custom);
+      return;
+    }
+    for (const message of custom) {
+      this.deps.emit({ type: "message_start", message });
+      this.persist(message);
+      this.context.push(message);
+      this.deps.emit({ type: "message_end", message });
+    }
+  }
+
+  async abort() {
+    const run = this.run;
+    if (!run) return;
+    run.controller.abort();
+    await run.done.catch(() => {});
+  }
+
+  clearQueue() {
+    this.steering = [];
+    this.followUps = [];
+    this.queueUpdate();
+  }
+
+  async newSession() {
+    await this.abort();
+    this.clearQueue();
+    this.file = SessionFile.create(this.config.paths.sessionDir, this.config.cwd);
+    await this.loadConversation();
+  }
+
+  async setModel(provider: string, modelId: string): Promise<Model<Api>> {
+    const { model, available } = await this.deps.gateway.getModel(provider, modelId);
+    if (!model) throw new Error(`Model ${provider}/${modelId} not found`);
+    if (!available) throw new Error(`No API key for ${provider}`);
+    this.model = model;
+    this.file.appendModelChange(provider, modelId);
+    const clamped = clampThinkingLevel(model, this.thinking) as ThinkingLevel;
+    if (clamped !== this.thinking) this.setThinkingLevel(clamped);
+    return model;
+  }
+
+  setThinkingLevel(level: ThinkingLevel) {
+    this.thinking = this.model ? (clampThinkingLevel(this.model, level) as ThinkingLevel) : level;
+    this.file.appendThinkingLevelChange(this.thinking);
+  }
+
+  async compact(customInstructions?: string) {
+    if (this.run) await this.abort();
+    const controller = new AbortController();
+    await this.compactNow("manual", controller.signal, false, customInstructions);
+  }
+
+  configure(patch: IgorConfigPatch) {
+    this.config = { ...this.config, ...patch };
+  }
+
+  state(): Json {
+    return {
+      sessionFile: this.file.file,
+      sessionId: this.file.id,
+      model: this.model,
+      thinkingLevel: this.thinking,
+      isStreaming: this.running,
+    };
+  }
+
+  entries(since?: string): { entries: SessionEntry[]; leafId: string | null } {
+    return { entries: this.file.entriesSince(since), leafId: this.file.leafId };
+  }
+
+  /** Totals of the whole session file, as pi's get_session_stats reports them. */
+  sessionStats(): Json {
+    let tokens = 0;
+    let cost = 0;
+    for (const entry of this.file.entries()) {
+      if (entry.type === "message" && entry.message.role === "assistant") {
+        tokens += entry.message.usage?.totalTokens ?? 0;
+        cost += entry.message.usage?.cost?.total ?? 0;
+      }
+    }
+    const window = this.model?.contextWindow ?? 0;
+    const used = compaction.contextTokens(this.context);
+    return {
+      sessionId: this.file.id,
+      sessionFile: this.file.file,
+      tokens: { total: tokens },
+      cost,
+      contextUsage: { tokens: used, contextWindow: window, percent: window ? (used / window) * 100 : null },
+    };
+  }
+
+  lastAssistantText(): string | null {
+    const last = this.lastAssistant();
+    return last ? messageText(last).trim() || null : null;
+  }
+
+  async availableModels() {
+    return { models: await this.deps.gateway.listModels(true) };
+  }
+
+  async dispose() {
+    await this.abort();
+    for (const mod of this.modules) {
+      try {
+        await mod.dispose?.();
+      } catch {
+        /* closing anyway */
+      }
+    }
+  }
+}
+
+/** Images replaced by a note (settings.json `images.blockImages`, as pi does it). */
+function withoutImages(messages: AgentMessage[]): AgentMessage[] {
+  const NOTE = "Image reading is disabled.";
+  return messages.map((message) => {
+    if (message.role !== "user" && message.role !== "toolResult") return message;
+    if (!Array.isArray(message.content) || !message.content.some((block) => block.type === "image")) return message;
+    const content: (TextContent | ImageContent)[] = [];
+    for (const block of message.content) {
+      const next = block.type === "image" ? ({ type: "text", text: NOTE } as TextContent) : block;
+      const previous = content[content.length - 1];
+      if (next.type === "text" && next.text === NOTE && previous?.type === "text" && previous.text === NOTE) continue;
+      content.push(next);
+    }
+    return { ...message, content } as AgentMessage;
+  });
+}
+
+export type { LlmEvent };

@@ -5,6 +5,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 export interface NodeEntry {
   entry: string;
@@ -12,15 +13,24 @@ export interface NodeEntry {
   nodeArgs: string[];
 }
 
+/**
+ * tsx's loader by absolute URL: the child runs in the agent's working
+ * directory, where `--import tsx` would not resolve.
+ */
+function tsxLoader(): string[] {
+  const loader = path.join(process.cwd(), "node_modules", "tsx", "dist", "loader.mjs");
+  return ["--import", fs.existsSync(loader) ? pathToFileURL(loader).href : "tsx"];
+}
+
 function resolveEntry(name: "worker" | "gateway", override: string | undefined): NodeEntry {
-  if (override) return { entry: override, nodeArgs: override.endsWith(".ts") ? ["--import", "tsx"] : [] };
+  if (override) return { entry: override, nodeArgs: override.endsWith(".ts") ? tsxLoader() : [] };
   const built = path.join(process.cwd(), "build", "igor", `${name}.mjs`);
   const source = path.join(process.cwd(), "igor", `${name}.ts`);
   // Production runs the bundle; development the sources, so an old bundle never runs stale code.
   const production = process.env.NODE_ENV === "production";
   if (fs.existsSync(built) && (production || !fs.existsSync(source))) return { entry: built, nodeArgs: [] };
   if (!fs.existsSync(source)) throw new Error(`Cannot find Igor's ${name} (${built} or ${source}).`);
-  return { entry: source, nodeArgs: ["--import", "tsx"] };
+  return { entry: source, nodeArgs: tsxLoader() };
 }
 
 /** The Igor process run for each agent (igor/worker.ts). ANYWHERE_IGOR_ENTRY overrides. */
