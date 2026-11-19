@@ -153,8 +153,10 @@ carry text injected from web pages or files; the group settings can choose
 another mode or keep each agent's own. Without a usable
 `bwrap` (`npm run desktop:doctor` tells you), the file checks still apply and
 the settings show that commands aren't sandboxed. Apps opened on the desktop
-are never sandboxed, so with a boundary every `open_app` asks first; for real
-isolation still run anywhere as a dedicated user, in a container or a VM.
+are never sandboxed, so with a boundary opening an app asks first (allow it
+once or for the session), except apps you list in the agent's settings, such
+as `firefox`; for real isolation still run anywhere as a dedicated user, in a
+container or a VM.
 
 #### Sandbox
 

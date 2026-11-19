@@ -121,7 +121,7 @@ export interface BoundaryOptions {
 
 function checkBoundary({ rules, sandbox }: BoundaryOptions, toolName: string, input: Record<string, unknown>, cwd: string): BoundaryDecision {
   if (toolName === "bash") return checkCommand(rules, sandbox);
-  if (toolName === "open_app") return checkOpenApp(rules);
+  if (toolName === "open_app") return checkOpenApp(rules, input);
   try {
     return checkFileTool(rules, toolName, input, cwd);
   } catch (error) {
@@ -160,7 +160,8 @@ export function registerApprovals(
   /**
    * Ask the user in the chat. Returns undefined when the dialog was cancelled.
    * `title` replaces the question (boundary approvals), and then there is no
-   * "allow for the session": each such call is asked separately.
+   * "allow for the session" unless `session` says so: out-of-bounds writes
+   * are asked one by one.
    */
   async function askUser(
     ctx: ExtensionContext,
@@ -169,11 +170,12 @@ export function registerApprovals(
     input: Record<string, unknown>,
     note?: string,
     title?: string,
+    session = !title,
   ) {
     // The session grant covers the whole tool, so name the tool, not this call
     // (e.g. "点击", not "右键点击" or "双击").
     const { label } = describeTool(toolName);
-    const options = title ? [ALLOW, DENY] : [ALLOW, allowForSession(label), DENY];
+    const options = session ? [ALLOW, allowForSession(label), DENY] : [ALLOW, DENY];
     const dialog = `${APPROVAL_TITLE_PREFIX}${JSON.stringify({
       title: title ?? (note ? `${note}，请你决定是否允许` : "允许 Agent 执行这个操作吗？"),
       toolCallId,
@@ -197,8 +199,12 @@ export function registerApprovals(
         denied({ toolName, input, by: "boundary", reason: decision.reason });
         return { block: true, reason: decision.reason };
       }
+      if (decision.action === "ask" && decision.session && sessionAllowed.has(toolName)) {
+        record({ toolCallId, toolName, mode: "user", decision: "allow", reason: "本次会话已允许此类操作" });
+        return;
+      }
       if (decision.action === "ask") {
-        const allowed = await askUser(ctx, toolCallId, toolName, input, undefined, decision.title);
+        const allowed = await askUser(ctx, toolCallId, toolName, input, undefined, decision.title, decision.session === true);
         record({ toolCallId, toolName, mode: "user", decision: allowed ? "allow" : "deny", reason: decision.title });
         if (allowed) return;
         denied({ toolName, input, by: "user", reason: decision.title });

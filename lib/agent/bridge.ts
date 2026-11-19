@@ -407,6 +407,7 @@ export class AgentBridge {
           ...agentEnv(profile, paths, this._group),
           ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
           ANYWHERE_AGENT_BOUNDARY: boundary,
+          ANYWHERE_AGENT_ALLOWED_APPS: (profile.allowedApps ?? []).join(","),
           ANYWHERE_AGENT_SANDBOX: boundary !== "off" && sandboxAvailable() ? "1" : "0",
           ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
           ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),

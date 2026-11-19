@@ -17,6 +17,8 @@ import type { BoundaryMode, LaunchWorkspace, WorkspaceAccess } from "./workspace
 
 export interface BoundaryRules {
   mode: BoundaryMode;
+  /** Apps (program names) the user lets this agent open without asking (`open_app`). */
+  allowedApps?: string[];
   /** The agent's workspaces, with real paths. */
   workspaces: Pick<LaunchWorkspace, "name" | "path" | "access">[];
   /** anywhere's state directory (real path): credentials, other agents' sessions. */
@@ -32,8 +34,8 @@ export type Zone =
 
 export type BoundaryDecision =
   | { action: "allow" }
-  /** Ask the user, whatever the approval mode (the title says why). */
-  | { action: "ask"; title: string }
+  /** Ask the user, whatever the approval mode (the title says why); `session`: "allow for the session" is offered. */
+  | { action: "ask"; title: string; session?: boolean }
   /** Refuse; the reason goes to the model. */
   | { action: "deny"; reason: string };
 
@@ -111,7 +113,28 @@ export function checkCommand(rules: BoundaryRules, sandbox: boolean): BoundaryDe
   return { action: "ask", title: "沙箱不可用：这条终端命令不受工作区限制" };
 }
 
-/** GUI apps aren't sandboxed (they need X and D-Bus), so with a boundary each launch needs the user's approval. */
-export function checkOpenApp(rules: BoundaryRules): BoundaryDecision {
-  return rules.mode === "off" ? ALLOW : { action: "ask", title: "打开应用：图形应用不受工作区限制" };
+/**
+ * The program a simple `open_app` command starts ("firefox https://…" →
+ * "firefox"), or null when the command uses shell syntax: open_app runs it
+ * with `sh -c`, so "firefox; rm -rf ~" must never count as starting firefox.
+ */
+export function simpleProgram(command: unknown): string | null {
+  if (typeof command !== "string") return null;
+  const text = command.trim();
+  if (!text || text.length > 1000 || /[;&|<>$`(){}[\]*?!#'"\\\n\r]/.test(text)) return null;
+  const program = text.split(/\s+/)[0];
+  const name = program.split("/").at(-1)!;
+  return /^[A-Za-z0-9._+-]{1,64}$/.test(name) ? name : null;
+}
+
+/**
+ * GUI apps aren't sandboxed (they need X and D-Bus), so with a boundary a
+ * launch needs the user's approval: once per call, or for the rest of the
+ * session, unless the app is on the agent's list of allowed apps.
+ */
+export function checkOpenApp(rules: BoundaryRules, input: Record<string, unknown> = {}): BoundaryDecision {
+  if (rules.mode === "off") return ALLOW;
+  const program = simpleProgram(input.command);
+  if (program && rules.allowedApps?.includes(program)) return ALLOW;
+  return { action: "ask", title: "打开应用：图形应用不受工作区限制", session: true };
 }

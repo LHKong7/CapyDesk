@@ -185,6 +185,8 @@ interface Draft {
   primary: string;
   extra: WorkspaceGrant[];
   boundary: BoundaryMode;
+  /** Apps it may open without asking, comma-separated. */
+  allowedApps: string;
 }
 
 function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
@@ -206,6 +208,7 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     extra: profile.workspaces?.extra ?? [],
     // New agents are kept to their workspaces; existing ones keep what they have.
     boundary: profile.boundary ?? (profile.id ? "off" : "confirm"),
+    allowedApps: (profile.allowedApps ?? []).join(", "),
   };
 }
 
@@ -226,6 +229,7 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     workspaces: draftWorkspaces(draft, base),
     // Always explicit: a new agent without a choice would get "confirm".
     boundary: draft.boundary,
+    allowedApps: draft.allowedApps.split(/[,，\s]+/).map((app) => app.trim()).filter(Boolean),
   };
 }
 
@@ -474,8 +478,20 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
         />
       </Field>
 
-      <Field label="边界" hint={!sandbox && draft.boundary !== "off" ? <SandboxNotice /> : "打开应用不在沙箱里，开启边界后每次打开应用都需要你批准。"}>
+      <Field label="边界" hint={!sandbox && draft.boundary !== "off" ? <SandboxNotice /> : "打开的应用不在沙箱里，开启边界后打开应用需要你批准（可以选“本次会话都允许”）。"}>
         <Choice value={draft.boundary} choices={BOUNDARY_CHOICES} onChange={(value) => set("boundary", value)} />
+        {draft.boundary !== "off" && draft.desktop !== "none" && (
+          <label className="block space-y-1">
+            <span className="text-xs text-zinc-400">不用批准就能打开的应用</span>
+            <input
+              className={`${inputClass} font-mono`}
+              value={draft.allowedApps}
+              placeholder="firefox, thunar"
+              onChange={(e) => set("allowedApps", e.target.value)}
+            />
+            <span className="block text-xs text-zinc-500">只填程序名，用逗号分隔。只有不带分号、管道等 shell 语法的简单命令才算数；这些应用打开后能读写任何地方。</span>
+          </label>
+        )}
       </Field>
 
       <Field

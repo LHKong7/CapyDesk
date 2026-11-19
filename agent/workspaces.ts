@@ -38,6 +38,7 @@ export function boundaryMode(env: NodeJS.ProcessEnv = process.env): BoundaryMode
 export function boundaryRules(env: NodeJS.ProcessEnv = process.env): BoundaryRules {
   return {
     mode: boundaryMode(env),
+    allowedApps: (env.ANYWHERE_AGENT_ALLOWED_APPS ?? "").split(",").map((app) => app.trim()).filter(Boolean),
     workspaces: launchWorkspaces(env).map((workspace) => ({ ...workspace, path: realpathDeep(workspace.path) })),
     stateDir: realpathDeep(env.ANYWHERE_STATE_DIR ?? path.join(process.cwd(), ".anywhere")),
     home: os.homedir(),
@@ -70,7 +71,7 @@ function boundaryGuide(mode: BoundaryMode, sandbox: boolean): string[] {
   lines.push(sandbox
     ? `- Shell commands run in a sandbox: only your writable workspaces and /tmp can be written${mode === "strict" ? ", and HOME is a private directory" : ""}. If a command fails because it must write somewhere else, stop and tell the user which directory it needs, so they can add it as a workspace.`
     : mode === "strict" ? "- Shell commands are not sandboxed here, so each one needs the user's approval." : "- Keep shell commands inside your workspaces too.");
-  lines.push("- Graphical apps aren't bound by workspaces: each open_app needs the user's approval. Change files with the file tools, not with GUI editors.");
+  lines.push("- Graphical apps aren't bound by workspaces, so open_app may need the user's approval. Start apps with a plain command (no shell syntax), and change files with the file tools, not with GUI editors.");
   return lines;
 }
 
