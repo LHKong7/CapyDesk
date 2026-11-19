@@ -301,6 +301,8 @@ export type GroupClientMessage =
   | { type: "group_post"; groupId: string; text: string; images?: ImageContent[] }
   /** Stop every member's work in the group. */
   | { type: "group_stop"; groupId: string }
+  /** "新话题": reset every member's group conversation; later messages only. */
+  | { type: "group_new_topic"; requestId: string; groupId: string }
   /** Messages before `before` (a seq), for scrolling back. */
   | { type: "load_group_history"; requestId: string; groupId: string; before: number };
 

@@ -353,6 +353,17 @@ export class AgentRegistry implements AgentHub {
           return { name: workspace.name, path: workspace.path };
         }
       },
+      startOver: async (group, agentId) => {
+        const id = memberInstanceId(group.id, agentId);
+        this.cancelWait(id);
+        const trash = () => {
+          const trashed = new GroupStore(this.stateDir).trashSessions(group.id, agentId);
+          if (trashed) this.log(`new topic in group ${group.id}: sessions of ${agentId} moved to ${trashed}`);
+        };
+        const bridge = this.bridges.get(id);
+        if (bridge) await bridge.startOver(trash);
+        else trash();
+      },
       deleteGroupWorkspace: (id) => {
         const users = this.workspaceUsers(id);
         if (users.length) {
@@ -559,6 +570,7 @@ export class AgentRegistry implements AgentHub {
       case "create_group":
       case "update_group":
       case "delete_group":
+      case "group_new_topic":
       case "load_group_history": {
         const { requestId } = message;
         try {
@@ -752,7 +764,7 @@ export class AgentRegistry implements AgentHub {
   }
 
   private async groupRequest(
-    message: Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "load_group_history" }>,
+    message: Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "group_new_topic" | "load_group_history" }>,
   ): Promise<unknown> {
     switch (message.type) {
       case "create_group": {
@@ -767,6 +779,9 @@ export class AgentRegistry implements AgentHub {
       case "delete_group":
         await this.groups.delete(message.groupId, { deleteWorkspace: message.deleteWorkspace === true });
         this.broadcastWorkspaces();
+        return {};
+      case "group_new_topic":
+        await this.groups.newTopic(message.groupId);
         return {};
       case "load_group_history":
         return this.groups.history(message.groupId, message.before);

@@ -67,6 +67,11 @@ export interface GroupProfile {
    * injected from pages and files; "inherit": each agent's own mode.
    */
   boundary?: GroupBoundary;
+  /**
+   * The "新话题" message that started the current topic (a seq): members get
+   * only what comes after it, and their sessions started over there.
+   */
+  topicSince?: number;
   createdAt: number;
 }
 
@@ -82,8 +87,8 @@ export function memberBoundary(group: Pick<GroupProfile, "boundary">, own: Bound
   return BOUNDARY_RANK[agent] >= BOUNDARY_RANK.confirm ? agent : "confirm";
 }
 
-/** A group as edited in the browser (the server keeps `workspaceCreated`). */
-export type GroupInput = Omit<GroupProfile, "id" | "createdAt" | "workspaceCreated">;
+/** A group as edited in the browser (the server keeps `workspaceCreated` and `topicSince`). */
+export type GroupInput = Omit<GroupProfile, "id" | "createdAt" | "workspaceCreated" | "topicSince">;
 
 export interface GroupImage {
   url: string;
@@ -108,6 +113,8 @@ export interface GroupMessage {
   instance?: string;
   /** For member messages: what the run that produced it used. */
   usage?: RunUsage;
+  /** A system message that starts a new topic ("新话题"). */
+  topic?: boolean;
 }
 
 /** Tokens and US dollars one run (or one round) used, from pi's session stats. */
@@ -285,6 +292,7 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     ...(input.memberWorkspaces === true ? { memberWorkspaces: true } : {}),
     ...(skills.length ? { skills } : {}),
     ...(input.boundary ? { boundary: input.boundary as GroupBoundary } : {}),
+    ...(Number.isInteger(input.topicSince) && (input.topicSince as number) > 0 ? { topicSince: input.topicSince as number } : {}),
     createdAt: typeof input.createdAt === "number" && Number.isFinite(input.createdAt) ? input.createdAt : Date.now(),
   };
 }

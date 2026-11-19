@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, ChevronRight, ImagePlus, Loader2, Monitor, Settings2, Square, Users, X } from "lucide-react";
+import { ArrowUp, ChevronRight, ImagePlus, Loader2, MessageSquarePlus, Monitor, Settings2, Square, Users, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -41,6 +41,7 @@ export function GroupChat({
   connected,
   onPost,
   onStop,
+  onNewTopic,
   onOpenSettings,
   onOpenMember,
   onLoadEarlier,
@@ -54,6 +55,8 @@ export function GroupChat({
   connected: boolean;
   onPost: (text: string, images: ImageContent[]) => boolean;
   onStop: () => void;
+  /** "新话题": every member's group conversation starts over. */
+  onNewTopic: () => Promise<void>;
   onOpenSettings: () => void;
   /** Open a member's work in this group ("查看工作过程"). */
   onOpenMember: (agentId: string) => void;
@@ -73,6 +76,17 @@ export function GroupChat({
   const scroller = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [topic, setTopic] = useState<{ busy: boolean; error?: string } | null>(null);
+  const startTopic = async () => {
+    setTopic({ busy: true });
+    try {
+      await onNewTopic();
+      setTopic(null);
+      setStick(true);
+    } catch (error) {
+      setTopic({ busy: false, error: (error as Error).message });
+    }
+  };
   const messages = useMemo(() => view?.messages ?? [], [view?.messages]);
   const lastSeq = messages.at(-1)?.seq;
   /** What each round's answers (among the loaded messages) used together. */
@@ -130,6 +144,9 @@ export function GroupChat({
               <Square className="size-4 fill-current" />
             </IconButton>
           )}
+          <IconButton title="新话题" onClick={() => setTopic(topic ? null : { busy: false })}>
+            <MessageSquarePlus className="size-4" />
+          </IconButton>
           <IconButton title="群设置" onClick={onOpenSettings}>
             <Settings2 className="size-4" />
           </IconButton>
@@ -140,6 +157,20 @@ export function GroupChat({
           )}
         </div>
       </header>
+      {topic && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/10 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">
+          <span className="min-w-0 flex-1">
+            开始新话题？所有成员停止工作，群里的会话重新开始：之前的消息仍然显示，但不再发给成员。群工作区和群笔记保留。
+            {topic.error && <span className="text-red-300"> {topic.error}</span>}
+          </span>
+          <button type="button" disabled={topic.busy || !connected} onClick={() => void startTopic()} className="rounded-md bg-sky-500 px-2.5 py-1 font-medium text-zinc-950 disabled:opacity-50">
+            {topic.busy ? "正在重置…" : "开始新话题"}
+          </button>
+          <button type="button" disabled={topic.busy} onClick={() => setTopic(null)} className="rounded-md px-2.5 py-1 text-zinc-400 hover:bg-white/5 hover:text-zinc-200">
+            取消
+          </button>
+        </div>
+      )}
 
       <div
         ref={scroller}
@@ -208,6 +239,18 @@ function GroupMessageView({ message, agent, onOpenMember }: {
   agent?: AgentSummary;
   onOpenMember: (agentId: string) => void;
 }) {
+  if (message.from === "system" && message.topic) {
+    return (
+      <div className="space-y-1 py-1">
+        <div className="flex items-center gap-3 text-xs font-medium text-sky-300">
+          <span className="h-px flex-1 bg-sky-400/30" />
+          新话题 · {time(message.at)}
+          <span className="h-px flex-1 bg-sky-400/30" />
+        </div>
+        <p className="text-center text-[11px] text-zinc-500">{message.text.replace(/^新话题：/, "")}</p>
+      </div>
+    );
+  }
   if (message.from === "system") {
     return (
       <div className="flex justify-center">

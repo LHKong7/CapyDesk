@@ -210,7 +210,9 @@ slot (等待运行名额) instead of failing, and members leave the last slot fr
 so your private chats can always start. The rail shows unread messages per
 group. Each answer shows the tokens and cost of the run behind it, each round
 its total, and a group can have a per-round budget (tokens or US dollars):
-once a round has used it, no new answers start until you reply.
+once a round has used it, no new answers start until you reply. 新话题 starts
+every member's group conversation over (their old sessions go to the trash);
+the group's messages, workspace and NOTES.md stay.
 
 ### Approval modes
 

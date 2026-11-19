@@ -964,6 +964,44 @@ export class AgentBridge {
     }
   }
 
+  /**
+   * Begin an empty conversation without starting pi for it (a group's
+   * "新话题"): pi stops, `clear` takes the old session files out of the
+   * session directory, and the next start begins a new session (also after
+   * a server restart, since pi continues the latest one it finds).
+   */
+  async startOver(clear: () => void) {
+    while (this.starting) await this.starting.catch(() => {});
+    this.cancelPendingRequests();
+    const pi = this.pi;
+    this.pi = null;
+    if (pi) {
+      await pi.stop();
+      this.onRunEnded?.();
+    }
+    clear();
+    this.sessionFile = undefined;
+    this.history = null;
+    this.transcript = emptyTranscript();
+    this.usageMark = null;
+    this.eventRevision++;
+    this.meta = {
+      ...this.meta,
+      status: "stopped",
+      error: undefined,
+      sessionId: undefined,
+      history: undefined,
+      reviews: {},
+      queue: { steering: [], followUp: [] },
+      pendingRequests: [],
+      lastRun: undefined,
+      usage: undefined,
+      pendingRestart: false,
+    };
+    this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
+    this.onChange?.();
+  }
+
   async shutdown() {
     this.cancelPendingRequests();
     const pi = this.pi;

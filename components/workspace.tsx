@@ -148,6 +148,9 @@ export function Workspace() {
         connected={agent.connected}
         onPost={hub.postToGroup}
         onStop={() => hub.sendRaw({ type: "group_stop", groupId: groupSummary.id })}
+        onNewTopic={async () => {
+          await hub.request({ type: "group_new_topic", groupId: groupSummary.id });
+        }}
         onOpenSettings={() => setDialog("group")}
         onOpenMember={openMember}
         onLoadEarlier={hub.loadEarlierGroupMessages}

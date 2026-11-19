@@ -133,6 +133,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         : null;
     case "group_stop":
       return isGroupId(data.groupId) ? { type: "group_stop", groupId: data.groupId } : null;
+    case "group_new_topic":
+      return isRequestId(data.requestId) && isGroupId(data.groupId)
+        ? { type: "group_new_topic", requestId: data.requestId as string, groupId: data.groupId }
+        : null;
     case "load_group_history":
       return isRequestId(data.requestId) && isGroupId(data.groupId) && Number.isInteger(data.before) && (data.before as number) > 0
         ? { type: "load_group_history", requestId: data.requestId as string, groupId: data.groupId, before: data.before as number }

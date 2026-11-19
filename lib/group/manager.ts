@@ -37,6 +37,7 @@ import {
   type GroupSummary,
   type RunUsage,
 } from "./group-config";
+import { NOTES_FILE } from "../workspace/workspace-config";
 import { groupGuide } from "./prompt";
 import type { GroupStore } from "./store";
 
@@ -77,6 +78,11 @@ export interface GroupHost {
   workspaceInfo(id: string): { name: string; path: string } | null;
   /** Delete the workspace created with a deleted group, unless something else uses it. */
   deleteGroupWorkspace(id: string): void;
+  /**
+   * "新话题": the member's group conversation starts over (its pi stops and
+   * its sessions go to the trash), without starting it just for that.
+   */
+  startOver(group: GroupProfile, agentId: string): Promise<void>;
 }
 
 /** What a round tells the group only once. */
@@ -244,8 +250,9 @@ export class GroupManager {
   async create(input: unknown, id: string): Promise<GroupProfile> {
     if (this.states.size >= MAX_GROUPS) throw new Error(`最多只能创建 ${MAX_GROUPS} 个群组。`);
     if (this.states.has(id)) throw new Error("群组标识重复。");
-    const { workspaceCreated: _ignored, ...fields } = input as Record<string, unknown>;
-    void _ignored;
+    const { workspaceCreated: _created, topicSince: _topic, ...fields } = input as Record<string, unknown>;
+    void _created;
+    void _topic;
     let profile = normalizeGroup({ ...fields, createdAt: Date.now() }, id);
     this.checkMembers(profile);
     profile = this.host.prepare(profile);
@@ -267,6 +274,7 @@ export class GroupManager {
       ...fields,
       workspace,
       workspaceCreated: workspace === previous.workspace && previous.workspaceCreated,
+      topicSince: previous.topicSince,
       createdAt: previous.createdAt,
     }, id);
     this.checkMembers(profile);
@@ -566,7 +574,8 @@ export class GroupManager {
     const state = this.states.get(groupId);
     if (!state || !state.profile.members.includes(agentId)) return { ok: true };
     const plan = state.plans.get(agentId)?.shift() ?? { until: state.lastSeq };
-    const from = state.delivered[agentId] ?? 0;
+    // Nothing from before the current topic, also for members added since.
+    const from = Math.max(state.delivered[agentId] ?? 0, state.profile.topicSince ?? 0);
     const until = Math.min(plan.until, state.lastSeq);
     // Requests still waiting for this member arrive with their own run, not as context now.
     const later = new Set((state.waiting.get(agentId) ?? []).map((job) => job.cause.seq));
@@ -690,6 +699,32 @@ export class GroupManager {
     }
     this.nextTurn(state, round, agentId);
     this.drain(state, agentId);
+    this.host.changed();
+  }
+
+  /**
+   * "新话题": stop the members and start each one's group conversation over;
+   * from now on they get only the messages after this point. The group's
+   * messages stay visible, and its workspace (NOTES.md included) is untouched.
+   */
+  async newTopic(groupId: string) {
+    const state = this.require(groupId);
+    await this.stop(groupId, { notice: false });
+    await Promise.all(state.profile.members.map((id) => this.host.startOver(state.profile, id).catch((error: Error) => {
+      this.log(`group ${groupId}: could not start ${id} over: ${error.message}`);
+    })));
+    const notes = state.profile.workspace ? `群工作区和 ${NOTES_FILE} 都保留，` : "";
+    const message = this.append(state, {
+      from: "system",
+      text: `新话题：成员的会话已重置，之前的消息不再发给成员。${notes}需要延续的内容请写进群笔记或直接告诉成员。`,
+      round: state.lastSeq + 1,
+      topic: true,
+    });
+    state.profile = { ...state.profile, topicSince: message.seq };
+    this.store.save(state.profile);
+    for (const id of state.profile.members) state.delivered[id] = message.seq;
+    this.store.saveDelivery(groupId, state.delivered);
+    this.log(`group ${groupId}: new topic from message ${message.seq}`);
     this.host.changed();
   }
 

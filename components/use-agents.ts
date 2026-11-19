@@ -24,7 +24,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 /** Client messages that get a `reply`; their requestId is filled in by `request`. */
 export type RequestMessage =
   | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
-  | Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "load_group_history" }>
+  | Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "group_new_topic" | "load_group_history" }>
   | WorkspaceRequest;
 
 /** The group open in this tab. */

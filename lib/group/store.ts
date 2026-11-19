@@ -178,6 +178,15 @@ export class GroupStore {
   }
 
   /** Move one member's sessions and terminal files to `<stateDir>/trash/` (it left the group, or was deleted). */
+  /** "新话题": a member's group sessions go to the trash, so its next start begins a new one. */
+  trashSessions(id: string, agentId: string): string | null {
+    const source = path.join(this.dir(id), "members", agentId, "sessions");
+    if (!fs.existsSync(source)) return null;
+    const target = path.join(this.stateDir, "trash", `group-${id}-${agentId}-sessions-${stamp()}`);
+    moveAcross(source, target);
+    return target;
+  }
+
   trashMember(id: string, agentId: string): string | null {
     const source = path.join(this.dir(id), "members", agentId);
     if (!fs.existsSync(source)) return null;

@@ -36,6 +36,7 @@ function setup(t: TestContext, dir = temp(t)) {
   const stopped: string[] = [];
   const working = new Set<string>();
   const deletedWorkspaces: string[] = [];
+  const startedOver: string[] = [];
   let failNext: string | null = null;
   const host: GroupHost = {
     agent: (id) => AGENTS.find((agent) => agent.id === id),
@@ -60,12 +61,13 @@ function setup(t: TestContext, dir = temp(t)) {
     prepare: (group) => (group.workspace ? group : { ...group, workspace: "ws-0000000g".replace("g", "1"), workspaceCreated: true }),
     workspaceInfo: (id) => ({ name: "群工作区", path: `/w/${id}` }),
     deleteGroupWorkspace: (id) => { deletedWorkspaces.push(id); },
+    startOver: async (_group, agentId) => { startedOver.push(agentId); },
   };
   const manager = new GroupManager(new GroupStore(dir), host);
   const messages: ServerMessage[] = [];
   const client: AgentClient = { send: (message) => { messages.push(message); } };
   return {
-    dir, manager, delivered, stopped, working, client, messages, deletedWorkspaces,
+    dir, manager, delivered, stopped, working, client, messages, deletedWorkspaces, startedOver,
     failNext: (id: string) => { failNext = id; },
     posted: () => messages.filter((m): m is Extract<ServerMessage, { type: "group_message" }> => m.type === "group_message").map((m) => m.message),
   };
@@ -661,4 +663,60 @@ test("budget: a round stops starting answers once its runs used the budget; each
   await flush();
   assert.deepEqual(q.delivered.map((d) => d.agentId), ["agent-a", "agent-b"]);
   assert.match(q.posted().at(-1)!.text, /达到每轮预算（US\$0\.1）/);
+});
+
+test("新话题: members stop and start over; only later messages reach them, also members added since", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b"] }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "旧话题");
+  await flush();
+  s.working.add("agent-a");
+  await s.manager.newTopic("0a1b2c3d");
+  assert.deepEqual(s.stopped, ["agent-a"]);
+  assert.deepEqual(s.startedOver.sort(), ["agent-a", "agent-b"]);
+  const divider = s.posted().at(-1)!;
+  assert.equal(divider.topic, true);
+  assert.match(divider.text, /新话题：成员的会话已重置.*群工作区和 NOTES\.md 都保留/);
+  // The pending answer of the old topic posts nothing.
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: true, text: null });
+  assert.equal(s.posted().at(-1)!.seq, divider.seq);
+
+  s.manager.post("0a1b2c3d", "@开发者 新问题");
+  await flush();
+  const sync = s.manager.sync("0a1b2c3d", "agent-b") as { content?: string };
+  assert.equal(sync.content, undefined); // nothing before the user's own message, which comes as the prompt
+  // A member added later doesn't get the old topic either.
+  await s.manager.update("0a1b2c3d", { name: "g", members: ["agent-a", "agent-b", "agent-c"], replyMode: "host" });
+  const late = s.manager.sync("0a1b2c3d", "agent-c") as { content?: string };
+  assert.doesNotMatch(late.content ?? "", /旧话题/);
+  assert.match(late.content ?? "", /新问题/);
+  // The topic survives a restart and edits of the group.
+  await s.manager.update("0a1b2c3d", { name: "g2", members: ["agent-a", "agent-b", "agent-c"], replyMode: "host" });
+  const again = new GroupManager(new GroupStore(s.dir), (s.manager as unknown as { host: GroupHost }).host);
+  assert.equal(again.get("0a1b2c3d")?.topicSince, divider.seq);
+});
+
+test("registry: 新话题 moves a member's sessions to the trash and resets its instance", async (t) => {
+  const dir = temp(t);
+  saveProfile(dir, { id: "agent-a", name: "研究员", desktop: { mode: "none" }, createdAt: 1 });
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  registry.addClient(client);
+  const reply = (requestId: string) => messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "g", members: ["agent-a"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  const { groupId } = reply("g").data as { groupId: string };
+  const sessions = memberPaths(dir, groupId, "agent-a").sessionDir!;
+  fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, "old.jsonl"), "{}\n");
+  await registry.handle({ type: "group_new_topic", requestId: "n", groupId }, client);
+  assert.deepEqual(reply("n"), { type: "reply", requestId: "n", data: {} });
+  assert.ok(!fs.existsSync(sessions));
+  const trashed = fs.readdirSync(path.join(dir, "trash")).find((name) => name.startsWith(`group-${groupId}-agent-a-sessions-`));
+  assert.ok(trashed && fs.existsSync(path.join(dir, "trash", trashed, "old.jsonl")));
+  assert.equal(registry.get(memberInstanceId(groupId, "agent-a"))!.summary().status, "stopped");
+  assert.ok(parseClientMessage(JSON.stringify({ type: "group_new_topic", requestId: "x", groupId })));
+  assert.equal(parseClientMessage(JSON.stringify({ type: "group_new_topic", groupId })), null);
 });
