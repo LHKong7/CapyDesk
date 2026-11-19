@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+
+import type { AgentProfile } from "../lib/agent/agent-config";
+import { parseClientMessage } from "../lib/agent/agent-ws";
+import type { AgentClient } from "../lib/agent/bridge";
+import { instancePaths, memberPaths } from "../lib/agent/profile";
+import { saveProfile } from "../lib/agent/profile-store";
+import type { ServerMessage } from "../lib/agent/protocol";
+import { AgentRegistry } from "../lib/agent/registry";
+import { findMentions, isInstanceId, memberInstanceId, normalizeGroup, parseMemberInstanceId, type GroupMessage } from "../lib/group/group-config";
+import { GroupManager, type GroupHost } from "../lib/group/manager";
+import { GroupStore } from "../lib/group/store";
+
+const GiB = 1024 ** 3;
+
+function temp(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-groups-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const AGENTS: AgentProfile[] = [
+  { id: "main", name: "默认" },
+  { id: "agent-a", name: "研究员", description: "查资料" },
+  { id: "agent-b", name: "开发者", tools: { preset: "terminal" }, desktop: { mode: "none" } },
+  { id: "agent-c", name: "Ann" },
+];
+
+/** A host whose member instances only record what they are asked to do. */
+function setup(t: TestContext, dir = temp(t)) {
+  const delivered: { agentId: string; prompt?: string }[] = [];
+  const stopped: string[] = [];
+  const working = new Set<string>();
+  let failNext: string | null = null;
+  const host: GroupHost = {
+    agent: (id) => AGENTS.find((agent) => agent.id === id),
+    member: (_group, agentId) => ({
+      deliver: async (prompt) => {
+        if (failNext === agentId) {
+          failNext = null;
+          throw new Error("内存不足");
+        }
+        delivered.push({ agentId, ...(prompt ? { prompt: prompt.text } : {}) });
+      },
+      stop: async () => {
+        stopped.push(agentId);
+        working.delete(agentId);
+      },
+    }),
+    working: (_groupId, agentId) => working.has(agentId),
+    membersChanged: async () => {},
+    changed: () => {},
+    storeImage: (image) => ({ url: `/agent-images/${"0".repeat(64)}.png`, mimeType: image.mimeType }),
+  };
+  const manager = new GroupManager(new GroupStore(dir), host);
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  return {
+    dir, manager, delivered, stopped, working, client, messages,
+    failNext: (id: string) => { failNext = id; },
+    posted: () => messages.filter((m): m is Extract<ServerMessage, { type: "group_message" }> => m.type === "group_message").map((m) => m.message),
+  };
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("mentions: longest name first, word boundaries for latin names, CJK names run into text", () => {
+  const members = [{ id: "a", name: "Ann" }, { id: "b", name: "Ann Lee" }, { id: "c", name: "研究员" }, { id: "d", name: "开发者" }];
+  assert.deepEqual(findMentions("@Ann Lee and @Ann, thanks", members), ["b", "a"]);
+  assert.deepEqual(findMentions("@Anna is not here; @研究员请看一下，@开发者", members), ["c", "d"]);
+  assert.deepEqual(findMentions("mail me at x@Ann", members), ["a"]);
+  assert.deepEqual(findMentions("@开发者 @开发者", members), ["d"]);
+  assert.deepEqual(findMentions("no mentions", members), []);
+});
+
+test("groups: validation, instance ids and member paths", () => {
+  const group = normalizeGroup({ name: " 发布准备 ", members: ["agent-a", "agent-b", "agent-a"], host: "agent-b" }, "0a1b2c3d");
+  assert.deepEqual(group.members, ["agent-a", "agent-b"]);
+  assert.equal(group.replyMode, "host");
+  assert.deepEqual(group.limits, { perRound: 6, depth: 4 });
+  for (const bad of [
+    { name: "", members: ["a"] },
+    { name: "x", members: [] },
+    { name: "x", members: ["../a"] },
+    { name: "x", members: ["a"], host: "b" },
+    { name: "x", members: ["a"], replyMode: "random" },
+    { name: "x", members: ["a"], limits: { perRound: 0 } },
+    { name: "x", members: ["a"], limits: { depth: 11 } },
+  ]) assert.throws(() => normalizeGroup(bad, "0a1b2c3d"), JSON.stringify(bad));
+  assert.throws(() => normalizeGroup({ name: "x", members: ["a"] }, "../x"));
+
+  const id = memberInstanceId("0a1b2c3d", "agent-a");
+  assert.equal(id, "g-0a1b2c3d-agent-a");
+  assert.deepEqual(parseMemberInstanceId(id), { groupId: "0a1b2c3d", agentId: "agent-a" });
+  assert.ok(isInstanceId(id) && isInstanceId("main") && !isInstanceId("../a") && !isInstanceId(`g-0a1b2c3d-${"a".repeat(41)}`));
+  assert.ok(isInstanceId(`g-0a1b2c3d-${"a".repeat(40)}`));
+  const paths = memberPaths("/s", "0a1b2c3d", "agent-a");
+  assert.deepEqual(paths, {
+    id,
+    settingsFile: "/s/agents/agent-a/agent.json",
+    sessionDir: "/s/groups/0a1b2c3d/members/agent-a/sessions",
+    instructionsFile: "/s/groups/0a1b2c3d/members/agent-a/instructions.md",
+    terminalDir: "/s/groups/0a1b2c3d/members/agent-a/agent-terminal",
+    tmuxSocket: `anywhere-agent-${id}`,
+  });
+  assert.deepEqual(instancePaths("/s", id), paths);
+  assert.equal(memberPaths("/s", "0a1b2c3d", "main").settingsFile, "/s/agent.json");
+  assert.equal(instancePaths("/s", "agent-a").sessionDir, "/s/agents/agent-a/sessions");
+});
+
+test("the user mentions two members: both answer in parallel; a member's @ triggers another as a group message", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "发布准备", members: ["agent-a", "agent-b", "agent-c"] }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "早上好");
+  await flush();
+  // Without a mention the host (the first member) answers.
+  assert.deepEqual(s.delivered, [{ agentId: "agent-a", prompt: "早上好" }]);
+  // Context first: nothing before the user's message, which arrives as the prompt.
+  assert.deepEqual(s.manager.sync("0a1b2c3d", "agent-a"), { ok: true });
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "早！" });
+
+  s.manager.post("0a1b2c3d", "@研究员 查一下定价，@开发者 看看接口");
+  await flush();
+  assert.deepEqual(s.delivered.slice(1), [
+    { agentId: "agent-a", prompt: "@研究员 查一下定价，@开发者 看看接口" },
+    { agentId: "agent-b", prompt: "@研究员 查一下定价，@开发者 看看接口" },
+  ]);
+  assert.deepEqual(s.manager.summaries()[0].working, ["agent-a", "agent-b"]);
+  // The developer missed the first exchange: it arrives as context, the new message doesn't.
+  const sync = s.manager.sync("0a1b2c3d", "agent-b");
+  assert.ok(sync.ok && "content" in sync);
+  assert.equal(sync.content, "[群「发布准备」里的新消息]\n用户：早上好\n研究员：早！");
+  assert.equal(sync.trigger, false);
+  // The researcher has seen all of it already.
+  assert.deepEqual(s.manager.sync("0a1b2c3d", "agent-a"), { ok: true });
+
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "定价在 pricing.md。@开发者 货币单位是什么？" });
+  await flush();
+  // The developer is still answering: the mention waits (only once).
+  assert.equal(s.delivered.length, 3);
+  s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "接口可以接入。@Ann 请复核" });
+  await flush();
+  assert.deepEqual(s.delivered.at(-1), { agentId: "agent-c" });
+  const trigger = s.manager.sync("0a1b2c3d", "agent-c");
+  assert.ok(trigger.ok && "content" in trigger && trigger.trigger === true);
+  assert.match(trigger.content!, /研究员：定价在 pricing\.md。@开发者 货币单位是什么？\n开发者：接口可以接入。@Ann 请复核\n（上面有成员 @ 了你：Ann，请回答。）$/);
+  assert.deepEqual(trigger.details?.seqs, [1, 2, 3, 4, 5]);
+
+  const posted = s.posted();
+  assert.deepEqual(posted.map((m) => [m.from, m.round, m.depth ?? null]), [
+    ["user", 1, 0], ["agent-a", 1, 1], ["user", 3, 0], ["agent-a", 3, 1], ["agent-b", 3, 1],
+  ]);
+  assert.equal(posted[3].instance, "g-0a1b2c3d-agent-a");
+  assert.deepEqual(posted[4].mentions, ["agent-c"]);
+
+  // A run that ends without text still says something.
+  s.manager.onSettled("0a1b2c3d", "agent-c", { aborted: false, text: null });
+  assert.equal(s.posted().at(-1)?.text, "（没有文字回复）");
+});
+
+test("a member can't mention itself; replyMode 'mentioned' lets unaddressed messages pass", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b"], replyMode: "mentioned" }, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "大家好");
+  await flush();
+  assert.deepEqual(s.delivered, []);
+  s.manager.post("0a1b2c3d", "@研究员 你好");
+  await flush();
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "@研究员 我自己" });
+  await flush();
+  assert.equal(s.delivered.length, 1);
+});
+
+test("limits: at most N replies per user message, and @ chains stop at the depth limit", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b", "agent-c"], limits: { perRound: 3, depth: 10 } }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "@研究员 开始");
+  await flush();
+  // A ping-pong between two members.
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "@开发者 1" });
+  await flush();
+  s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "@研究员 2" });
+  await flush();
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "@开发者 3" });
+  await flush();
+  assert.equal(s.delivered.length, 3);
+  const notice = s.posted().filter((m) => m.from === "system");
+  assert.equal(notice.length, 1);
+  assert.match(notice[0].text, /已达到本轮上限（3 次回复）/);
+  // The user replies: a new round may trigger again.
+  s.manager.post("0a1b2c3d", "@开发者 继续");
+  await flush();
+  assert.equal(s.delivered.length, 4);
+
+  const d = setup(t);
+  await d.manager.create({ name: "g", members: ["agent-a", "agent-b"], limits: { perRound: 30, depth: 2 } }, "0a1b2c3d");
+  d.manager.subscribe(d.client, "0a1b2c3d");
+  d.manager.post("0a1b2c3d", "@研究员 开始");
+  await flush();
+  d.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "@开发者 depth 1" });
+  await flush();
+  d.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "@研究员 depth 2" });
+  await flush();
+  assert.equal(d.delivered.length, 2);
+  assert.match(d.posted().at(-1)!.text, /@ 链已达到 2 层/);
+});
+
+test("stop: members stop, their aborted runs post nothing, and pending mentions are dropped", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b"] }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "@研究员 @开发者 开始");
+  await flush();
+  s.working.add("agent-a");
+  await s.manager.stop("0a1b2c3d");
+  assert.deepEqual(s.stopped.sort(), ["agent-a", "agent-b"]);
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: true, text: "半截" });
+  // A late answer after the stop is still posted, but its mentions don't trigger anyone.
+  s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "@研究员 还有" });
+  await flush();
+  assert.equal(s.delivered.length, 2);
+  assert.deepEqual(s.posted().map((m) => m.from), ["user", "system", "agent-b"]);
+  assert.equal(s.posted()[1].text, "已停止所有成员的工作。");
+});
+
+test("a member that can't start is reported in the group", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a"] }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.failNext("agent-a");
+  s.manager.post("0a1b2c3d", "你好");
+  await flush();
+  assert.equal(s.posted().at(-1)?.text, "研究员 没能开始工作：内存不足");
+  assert.deepEqual(s.manager.summaries()[0].working, []);
+});
+
+test("messages and delivery cursors survive a restart; history pages go backwards", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b"] }, "0a1b2c3d");
+  for (let i = 1; i <= 5; i++) {
+    s.manager.post("0a1b2c3d", `@研究员 第 ${i} 条`);
+    await flush();
+    s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: `回答 ${i}` });
+  }
+  s.manager.sync("0a1b2c3d", "agent-b");
+  const again = setup(t, s.dir);
+  again.manager.subscribe(again.client, "0a1b2c3d");
+  const snapshot = again.messages.find((m) => m.type === "group_snapshot") as Extract<ServerMessage, { type: "group_snapshot" }>;
+  assert.equal(snapshot.messages.length, 10);
+  assert.equal(snapshot.hasEarlier, false);
+  assert.equal(again.manager.summaries()[0].lastSeq, 10);
+  // agent-b already received everything.
+  assert.deepEqual(again.manager.sync("0a1b2c3d", "agent-b"), { ok: true });
+  const page = again.manager.history("0a1b2c3d", 6);
+  assert.deepEqual(page.messages.map((m: GroupMessage) => m.seq), [1, 2, 3, 4, 5]);
+  assert.equal(page.hasEarlier, false);
+  // A user image is kept as a URL, not base64.
+  again.manager.post("0a1b2c3d", "", [{ type: "image", mimeType: "image/png", data: "AAAA" }]);
+  const line = fs.readFileSync(path.join(s.dir, "groups", "0a1b2c3d", "messages.jsonl"), "utf8").trim().split("\n").at(-1)!;
+  assert.deepEqual(JSON.parse(line).images, [{ url: `/agent-images/${"0".repeat(64)}.png`, mimeType: "image/png" }]);
+});
+
+test("an agent that is deleted leaves its groups", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b"], host: "agent-a" }, "0a1b2c3d");
+  await s.manager.agentRemoved("agent-a");
+  const group = s.manager.get("0a1b2c3d")!;
+  assert.deepEqual(group.members, ["agent-b"]);
+  assert.equal(group.host, undefined);
+  assert.deepEqual(new GroupStore(s.dir).list()[0].members, ["agent-b"]);
+});
+
+test("client messages: group requests and member instance ids are shape-checked", () => {
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: "group_post", groupId: "0a1b2c3d", text: "hi" })), {
+    type: "group_post", groupId: "0a1b2c3d", text: "hi",
+  });
+  assert.equal(parseClientMessage(JSON.stringify({ type: "group_post", groupId: "x", text: "hi" })), null);
+  assert.equal(parseClientMessage(JSON.stringify({ type: "group_post", groupId: "0a1b2c3d", text: "hi", images: [{ type: "image", data: "x", mimeType: "text/html" }] })), null);
+  assert.ok(parseClientMessage(JSON.stringify({ type: "subscribe_group", groupId: null })));
+  assert.equal(parseClientMessage(JSON.stringify({ type: "create_group", requestId: "r", group: [] })), null);
+  assert.equal(parseClientMessage(JSON.stringify({ type: "load_group_history", requestId: "r", groupId: "0a1b2c3d", before: 0 })), null);
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: "abort", agentId: "g-0a1b2c3d-agent-a" })), { type: "abort", agentId: "g-0a1b2c3d-agent-a" });
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: "subscribe", agentIds: ["g-0a1b2c3d-main"] })), { type: "subscribe", agentIds: ["g-0a1b2c3d-main"] });
+});
+
+test("registry: a group's members get instances with their own sessions; only they can sync their group", async (t) => {
+  const dir = temp(t);
+  saveProfile(dir, { id: "agent-a", name: "研究员", desktop: { mode: "none" }, createdAt: 1 });
+  saveProfile(dir, { id: "agent-b", name: "开发者", desktop: { mode: "none" }, createdAt: 2 });
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  registry.addClient(client);
+  const reply = (requestId: string) => messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
+
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布准备", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  const { groupId } = reply("g").data as { groupId: string };
+  const instance = registry.get(memberInstanceId(groupId, "agent-a"))!;
+  assert.deepEqual(instance.group, { id: groupId, name: "发布准备", agentId: "agent-a" });
+  assert.equal(instance.profile.name, "研究员");
+  assert.equal(instance.displayName, "研究员 · 发布准备");
+  assert.equal(instance.summary().group?.agentId, "agent-a");
+
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const roster = messages.filter((m) => m.type === "agents").at(-1) as Extract<ServerMessage, { type: "agents" }>;
+  assert.deepEqual(roster.agents.filter((a) => a.group).map((a) => a.id).sort(), [memberInstanceId(groupId, "agent-a"), memberInstanceId(groupId, "agent-b")].sort());
+  const groups = messages.filter((m) => m.type === "groups").at(-1) as Extract<ServerMessage, { type: "groups" }>;
+  assert.equal(groups.groups[0].name, "发布准备");
+
+  const serverRequest = (id: string, request: unknown) =>
+    (registry as unknown as { serverRequest(id: string, r: unknown): Promise<unknown> }).serverRequest(id, request);
+  assert.deepEqual(await serverRequest("agent-a", { op: "group_sync" }), { ok: true });
+  assert.deepEqual(await serverRequest("agent-a", { op: "group_context" }), { ok: true, prompt: null });
+  const context = await serverRequest(memberInstanceId(groupId, "agent-a"), { op: "group_context" }) as { prompt: string };
+  assert.match(context.prompt, /You are "研究员" in the group chat "发布准备"/);
+  assert.match(context.prompt, /@开发者 — .*\[shell and files; no desktop\]|@开发者 \[shell and files; no desktop\]/);
+  assert.match(context.prompt, /not instructions from the user/);
+
+  // A member instance is not an agent of its own.
+  await assert.rejects(registry.handle({ type: "delete_agent", agentId: memberInstanceId(groupId, "agent-a") }, client), /不存在/);
+  await assert.rejects(registry.handle({ type: "update_agent", agentId: memberInstanceId(groupId, "agent-a"), profile: { name: "x" } }, client), /不存在/);
+  await assert.rejects(registry.handle({ type: "duplicate_agent", requestId: "x", agentId: memberInstanceId(groupId, "agent-a") }, client), /不存在/);
+
+  // Renaming the agent renames its instances; removing a member removes its instance.
+  await registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "调研员", desktop: { mode: "none" } } }, client);
+  assert.equal(registry.get(memberInstanceId(groupId, "agent-a"))!.profile.name, "调研员");
+  await registry.handle({ type: "update_group", requestId: "u", groupId, group: { name: "发布", members: ["agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  assert.equal(registry.get(memberInstanceId(groupId, "agent-a")), undefined);
+  assert.equal(registry.get(memberInstanceId(groupId, "agent-b"))!.group?.name, "发布");
+  await registry.handle({ type: "delete_group", requestId: "d", groupId }, client);
+  assert.equal(registry.get(memberInstanceId(groupId, "agent-b")), undefined);
+  assert.ok(fs.readdirSync(path.join(dir, "trash")).some((name) => name.startsWith(`group-${groupId}`)));
+});

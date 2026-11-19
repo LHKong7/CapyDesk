@@ -20,6 +20,7 @@ import {
   type WorkspaceRequest,
 } from "./protocol";
 import { isWorkspaceId } from "../workspace/workspace-config";
+import { isGroupId, isInstanceId } from "../group/group-config";
 
 // Room for pasted screenshots and file uploads (25 MiB, base64-encoded).
 const MAX_MESSAGE_BYTES = 36 * 1024 * 1024;
@@ -28,6 +29,8 @@ const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is string => typeof value === "string" && isAgentId(value);
+/** Agent commands and subscriptions may also address a member instance (`g-<group>-<agent>`). */
+const isTarget = (value: unknown): value is string => isInstanceId(value);
 const isRequestId = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
 
 /**
@@ -44,7 +47,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (!isObject(data)) return null;
   switch (data.type) {
     case "subscribe":
-      return Array.isArray(data.agentIds) && data.agentIds.length <= 8 && data.agentIds.every(isId)
+      return Array.isArray(data.agentIds) && data.agentIds.length <= 8 && data.agentIds.every(isTarget)
         ? { type: "subscribe", agentIds: data.agentIds as string[] }
         : null;
     case "create_agent":
@@ -103,14 +106,46 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "move_path":
     case "delete_path":
       return parseWorkspaceRequest(data);
+    case "create_group":
+      return isRequestId(data.requestId) && isObject(data.group)
+        ? { type: "create_group", requestId: data.requestId as string, group: data.group as never }
+        : null;
+    case "update_group":
+      return isRequestId(data.requestId) && isGroupId(data.groupId) && isObject(data.group)
+        ? { type: "update_group", requestId: data.requestId as string, groupId: data.groupId, group: data.group as never }
+        : null;
+    case "delete_group":
+      return isRequestId(data.requestId) && isGroupId(data.groupId)
+        ? { type: "delete_group", requestId: data.requestId as string, groupId: data.groupId }
+        : null;
+    case "subscribe_group":
+      return data.groupId === null || isGroupId(data.groupId) ? { type: "subscribe_group", groupId: data.groupId as string | null } : null;
+    case "group_post":
+      return isGroupId(data.groupId) && typeof data.text === "string" && validImages(data.images)
+        ? { type: "group_post", groupId: data.groupId, text: data.text, ...(data.images ? { images: data.images as never } : {}) }
+        : null;
+    case "group_stop":
+      return isGroupId(data.groupId) ? { type: "group_stop", groupId: data.groupId } : null;
+    case "load_group_history":
+      return isRequestId(data.requestId) && isGroupId(data.groupId) && Number.isInteger(data.before) && (data.before as number) > 0
+        ? { type: "load_group_history", requestId: data.requestId as string, groupId: data.groupId, before: data.before as number }
+        : null;
     case "watch_desktop":
       return data.desktopId === null || (typeof data.desktopId === "string" && isDesktopId(data.desktopId))
         ? { type: "watch_desktop", desktopId: data.desktopId }
         : null;
   }
-  if (data.agentId !== undefined && !isId(data.agentId)) return null;
+  if (data.agentId !== undefined && !isTarget(data.agentId)) return null;
   const command = parseAgentCommand(data);
   return command && (data.agentId === undefined ? command : { ...command, agentId: data.agentId as string });
+}
+
+/** Pasted images: at most a few, of the types models accept. */
+function validImages(images: unknown): boolean {
+  if (images === undefined) return true;
+  if (!Array.isArray(images) || images.length > 8) return false;
+  return images.every((image) => image?.type === "image" && typeof image.data === "string"
+    && /^image\/(png|jpeg|gif|webp)$/.test(image.mimeType));
 }
 
 /** Workspace requests: field types only; the workspace manager checks names, paths and ids. */
@@ -157,14 +192,7 @@ function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
     case "prompt":
       if (!str(data.text)) return null;
       if (data.behavior !== undefined && data.behavior !== "steer" && data.behavior !== "followUp") return null;
-      if (data.images !== undefined) {
-        if (!Array.isArray(data.images)) return null;
-        for (const image of data.images) {
-          if (image?.type !== "image" || !str(image.data) || !/^image\/(png|jpeg|gif|webp)$/.test(image.mimeType)) {
-            return null;
-          }
-        }
-      }
+      if (!validImages(data.images)) return null;
       return data as AgentCommand;
     case "abort":
     case "restart":

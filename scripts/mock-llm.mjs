@@ -12,7 +12,10 @@
  * In the chat:
  *   - send "演示" (or "demo") for a guided tour that uses every desktop tool;
  *   - send `PLAN: [{"tool":"bash","args":{"command":"ls"}}, {"say":"done"}]`
- *     to script exact steps ({"tool", "args", "note"?} or {"say"});
+ *     to script exact steps ({"tool", "args", "note"?} or {"say"}). When the
+ *     message holds several plans (a group member's delivered messages), the
+ *     last one wins; a plan quoted inside another plan's text is not counted,
+ *     so `{"say":"@开发者 PLAN: [...]"}` scripts what the next member does;
  *   - anything else gets a short canned reply.
  * Requests from the 智能体自审 reviewer are answered with allow, or deny when
  * the proposed action contains "rm -rf" or "DENY".
@@ -104,6 +107,44 @@ function textOf(content) {
     .join("");
 }
 
+/** The end of the JSON array starting at `start` (bracket matching that skips strings), or -1. */
+function arrayEnd(text, start) {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      if (char === "\\") i++;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "[" || char === "{") depth++;
+    else if (char === "]" || char === "}") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** The last top-level `PLAN: [...]` in a prompt (one quoted inside another plan is skipped). */
+function findPlan(prompt) {
+  let found = null;
+  let from = 0;
+  for (;;) {
+    const at = prompt.indexOf("PLAN:", from);
+    if (at === -1) return found;
+    const start = prompt.slice(at + 5).search(/\S/);
+    if (start === -1 || prompt[at + 5 + start] !== "[") {
+      from = at + 5;
+      continue;
+    }
+    const begin = at + 5 + start;
+    const end = arrayEnd(prompt, begin);
+    found = prompt.slice(begin, end === -1 ? undefined : end);
+    from = end === -1 ? prompt.length : end;
+  }
+}
+
 /** The next step: plan from the latest real user message, minus steps already run. */
 function nextStep(messages) {
   let lastUser = -1;
@@ -116,10 +157,10 @@ function nextStep(messages) {
   }
   const prompt = lastUser >= 0 ? textOf(messages[lastUser].content) : "";
   let steps;
-  const plan = prompt.match(/PLAN:\s*(\[[\s\S]*\])/);
+  const plan = findPlan(prompt);
   if (plan) {
     try {
-      steps = JSON.parse(plan[1]);
+      steps = JSON.parse(plan);
     } catch (err) {
       return { say: `PLAN 不是合法的 JSON：${err.message}` };
     }

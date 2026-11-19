@@ -1,9 +1,10 @@
 "use client";
 
-import { AppWindow, BookOpen, FolderTree, MonitorOff, Plus } from "lucide-react";
+import { AppWindow, BookOpen, FolderTree, Loader2, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
+import type { GroupSummary } from "@/lib/group/group-config";
 import { describeTool } from "@/lib/agent/tool-meta";
 
 import { AgentAvatar } from "./agent-avatar";
@@ -22,7 +23,12 @@ export function agentActivity(agent: AgentSummary): string {
 
 const MiB = 1024 * 1024;
 
-/** The list of agents beside the chat (wide screens). */
+/** An agent's name as marks and lists show it: a member instance also names its group. */
+export function agentLabel(agent: Pick<AgentSummary, "name" | "group">): string {
+  return agent.group ? `${agent.name} · 群「${agent.group.name}」` : agent.name;
+}
+
+/** The list of agents and groups beside the chat (wide screens). */
 export function AgentRail({
   agents,
   selectedId,
@@ -31,15 +37,29 @@ export function AgentRail({
   onCreate,
   onOpenSkills,
   onOpenWorkspaces,
+  groups,
+  selectedGroupId,
+  unread,
+  onSelectGroup,
+  onCreateGroup,
 }: {
   agents: AgentSummary[] | null;
+  /** The agent whose chat is open (ignored while a group is open). */
   selectedId: string;
   resources: ResourceInfo | null;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onOpenSkills: () => void;
   onOpenWorkspaces: () => void;
+  groups: GroupSummary[];
+  selectedGroupId: string | null;
+  /** Unread messages per group. */
+  unread?: Record<string, number>;
+  onSelectGroup: (id: string) => void;
+  onCreateGroup: () => void;
 }) {
+  const own = (agents ?? []).filter((agent) => !agent.group);
+  const byId = new Map(own.map((agent) => [agent.id, agent]));
   return (
     <nav aria-label="Agent 列表" className="flex h-full w-56 shrink-0 flex-col border-r border-white/10 bg-zinc-900/60">
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-3">
@@ -54,9 +74,10 @@ export function AgentRail({
           <Plus className="size-4" />
         </button>
       </div>
-      <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2">
-        {(agents ?? []).map((agent) => {
-          const selected = agent.id === selectedId;
+      <div className="min-h-0 flex-1 overflow-y-auto">
+      <ul className="space-y-0.5 p-2">
+        {own.map((agent) => {
+          const selected = !selectedGroupId && agent.id === selectedId;
           const [, dot] = STATUS_TEXT[agent.status];
           return (
             <li key={agent.id}>
@@ -94,6 +115,56 @@ export function AgentRail({
           );
         })}
       </ul>
+      <div className="flex items-center justify-between px-4 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+        群组
+        <button type="button" title="新建群组" aria-label="新建群组" onClick={onCreateGroup} className="rounded p-0.5 text-zinc-400 hover:bg-white/10 hover:text-white">
+          <Plus className="size-3.5" />
+        </button>
+      </div>
+      <ul className="space-y-0.5 px-2 pb-2">
+        {groups.map((group) => {
+          const selected = group.id === selectedGroupId;
+          const count = unread?.[group.id] ?? 0;
+          return (
+            <li key={group.id}>
+              <button
+                type="button"
+                onClick={() => onSelectGroup(group.id)}
+                aria-current={selected ? "true" : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition ${selected ? "bg-white/10" : "hover:bg-white/5"}`}
+              >
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-300">
+                  <Users className="size-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-zinc-100">{group.name}</span>
+                  <span className="flex items-center gap-1 truncate text-xs text-zinc-500">
+                    {group.working.length > 0 ? (
+                      <>
+                        <Loader2 className="size-3 shrink-0 animate-spin text-sky-300" />
+                        {group.working.map((id) => byId.get(id)?.name).filter(Boolean).join("、")} 工作中
+                      </>
+                    ) : (
+                      group.members.map((id) => byId.get(id)?.avatar.emoji ?? byId.get(id)?.name.slice(0, 1)).filter(Boolean).join(" ")
+                    )}
+                  </span>
+                </span>
+                {count > 0 && (
+                  <span className="rounded-full bg-sky-500 px-1.5 text-[11px] font-semibold text-zinc-950">{count > 99 ? "99+" : count}</span>
+                )}
+              </button>
+            </li>
+          );
+        })}
+        {!groups.length && (
+          <li>
+            <button type="button" onClick={onCreateGroup} className="w-full rounded-lg px-2 py-2 text-left text-xs text-zinc-500 hover:bg-white/5 hover:text-zinc-300">
+              + 新建群组，让几个 agent 一起工作
+            </button>
+          </li>
+        )}
+      </ul>
+      </div>
       <button
         type="button"
         onClick={onOpenSkills}

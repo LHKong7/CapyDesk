@@ -12,6 +12,8 @@
  */
 import fs from "node:fs";
 import os from "node:os";
+
+import type { ImageContent } from "@earendil-works/pi-ai";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -19,10 +21,11 @@ import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
 import {
   APPROVAL_TITLE_PREFIX,
-  DESKTOP_TITLE_PREFIX,
+  GROUP_SYNC_COMMAND,
   REVIEW_ENTRY_TYPE,
-  type DesktopReply,
-  type DesktopRequest,
+  SERVER_TITLE_PREFIX,
+  type ServerReply,
+  type ServerRequest,
 } from "./approval-shared";
 import { PiProcess } from "./pi-process";
 import { HistoryMedia } from "./history-media";
@@ -61,8 +64,8 @@ import {
   saveCustomProvider,
   writeAgentSettings,
 } from "./settings";
-import { applyEvent, emptyTranscript, transcriptFromMessages } from "./transcript";
-import type { LaunchWorkspace } from "../workspace/workspace-config";
+import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
+import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -84,8 +87,8 @@ interface BridgeOptions {
   onChange?: () => void;
   /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
   stateDir?: string;
-  /** Answers the extension's questions about the shared desktop (its turn, screenshots, launches). */
-  onDesktopRequest?: (request: DesktopRequest) => Promise<DesktopReply>;
+  /** Answers the extension's requests: the shared desktop (its turn, screenshots, launches) and its group. */
+  onServerRequest?: (request: ServerRequest) => Promise<ServerReply>;
   /** The agent stopped working (its run ended, or pi stopped): it gives up its desktop turn. */
   onRunEnded?: () => void;
   /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
@@ -96,7 +99,22 @@ interface BridgeOptions {
    * or the home directory.
    */
   launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
+  /** File locations; default from the profile id (a member instance passes its own, see memberPaths). */
+  paths?: AgentPaths;
+  /** For a member instance: the group it works in and the agent it is. */
+  group?: BridgeGroup;
+  /** The agent finished working (pi settled), with its last answer; for group replies. */
+  onSettled?: (result: { aborted: boolean; text: string | null }) => void;
 }
+
+export interface BridgeGroup {
+  id: string;
+  name: string;
+  agentId: string;
+}
+
+/** The group sync command sent as an RPC prompt; pi runs extension commands at once, even mid-run. */
+const GROUP_SYNC_PROMPT = `/${GROUP_SYNC_COMMAND}`;
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
 const STEP_ARG_CHARS = 200;
@@ -107,10 +125,12 @@ export class AgentBridge {
   private readonly paths: AgentPaths;
   private readonly admit?: () => Promise<void> | void;
   private readonly onChange?: () => void;
-  private readonly onDesktopRequest?: BridgeOptions["onDesktopRequest"];
+  private readonly onServerRequest?: BridgeOptions["onServerRequest"];
   private readonly onRunEnded?: () => void;
   private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
+  private readonly onSettled?: BridgeOptions["onSettled"];
+  private _group: BridgeGroup | undefined;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
@@ -132,10 +152,12 @@ export class AgentBridge {
     this.stateDir = options.stateDir ?? resolveStateDir();
     this.media = new HistoryMedia(this.stateDir);
     this._profile = options.profile ?? defaultAgentProfile();
-    this.paths = agentPaths(this.stateDir, this._profile.id);
+    this.paths = options.paths ?? agentPaths(this.stateDir, this._profile.id);
+    this._group = options.group;
+    this.onSettled = options.onSettled;
     this.admit = options.admit;
     this.onChange = options.onChange;
-    this.onDesktopRequest = options.onDesktopRequest;
+    this.onServerRequest = options.onServerRequest;
     this.onRunEnded = options.onRunEnded;
     this.prepareDesktop = options.prepareDesktop
       ?? ((profile) => (desktopMode(profile) === "none" ? Promise.resolve(null) : startDesktop({ stateDir: this.stateDir })));
@@ -181,6 +203,27 @@ export class AgentBridge {
     return this._profile;
   }
 
+  /** For a member instance: its group and agent. */
+  get group(): BridgeGroup | undefined {
+    return this._group;
+  }
+
+  /** The group was renamed. */
+  setGroup(group: BridgeGroup) {
+    this._group = group;
+    this.onChange?.();
+  }
+
+  /** The name its Agent Terminal shows: a member instance says which group it works for. */
+  get displayName(): string {
+    return this._group ? `${this._profile.name} · ${this._group.name}` : this._profile.name;
+  }
+
+  /** The id of the dedicated desktop it would use: a member instance uses its agent's. */
+  get desktopOwner(): string {
+    return this._group?.agentId ?? this._profile.id;
+  }
+
   /** pi is running or starting (and holding memory). */
   get processAlive(): boolean {
     return Boolean(this.pi?.alive || this.starting);
@@ -208,8 +251,12 @@ export class AgentBridge {
       approvalMode: meta.approvalMode,
       desktop: {
         mode: desktopMode(profile),
-        id: desktopMode(profile) === "shared" ? "main" : desktopMode(profile) === "dedicated" ? profile.id : undefined,
+        id: desktopMode(profile) === "shared" ? "main" : desktopMode(profile) === "dedicated" ? this.desktopOwner : undefined,
       },
+      ...(this._group ? { group: { ...this._group } } : {}),
+      workspaces: profile.workspaces
+        ? [{ id: profile.workspaces.primary, access: "write" as const, primary: true }, ...(profile.workspaces.extra ?? [])]
+        : profile.cwd ? [] : [{ id: HOME_WORKSPACE_ID, access: "write" as const, primary: true }],
       usage: meta.usage,
       running: this.processAlive,
       pendingRestart: Boolean(meta.pendingRestart),
@@ -345,7 +392,7 @@ export class AgentBridge {
           DISPLAY: display === undefined ? undefined : `:${display}`,
           PI_CODING_AGENT_DIR: piAgentDir(stateDir),
           ANYWHERE_STATE_DIR: stateDir,
-          ...agentEnv(profile, paths),
+          ...agentEnv(profile, paths, this._group),
           ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
         },
       });
@@ -591,6 +638,7 @@ export class AgentBridge {
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
       this.onRunEnded?.();
+      this.reportSettled(Boolean(event.aborted));
       void this.refreshUsage();
       if (this.meta.pendingRestart) {
         this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
@@ -600,12 +648,42 @@ export class AgentBridge {
     }
   }
 
+  /** Tell the group what the agent answered. Asked right away, before any later prompt can start a new run. */
+  private reportSettled(aborted: boolean) {
+    const { onSettled, pi } = this;
+    if (!onSettled || !pi) return;
+    pi.send<{ text?: string | null }>({ type: "get_last_assistant_text" })
+      .then((data) => onSettled({ aborted, text: typeof data?.text === "string" ? data.text : null }))
+      .catch(() => onSettled({ aborted, text: lastAssistantText(this.transcript.messages) }));
+  }
+
+  /**
+   * Group delivery: the extension pulls the group messages waiting for this
+   * member into its session (as context, or asking it to answer), then the
+   * user's own message follows as a real prompt, after any current work.
+   */
+  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }) {
+    this.lastActiveAt = Date.now();
+    const pi = await this.ensureStarted();
+    await pi.send({ type: "prompt", message: GROUP_SYNC_PROMPT });
+    if (prompt) await this.handle({ type: "prompt", text: prompt.text, images: prompt.images, behavior: "followUp" });
+  }
+
+  /** Stop the current work and drop queued messages (the group was stopped). */
+  async stopWork() {
+    this.cancelPendingRequests();
+    const pi = this.pi;
+    if (!pi?.alive) return;
+    await pi.send({ type: "clear_queue" }).catch(() => {});
+    if (this.meta.status === "running") await pi.send({ type: "abort" }).catch(() => {});
+  }
+
   private onUIRequest(request: Json) {
     const id = String(request.id);
     const method = request.method as string;
     const rawTitle = String(request.title ?? "");
-    if (method === "input" && rawTitle.startsWith(DESKTOP_TITLE_PREFIX)) {
-      void this.answerDesktopRequest(id, rawTitle.slice(DESKTOP_TITLE_PREFIX.length));
+    if (method === "input" && rawTitle.startsWith(SERVER_TITLE_PREFIX)) {
+      void this.answerServerRequest(id, rawTitle.slice(SERVER_TITLE_PREFIX.length));
       return;
     }
 
@@ -648,13 +726,13 @@ export class AgentBridge {
     }
   }
 
-  /** The extension's question about the shared desktop: answered by the registry, never shown to the user. */
-  private async answerDesktopRequest(id: string, json: string) {
+  /** The extension's request to the server: answered by the registry, never shown to the user. */
+  private async answerServerRequest(id: string, json: string) {
     const pi = this.pi;
-    let reply: DesktopReply;
+    let reply: ServerReply;
     try {
-      const request = JSON.parse(json) as DesktopRequest;
-      reply = this.onDesktopRequest ? await this.onDesktopRequest(request) : { ok: true };
+      const request = JSON.parse(json) as ServerRequest;
+      reply = this.onServerRequest ? await this.onServerRequest(request) : { ok: true };
     } catch (error) {
       reply = { ok: false, error: (error as Error).message };
     }
@@ -882,6 +960,16 @@ function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
   if (!entry || entry.type !== "custom" || entry.customType !== REVIEW_ENTRY_TYPE) return null;
   const data = entry.data as ReviewRecord | undefined;
   return data && typeof data.toolCallId === "string" ? data : null;
+}
+
+/** Text of the last assistant message (what pi's get_last_assistant_text returns). */
+function lastAssistantText(messages: ChatMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role !== "assistant") continue;
+    const text = messageText(messages[i]).trim();
+    return text || null;
+  }
+  return null;
 }
 
 function emptyHistoryPage(): HistoryPage {

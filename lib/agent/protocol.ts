@@ -12,6 +12,7 @@ import type {
 import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-config";
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 import type { WorkspaceSummary } from "../workspace/workspace-config";
+import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -161,6 +162,10 @@ export interface AgentSummary {
   step: AgentStep | null;
   /** Its turn on the shared desktop: acting now, or its place in line (1 = next). */
   lease?: { holding: boolean; waiting?: number };
+  /** A member instance: the agent `agentId` working in group `id`. */
+  group?: { id: string; name: string; agentId: string };
+  /** The workspaces it works with (the primary one first). */
+  workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
 }
 
 /** An application window on a shared desktop, in desktop pixels, with the agents it belongs to. */
@@ -276,7 +281,22 @@ export type ClientMessage =
   | { type: "delete_skill"; requestId: string; name: string }
   /** A .zip with one skill or a single SKILL.md, base64-encoded. */
   | { type: "upload_skill"; requestId: string; filename: string; data: string }
-  | WorkspaceRequest;
+  | WorkspaceRequest
+  | GroupClientMessage;
+
+/** Agent Team groups. Requests with a requestId get a `reply`. */
+export type GroupClientMessage =
+  | { type: "create_group"; requestId: string; group: GroupInput }
+  | { type: "update_group"; requestId: string; groupId: string; group: GroupInput }
+  | { type: "delete_group"; requestId: string; groupId: string }
+  /** Receive this group's messages (null: stop). */
+  | { type: "subscribe_group"; groupId: string | null }
+  /** The user posts to the group; "@名称" is resolved on the server. */
+  | { type: "group_post"; groupId: string; text: string; images?: ImageContent[] }
+  /** Stop every member's work in the group. */
+  | { type: "group_stop"; groupId: string }
+  /** Messages before `before` (a seq), for scrolling back. */
+  | { type: "load_group_history"; requestId: string; groupId: string; before: number };
 
 /** Workspace and file panel requests; each gets a `reply` with the same requestId. */
 export type WorkspaceRequest =
@@ -324,6 +344,12 @@ export type ServerMessage =
   | { type: "skills"; skills: SkillSummary[] }
   /** Every workspace, sent on connect and whenever one changes. */
   | { type: "workspaces"; workspaces: WorkspaceSummary[] }
+  /** Every group's summary, sent on connect and whenever one changes. */
+  | { type: "groups"; groups: GroupSummary[] }
+  /** The latest messages of the group this tab opened. */
+  | { type: "group_snapshot"; groupId: string; messages: GroupMessage[]; hasEarlier: boolean }
+  /** A new message in the group this tab opened. */
+  | { type: "group_message"; groupId: string; message: GroupMessage }
   /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
   | { type: "reply"; requestId: string; error?: string; data?: unknown };
 

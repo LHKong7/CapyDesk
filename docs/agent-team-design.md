@@ -79,7 +79,7 @@ server.ts ─ AgentRegistry ─┬─ AgentBridge("main")、AgentBridge("…")  
 pi 的 RPC 本身只能发用户消息，而其他成员的话不应该被当成用户的指令。所以投递通过 anywhere 扩展完成：
 
 1. 服务器给成员实例发 RPC `prompt`，内容是扩展命令 `/anywhere-group-sync`。pi 文档写明：扩展命令**即使 agent 正在工作也会立即执行**，不进入对话。
-2. 命令通过已有的扩展对话框通道（与共享桌面请求相同，`DESKTOP_TITLE_PREFIX` 那一套，改名为通用的“服务器请求”通道）向服务器取回待投递的群消息。服务器记下这个成员已投递到哪一条，所以同一条消息不会投递两次。
+2. 命令通过已有的扩展对话框通道（与共享桌面请求相同，原来的 `DESKTOP_TITLE_PREFIX` 已改名为通用的“服务器请求”通道 `SERVER_TITLE_PREFIX`，见 `agent/server-channel.ts`）向服务器取回待投递的群消息。服务器记下这个成员已投递到哪一条，所以同一条消息不会投递两次。
 3. 扩展用 `pi.sendMessage({ customType: "anywhere-group", content, display: true, details }, …)` 放进会话：
    - 只是让它知道：不带 `triggerTurn`，空闲时立即写进会话（排在下一条用户消息之前），工作中则排在这一轮之后，都不触发回答。（T0 验证：`deliverAs: "nextTurn"` 会排在下一条用户消息**之后**，所以不用它。）
    - @ 它的成员消息：`triggerTurn: true, deliverAs: "followUp"`，空闲时立即开始一轮，正在工作时等这一轮结束再处理。
@@ -269,7 +269,8 @@ agent 配置里的 `workspaces`（主工作区和附加工作区的 id 及读写
   - `groups`（所有群的摘要：成员、未读、是否在工作，连接时和变化时发送）；
   - `group_snapshot`（最近的群消息，有条数和字节上限）、`group_message`（一条新消息）；
   - `group_activity`（成员实例的状态和当前步骤）。
-- 成员实例作为普通 agent 出现在 `agents` 摘要里（带 `groupId`），所以审批收件箱、桌面标注、订阅和查看工作过程都不用另写。
+- 成员实例作为普通 agent 出现在 `agents` 摘要里（带 `groupId`），所以审批收件箱、桌面标注、订阅和查看工作过程都不用另写。成员的状态和当前步骤因此直接来自 `agents` 摘要，没有单独的 `group_activity` 消息；`groups` 摘要里的 `working`、`queued` 说明谁在工作、谁在等运行名额。
+- 实现上的两点补充：独占桌面的 agent，它的成员实例用它自己的那个独占桌面（不另开）；成员实例在群里的回答以 `agent_settled` 为准，如果它工作中又被 @ 或收到用户消息（排在这一轮之后），这些会合并成一轮，群里只出现最后的回答。
 
 ## 存储
 

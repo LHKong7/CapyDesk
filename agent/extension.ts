@@ -23,7 +23,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { screenshotGeometry } from "../lib/agent/coords";
-import { agentPaths, DEFAULT_AGENT_ID, terminalTitle } from "../lib/agent/profile";
+import { DEFAULT_AGENT_ID, instancePaths, terminalTitle } from "../lib/agent/profile";
 import { describeTool } from "../lib/agent/tool-meta";
 import { registerApprovals } from "./approval";
 import { askDesktop } from "./desktop-channel";
@@ -31,6 +31,7 @@ import { displaySize } from "./desktop";
 import { AgentTerminal } from "./terminal";
 import { registerDesktopTools } from "./tools";
 import { launchWorkspaces, workspaceGuide } from "./workspaces";
+import { registerGroup } from "./group";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const stateDir = process.env.ANYWHERE_STATE_DIR ?? path.join(process.cwd(), ".anywhere");
@@ -75,7 +76,7 @@ function colorDiff(diff: string) {
 
 export default function anywhere(pi: ExtensionAPI) {
   // Each agent has its own Agent Terminal (tmux socket, job directory, window title).
-  const paths = agentPaths(stateDir, agentId);
+  const paths = instancePaths(stateDir, agentId);
   // The context of the bash call that may open the terminal window, to ask for a desktop turn first.
   let bashCtx: ExtensionContext | undefined;
   const terminal = new AgentTerminal(paths.terminalDir, path.join(here, "terminal-runner.sh"), {
@@ -130,6 +131,9 @@ export default function anywhere(pi: ExtensionAPI) {
     }
     if (note) terminal.note(note).catch(() => {});
   });
+
+  // A member instance in a group: group messages and the group's instructions.
+  registerGroup(pi);
 
   const workspaces = workspaceGuide(launchWorkspaces());
   pi.on("before_agent_start", async (event) => {

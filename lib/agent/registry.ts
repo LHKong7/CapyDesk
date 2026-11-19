@@ -37,8 +37,8 @@ import {
   PROFILE_LIMITS,
   type AgentProfile,
 } from "./agent-config";
-import type { DesktopReply, DesktopRequest } from "./approval-shared";
-import { AgentBridge, type AgentClient } from "./bridge";
+import type { DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
@@ -51,6 +51,16 @@ import {
 } from "./protocol";
 import { deleteSkill, importSkill, listSkills, readSkill, saveSkill, skillExists } from "./skills";
 import { readAgentSettings } from "./settings";
+import { HistoryMedia } from "./history-media";
+import { memberPaths } from "./profile";
+import {
+  memberInstanceId,
+  parseMemberInstanceId,
+  type GroupImage,
+  type GroupProfile,
+} from "../group/group-config";
+import { GroupManager, type GroupHost } from "../group/manager";
+import { GroupStore } from "../group/store";
 import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, type FileScope } from "../workspace/files";
 import { WorkspaceManager } from "../workspace/manager";
 import {
@@ -107,6 +117,9 @@ export class AgentRegistry implements AgentHub {
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   /** The workspaces agents work in. */
   readonly workspaces: WorkspaceManager;
+  /** Agent Team groups and their members' instances. */
+  readonly groups: GroupManager;
+  private readonly media: HistoryMedia;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -123,7 +136,7 @@ export class AgentRegistry implements AgentHub {
         const state = (await getDesktopStatus(this.stateDir)).state;
         return state ? { display: state.display, width: state.width, height: state.height } : null;
       },
-      terminalTitles: () => new Map([...this.bridges.values()].map((bridge) => [terminalTitle(bridge.id, bridge.profile.name), bridge.id])),
+      terminalTitles: () => new Map([...this.bridges.values()].map((bridge) => [terminalTitle(bridge.id, bridge.displayName), bridge.id])),
       onUpdate: (windows) => this.sendToWatchers({ type: "desktop_windows", desktopId: DEFAULT_DESKTOP_ID, windows }),
       log: this.log,
     });
@@ -133,24 +146,118 @@ export class AgentRegistry implements AgentHub {
       roots: options.workspaceRoots,
       homePath: options.homePath,
     });
-    for (const profile of listProfiles(this.stateDir, this.log)) this.add(this.upgrade(profile));
+    for (const profile of listProfiles(this.stateDir, this.log)) {
+      if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
+      this.add(this.upgrade(profile));
+    }
+    this.media = new HistoryMedia(this.stateDir);
+    this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
+    for (const group of this.groups.groups()) void this.syncInstances(group, []);
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
 
-  private add(profile: AgentProfile): AgentBridge {
+  private add(profile: AgentProfile, member?: { group: BridgeGroup }): AgentBridge {
+    const { id } = profile;
     const bridge = new AgentBridge({
       log: this.log,
       stateDir: this.stateDir,
       profile,
-      admit: () => this.admit(profile.id),
+      admit: () => this.admit(id),
       onChange: () => this.scheduleRoster(),
-      onDesktopRequest: (request) => this.desktopRequest(profile.id, request),
-      onRunEnded: () => this.lease.release(profile.id),
-      prepareDesktop: (current) => this.prepareDesktop(current),
+      onServerRequest: (request) => this.serverRequest(id, request),
+      onRunEnded: () => this.lease.release(id),
+      prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
+      ...(member
+        ? {
+            paths: memberPaths(this.stateDir, member.group.id, member.group.agentId),
+            group: member.group,
+            onSettled: (result) => this.groups.onSettled(member.group.id, member.group.agentId, result),
+          }
+        : {}),
     });
-    this.bridges.set(profile.id, bridge);
+    this.bridges.set(id, bridge);
     return bridge;
+  }
+
+  /** The agents the user has (not member instances). */
+  private agentBridges(): AgentBridge[] {
+    return [...this.bridges.values()].filter((bridge) => !bridge.group);
+  }
+
+  // -------------------------------------------------------------------------
+  // Groups: member instances
+  // -------------------------------------------------------------------------
+
+  /** How an agent works in a group: its own profile, with the member instance's id. */
+  private instanceProfile(agent: AgentProfile, group: GroupProfile): AgentProfile {
+    return { ...agent, id: memberInstanceId(group.id, agent.id) };
+  }
+
+  /** Create, update or remove the member instances of a group to match its members. */
+  private async syncInstances(group: GroupProfile, removed: string[]) {
+    for (const agentId of removed) await this.dropInstance(group.id, agentId);
+    for (const agentId of group.members) {
+      const agent = this.bridges.get(agentId);
+      if (!agent || agent.group) continue;
+      const profile = this.instanceProfile(agent.profile, group);
+      const info: BridgeGroup = { id: group.id, name: group.name, agentId };
+      const existing = this.bridges.get(profile.id);
+      if (existing) {
+        if (existing.group?.name !== group.name) existing.setGroup(info);
+        await existing.updateProfile(profile);
+      } else {
+        this.add(profile, { group: info });
+      }
+    }
+    this.scheduleRoster();
+  }
+
+  /** A member left a group (or the group or agent was deleted): stop its instance, keep its sessions in the trash. */
+  private async dropInstance(groupId: string, agentId: string) {
+    const id = memberInstanceId(groupId, agentId);
+    const bridge = this.bridges.get(id);
+    if (!bridge) return;
+    for (const state of this.clients.values()) {
+      state.subscriptions.get(id)?.();
+      state.subscriptions.delete(id);
+      state.tagged.delete(id);
+    }
+    this.bridges.delete(id);
+    this.lease.release(id);
+    await bridge.shutdown();
+    execFile("tmux", ["-L", memberPaths(this.stateDir, groupId, agentId).tmuxSocket, "kill-server"], () => {});
+    new GroupStore(this.stateDir).trashMember(groupId, agentId);
+  }
+
+  private groupHost(): GroupHost {
+    return {
+      agent: (id) => {
+        const bridge = this.bridges.get(id);
+        return bridge && !bridge.group ? bridge.profile : undefined;
+      },
+      member: (group, agentId) => {
+        let bridge = this.bridges.get(memberInstanceId(group.id, agentId));
+        if (!bridge) {
+          const agent = this.bridges.get(agentId);
+          if (!agent || agent.group) throw new Error("这个成员已不存在。");
+          bridge = this.add(this.instanceProfile(agent.profile, group), { group: { id: group.id, name: group.name, agentId } });
+        }
+        const instance = bridge;
+        return { deliver: (prompt) => instance.deliverGroup(prompt), stop: () => instance.stopWork() };
+      },
+      working: (groupId, agentId) => this.bridges.get(memberInstanceId(groupId, agentId))?.status === "running",
+      membersChanged: (group, removed) => this.syncInstances(group, removed),
+      changed: () => this.scheduleRoster(),
+      storeImage: (image) => {
+        try {
+          const [block] = this.media.projectMessage({ role: "user", content: [image] }).content as { url?: string; mimeType?: string }[];
+          return block?.url ? ({ url: block.url, mimeType: image.mimeType } satisfies GroupImage) : null;
+        } catch {
+          return null;
+        }
+      },
+    };
   }
 
   /**
@@ -189,7 +296,9 @@ export class AgentRegistry implements AgentHub {
     client.send(this.roster());
     client.send(this.skillList());
     client.send(this.workspaceList());
+    client.send({ type: "groups", groups: this.groups.summaries() });
     return () => {
+      this.groups.unsubscribe(client);
       for (const remove of state.subscriptions.values()) remove();
       if (state.watchingDesktop) this.windows.setWatching(false);
       this.clients.delete(client);
@@ -273,10 +382,10 @@ export class AgentRegistry implements AgentHub {
     if (this.rosterTimer) return;
     this.rosterTimer = setTimeout(() => {
       this.rosterTimer = null;
-      const message = this.roster();
+      const messages: ServerMessage[] = [this.roster(), { type: "groups", groups: this.groups.summaries() }];
       for (const client of this.clients.keys()) {
         try {
-          client.send(message);
+          for (const message of messages) client.send(message);
         } catch {
           /* removed by its socket's close handler */
         }
@@ -330,6 +439,27 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "create_group":
+      case "update_group":
+      case "delete_group":
+      case "load_group_history": {
+        const { requestId } = message;
+        try {
+          const data = await this.groupRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "subscribe_group":
+        if (client) this.groups.subscribe(client, message.groupId);
+        return;
+      case "group_post":
+        this.groups.post(message.groupId, message.text, message.images);
+        return;
+      case "group_stop":
+        return this.groups.stop(message.groupId);
       case "create_agent": {
         const profile = this.create(message.profile);
         client?.send({ type: "agent_created", requestId: message.requestId, agentId: profile.id });
@@ -358,9 +488,11 @@ export class AgentRegistry implements AgentHub {
               .map((bridge) => bridge.handle(command)),
           );
         } else {
-          const bridge = this.bridges.get(desktopId);
-          if (!bridge || desktopMode(bridge.profile) !== "dedicated") throw new Error("这个桌面已不存在。");
-          await bridge.handle(command);
+          // A dedicated desktop: its agent and the agent's member instances.
+          const bridges = [...this.bridges.values()]
+            .filter((bridge) => bridge.desktopOwner === desktopId && desktopMode(bridge.profile) === "dedicated");
+          if (!bridges.length) throw new Error("这个桌面已不存在。");
+          await Promise.all(bridges.map((bridge) => bridge.handle(command)));
         }
         return;
       }
@@ -403,7 +535,7 @@ export class AgentRegistry implements AgentHub {
   }
 
   private create(input: unknown, initialSettings?: Record<string, unknown>): AgentProfile {
-    if (this.bridges.size >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
+    if (this.agentBridges().length >= MAX_AGENTS) throw new Error(`最多只能创建 ${MAX_AGENTS} 个 agent。`);
     const id = this.newId();
     let profile = normalizeProfile({ ...(input as object), createdAt: Date.now() }, id);
     this.checkProfile(profile);
@@ -425,7 +557,7 @@ export class AgentRegistry implements AgentHub {
 
   private duplicate(id: string): AgentProfile {
     const source = this.bridges.get(id);
-    if (!source) throw new Error("这个 agent 已不存在。");
+    if (!source || source.group) throw new Error("这个 agent 已不存在。");
     // create() assigns a new id and creation time.
     const name = [...`${source.profile.name} 副本`].slice(0, PROFILE_LIMITS.name).join("");
     const settings = readAgentSettings(agentPaths(this.stateDir, id).settingsFile);
@@ -436,14 +568,22 @@ export class AgentRegistry implements AgentHub {
     );
   }
 
+  /** An agent's profile changed: its member instances follow. */
+  private async refreshInstancesOf(agentId: string) {
+    for (const group of this.groups.groups()) {
+      if (group.members.includes(agentId)) await this.syncInstances(group, []);
+    }
+  }
+
   private async update(id: string, input: unknown) {
     const bridge = this.bridges.get(id);
-    if (!bridge) throw new Error("这个 agent 已不存在。");
+    if (!bridge || bridge.group) throw new Error("这个 agent 已不存在。");
     const profile = normalizeProfile({ ...(input as object), createdAt: bridge.profile.createdAt }, id);
     this.checkProfile(profile);
     const wasDedicated = desktopMode(bridge.profile) === "dedicated";
     saveProfile(this.stateDir, profile);
     await bridge.updateProfile(profile);
+    await this.refreshInstancesOf(id);
     if (wasDedicated && desktopMode(profile) !== "dedicated") {
       await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
     }
@@ -454,7 +594,9 @@ export class AgentRegistry implements AgentHub {
   private async delete(id: string) {
     if (id === DEFAULT_AGENT_ID) throw new Error("默认 agent 不能删除。");
     const bridge = this.bridges.get(id);
-    if (!bridge || !isAgentId(id)) throw new Error("这个 agent 已不存在。");
+    if (!bridge || bridge.group || !isAgentId(id)) throw new Error("这个 agent 已不存在。");
+    // It leaves every group; its member instances' sessions go to the trash.
+    await this.groups.agentRemoved(id);
     for (const state of this.clients.values()) {
       state.subscriptions.get(id)?.();
       state.subscriptions.delete(id);
@@ -473,6 +615,27 @@ export class AgentRegistry implements AgentHub {
     this.broadcastWorkspaces();
   }
 
+  private async groupRequest(
+    message: Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "load_group_history" }>,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "create_group": {
+        let id: string;
+        do id = randomBytes(4).toString("hex"); while (this.groups.get(id));
+        const group = await this.groups.create(message.group, id);
+        return { groupId: group.id };
+      }
+      case "update_group":
+        await this.groups.update(message.groupId, message.group);
+        return { groupId: message.groupId };
+      case "delete_group":
+        await this.groups.delete(message.groupId);
+        return {};
+      case "load_group_history":
+        return this.groups.history(message.groupId, message.before);
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Workspaces and the file panel
   // -------------------------------------------------------------------------
@@ -480,7 +643,7 @@ export class AgentRegistry implements AgentHub {
   /** Who uses a workspace: agents (primary or extra). */
   private workspaceUsers(id: string): WorkspaceSummary["usedBy"] {
     const users: WorkspaceSummary["usedBy"] = [];
-    for (const bridge of this.bridges.values()) {
+    for (const bridge of this.agentBridges()) {
       const { profile } = bridge;
       let access: WorkspaceAccess | undefined;
       if (!profile.workspaces) access = !profile.cwd && id === HOME_WORKSPACE_ID ? "write" : undefined;
@@ -571,7 +734,7 @@ export class AgentRegistry implements AgentHub {
   private skillList(): ServerMessage {
     const skills: SkillSummary[] = listSkills(this.stateDir).map((skill) => ({
       ...skill,
-      usedBy: [...this.bridges.values()].filter((bridge) => bridge.profile.skills?.includes(skill.name)).map((bridge) => bridge.id),
+      usedBy: this.agentBridges().filter((bridge) => bridge.profile.skills?.includes(skill.name)).map((bridge) => bridge.id),
     }));
     return { type: "skills", skills };
   }
@@ -619,17 +782,19 @@ export class AgentRegistry implements AgentHub {
    * reloads their skills.
    */
   private async afterSkillChange(before: string, after: string | null) {
-    for (const bridge of this.bridges.values()) {
+    for (const bridge of [...this.bridges.values()]) {
       const skills = bridge.profile.skills ?? [];
       if (!skills.includes(before)) continue;
       if (after === before) {
         await bridge.requestRestart();
         continue;
       }
+      if (bridge.group) continue; // member instances follow their agent below
       const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
       const profile = { ...bridge.profile, skills: next.length ? next : undefined };
       saveProfile(this.stateDir, profile);
       await bridge.updateProfile(profile);
+      await this.refreshInstancesOf(bridge.id);
     }
     this.broadcastSkills();
   }
@@ -637,6 +802,27 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
   // Shared desktop
   // -------------------------------------------------------------------------
+
+  /** An agent's extension asks the server something: about the shared desktop, or its group. */
+  private async serverRequest(agentId: string, request: ServerRequest): Promise<ServerReply> {
+    switch (request.op) {
+      case "acquire":
+      case "saw":
+      case "opened":
+        return this.desktopRequest(agentId, request);
+      case "group_sync":
+      case "group_context": {
+        // Only a member instance's own group: the pi process that asks identifies it.
+        const member = this.bridges.get(agentId)?.group;
+        if (!member) return request.op === "group_sync" ? { ok: true } : { ok: true, prompt: null };
+        return request.op === "group_sync"
+          ? this.groups.sync(member.id, member.agentId)
+          : { ok: true, prompt: this.groups.context(member.id, member.agentId) };
+      }
+      default:
+        return { ok: false, error: "unknown request" };
+    }
+  }
 
   /** An agent's extension asks about the shared desktop. */
   private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
@@ -680,7 +866,8 @@ export class AgentRegistry implements AgentHub {
       .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests && filter(bridge))
       .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
     // A dedicated agent whose desktop isn't up yet also needs a desktop's worth of memory.
-    const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(id, this.stateDir))).running;
+    const owner = self?.desktopOwner ?? id;
+    const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(owner, this.stateDir))).running;
     const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
     const full = () => others().length >= this.limits.maxRunningAgents || !hasRoomFor(budget);
     while (full()) {
@@ -691,7 +878,7 @@ export class AgentRegistry implements AgentHub {
       if (this.limits.maxDesktops === 0) {
         throw new Error("这台机器的内存不够开独占桌面。请把这个 agent 改成共享桌面，或换一台内存更大的机器。");
       }
-      while ((await runningDedicatedDesktops(this.stateDir, id)) >= this.limits.maxDesktops) {
+      while ((await runningDedicatedDesktops(this.stateDir, owner)) >= this.limits.maxDesktops) {
         const idle = idleOthers((bridge) => desktopMode(bridge.profile) === "dedicated");
         if (!idle.length || !(await this.stopAgent(idle[0]))) {
           throw new Error(`这台机器最多同时开 ${this.limits.maxDesktops} 个独占桌面。请先停止使用独占桌面的其他 agent。`);
@@ -714,7 +901,11 @@ export class AgentRegistry implements AgentHub {
   /** Stop an idle agent's pi (and its dedicated desktop) to free memory. */
   private async stopAgent(bridge: AgentBridge): Promise<boolean> {
     if (!(await bridge.stopIfIdle())) return false;
-    if (desktopMode(bridge.profile) === "dedicated") await stopDedicatedDesktop(bridge.id, this.stateDir).catch(() => {});
+    // A dedicated desktop stops once neither its agent nor one of its member instances runs.
+    const owner = bridge.desktopOwner;
+    const inUse = [...this.bridges.values()].some((other) => other !== bridge && other.desktopOwner === owner
+      && other.processAlive && desktopMode(other.profile) === "dedicated");
+    if (desktopMode(bridge.profile) === "dedicated" && !inUse) await stopDedicatedDesktop(owner, this.stateDir).catch(() => {});
     return true;
   }
 
@@ -727,13 +918,13 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** The desktop an agent works on: the shared one, its own, or none. */
-  private prepareDesktop(profile: AgentProfile) {
+  /** The desktop an agent works on: the shared one, its own (a member instance uses its agent's), or none. */
+  private prepareDesktop(profile: AgentProfile, owner = profile.id) {
     switch (desktopMode(profile)) {
       case "none":
         return Promise.resolve(null);
       case "dedicated":
-        return startDedicatedDesktop(profile.id, { stateDir: this.stateDir });
+        return startDedicatedDesktop(owner, { stateDir: this.stateDir });
       default:
         return startDesktop({ stateDir: this.stateDir });
     }

@@ -1,9 +1,10 @@
 "use client";
 
-import { BookOpen, ChevronDown, FolderTree, Plus } from "lucide-react";
+import { BookOpen, ChevronDown, FolderTree, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
+import type { GroupSummary } from "@/lib/group/group-config";
 
 import { AgentAvatar } from "./agent-avatar";
 import { agentActivity } from "./agent-rail";
@@ -16,6 +17,10 @@ export function AgentSwitcher({
   onCreate,
   onOpenSkills,
   onOpenWorkspaces,
+  groups = [],
+  selectedGroup,
+  onSelectGroup,
+  onCreateGroup,
 }: {
   agents: AgentSummary[] | null;
   selectedId: string;
@@ -23,6 +28,11 @@ export function AgentSwitcher({
   onCreate: () => void;
   onOpenSkills: () => void;
   onOpenWorkspaces: () => void;
+  /** Groups appear in the same menu on narrow screens. */
+  groups?: GroupSummary[];
+  selectedGroup?: GroupSummary | null;
+  onSelectGroup?: (id: string) => void;
+  onCreateGroup?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -43,8 +53,8 @@ export function AgentSwitcher({
     };
   }, [open]);
 
-  if (!selected) return <span className="font-semibold tracking-tight">anywhere</span>;
-  const others = (agents ?? []).filter((agent) => agent.id !== selectedId);
+  if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">anywhere</span>;
+  const others = (agents ?? []).filter((agent) => !agent.group && (selectedGroup || agent.id !== selectedId));
   const waiting = others.some((agent) => agent.requests.length > 0);
 
   return (
@@ -56,8 +66,17 @@ export function AgentSwitcher({
         aria-haspopup="menu"
         className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1 hover:bg-white/5 md:pointer-events-none"
       >
-        <AgentAvatar name={selected.name} avatar={selected.avatar} size="sm" />
-        <span className="truncate font-semibold tracking-tight">{selected.name}</span>
+        {selectedGroup ? (
+          <>
+            <Users className="size-4 shrink-0 text-sky-300" />
+            <span className="truncate font-semibold tracking-tight">{selectedGroup.name}</span>
+          </>
+        ) : selected ? (
+          <>
+            <AgentAvatar name={selected.name} avatar={selected.avatar} size="sm" />
+            <span className="truncate font-semibold tracking-tight">{selected.name}</span>
+          </>
+        ) : null}
         <ChevronDown className="size-3.5 shrink-0 text-zinc-500 md:hidden" />
         {waiting && <span className="size-2 shrink-0 rounded-full bg-amber-400 md:hidden" aria-label="其他 Agent 有请求" />}
       </button>
@@ -86,6 +105,37 @@ export function AgentSwitcher({
               )}
             </button>
           ))}
+          {groups.filter((group) => group.id !== selectedGroup?.id).map((group) => (
+            <button
+              key={group.id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onSelectGroup?.(group.id);
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-white/5"
+            >
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-300"><Users className="size-4" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm text-zinc-100">群「{group.name}」</span>
+                <span className="block truncate text-xs text-zinc-500">{group.working.length ? "有成员在工作" : `${group.members.length} 个成员`}</span>
+              </span>
+            </button>
+          ))}
+          {onCreateGroup && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onCreateGroup();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-sky-300 hover:bg-white/5"
+            >
+              <Users className="size-4" /> 新建群组
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

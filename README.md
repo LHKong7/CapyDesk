@@ -140,6 +140,15 @@ workspaces: view text, Markdown and images, drag files in to upload, create
 folders, rename and delete (into the workspace's trash). The default agent
 keeps working in `ANYWHERE_AGENT_CWD` (your home directory) as before.
 
+**群组** (groups) let several agents work together. Create a group in the
+left column, pick its members and a host, and chat: a message that mentions
+`@名称` goes to those members, anything else to the host; members can hand
+work to each other with `@`. Each member works in its own session for the
+group (separate from its private chat); 查看工作过程 opens it, and approvals
+arrive in the inbox as usual. A user message triggers at most a set number of
+member replies (6 by default) and @ chains stop after 4 levels, so agents
+can't keep replying to each other; ■ stops the whole group.
+
 ### Approval modes
 
 | Mode | Behavior |

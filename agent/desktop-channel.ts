@@ -1,31 +1,20 @@
 /**
- * The extension's line to the anywhere server about the shared desktop
- * (see lib/desktop/lease.ts): wait for this agent's turn before acting,
- * report screenshots and launched apps.
- *
- * Requests travel as extension dialogs whose title starts with
- * DESKTOP_TITLE_PREFIX, like approvals do; the server answers them itself
- * and the user never sees them. The pi process that asks identifies the agent.
+ * The extension's requests about the shared desktop (see lib/desktop/lease.ts):
+ * wait for this agent's turn before acting, report screenshots and launched
+ * apps. They go over the server channel (agent/server-channel.ts).
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { DESKTOP_TITLE_PREFIX, type DesktopReply, type DesktopRequest } from "../lib/agent/approval-shared";
+import type { DesktopReply, DesktopRequest } from "../lib/agent/approval-shared";
+import { askServer } from "./server-channel";
 
-export async function askDesktop(
+export function askDesktop(
   ctx: ExtensionContext | undefined,
   request: DesktopRequest,
   signal?: AbortSignal,
 ): Promise<DesktopReply> {
-  // Without a host that answers (e.g. pi run by hand), there is nobody to share with.
-  if (!ctx?.hasUI || ctx.mode !== "rpc") return { ok: true };
-  const raw = await ctx.ui.input(`${DESKTOP_TITLE_PREFIX}${JSON.stringify(request)}`, undefined, signal ? { signal } : undefined);
-  if (signal?.aborted) throw new Error("aborted");
-  if (raw === undefined) return { ok: true };
-  try {
-    return JSON.parse(raw) as DesktopReply;
-  } catch {
-    return { ok: true };
-  }
+  // Without a host that answers, there is nobody to share with.
+  return askServer<DesktopReply>(ctx, request, { ok: true }, signal);
 }
 
 /**

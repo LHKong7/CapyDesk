@@ -1,0 +1,196 @@
+/**
+ * Agent Team groups, shared by the browser, the server and the pi extension:
+ * types, validation, member instance ids and @mention parsing. Client-safe.
+ * See docs/agent-team-design.md.
+ */
+import { isAgentId } from "../agent/agent-config";
+
+const GROUP_ID = /^[0-9a-f]{8}$/;
+/** `g-<group id>-<agent id>`: one agent's working identity in one group. */
+const MEMBER_INSTANCE = /^g-([0-9a-f]{8})-([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)$/;
+
+/** Who answers a message that mentions nobody. */
+export const GROUP_REPLY_MODES = ["host", "all", "mentioned"] as const;
+export type GroupReplyMode = (typeof GROUP_REPLY_MODES)[number];
+
+export const GROUP_LIMITS = {
+  name: 40,
+  goal: 2000,
+  members: 12,
+  /** Member replies one user message may cause. */
+  perRound: { min: 1, max: 30, default: 6 },
+  /** How long a chain of members mentioning members may get. */
+  depth: { min: 1, max: 10, default: 4 },
+};
+
+export interface GroupProfile {
+  id: string;
+  name: string;
+  /** What the group is for; part of every member's instructions. */
+  goal?: string;
+  /** Agent ids, in order. */
+  members: string[];
+  /** Answers messages that mention nobody (replyMode "host"); default the first member. */
+  host?: string;
+  replyMode: GroupReplyMode;
+  limits: { perRound: number; depth: number };
+  createdAt: number;
+}
+
+/** A group as edited in the browser. */
+export type GroupInput = Omit<GroupProfile, "id" | "createdAt">;
+
+export interface GroupImage {
+  url: string;
+  mimeType: string;
+}
+
+/** One message in a group: from the user, a member (agent id) or anywhere itself ("system"). */
+export interface GroupMessage {
+  /** Position in the group, from 1. */
+  seq: number;
+  from: "user" | "system" | string;
+  text: string;
+  images?: GroupImage[];
+  /** Members this message asks to answer (agent ids). */
+  mentions?: string[];
+  at: number;
+  /** The user message (seq) whose discussion this belongs to. */
+  round: number;
+  /** For member messages: how far down a chain of mentions it is (1: answering the user). */
+  depth?: number;
+  /** For member messages: the member instance whose work produced it ("查看工作过程"). */
+  instance?: string;
+}
+
+/** What every tab knows about each group. */
+export interface GroupSummary {
+  id: string;
+  name: string;
+  goal?: string;
+  members: string[];
+  host: string;
+  replyMode: GroupReplyMode;
+  limits: GroupProfile["limits"];
+  /** Latest message, for unread counts and ordering. */
+  lastSeq: number;
+  lastAt: number;
+  /** Members working on an answer right now (agent ids). */
+  working: string[];
+  /** Members waiting for a free run slot (agent ids). */
+  queued: string[];
+}
+
+export function isGroupId(id: unknown): id is string {
+  return typeof id === "string" && GROUP_ID.test(id);
+}
+
+export function memberInstanceId(groupId: string, agentId: string): string {
+  return `g-${groupId}-${agentId}`;
+}
+
+export function parseMemberInstanceId(id: string): { groupId: string; agentId: string } | null {
+  const match = MEMBER_INSTANCE.exec(id);
+  return match ? { groupId: match[1], agentId: match[2] } : null;
+}
+
+/** An agent id or a member instance id: anything an agent command may address. */
+export function isInstanceId(id: unknown): id is string {
+  return typeof id === "string" && (isAgentId(id) || MEMBER_INSTANCE.test(id));
+}
+
+export function hostOf(group: Pick<GroupProfile, "host" | "members">): string {
+  return group.host && group.members.includes(group.host) ? group.host : group.members[0];
+}
+
+const hasControl = (text: string, allowNewlines = false) => [...text].some((char) => {
+  const code = char.charCodeAt(0);
+  return (code < 32 && !(allowNewlines && (char === "\n" || char === "\t"))) || code === 127;
+});
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function bounded(value: unknown, { min, max, default: fallback }: { min: number; max: number; default: number }, field: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${field}需在 ${min} 到 ${max} 之间。`);
+  }
+  return value;
+}
+
+/** Validate a group from the browser or from disk; throws a message the UI can show. */
+export function normalizeGroup(input: unknown, id: string): GroupProfile {
+  if (!isGroupId(id)) throw new Error("群组标识无效。");
+  if (!isObject(input)) throw new Error("群组设置无效。");
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) throw new Error("请填写群名。");
+  if ([...name].length > GROUP_LIMITS.name || hasControl(name)) throw new Error(`群名最多 ${GROUP_LIMITS.name} 个字符，且不能换行。`);
+
+  let goal: string | undefined;
+  if (input.goal !== undefined && input.goal !== null && input.goal !== "") {
+    if (typeof input.goal !== "string" || input.goal.length > GROUP_LIMITS.goal || hasControl(input.goal, true)) {
+      throw new Error(`目标说明最多 ${GROUP_LIMITS.goal} 个字符。`);
+    }
+    goal = input.goal.replace(/\r\n/g, "\n").trim() || undefined;
+  }
+
+  if (!Array.isArray(input.members) || input.members.length > GROUP_LIMITS.members) {
+    throw new Error(`成员最多 ${GROUP_LIMITS.members} 个。`);
+  }
+  const members = [...new Set(input.members)];
+  for (const member of members) {
+    if (typeof member !== "string" || !isAgentId(member)) throw new Error("成员无效。");
+  }
+  if (!members.length) throw new Error("请至少选择一个成员。");
+
+  let host: string | undefined;
+  if (input.host !== undefined && input.host !== null && input.host !== "") {
+    if (typeof input.host !== "string" || !members.includes(input.host)) throw new Error("主持人必须是群成员。");
+    host = input.host;
+  }
+
+  const replyMode = input.replyMode === undefined ? "host" : input.replyMode;
+  if (!GROUP_REPLY_MODES.includes(replyMode as GroupReplyMode)) throw new Error("回答方式无效。");
+
+  const limits = isObject(input.limits) ? input.limits : {};
+  return {
+    id,
+    name,
+    ...(goal ? { goal } : {}),
+    members: members as string[],
+    ...(host ? { host } : {}),
+    replyMode: replyMode as GroupReplyMode,
+    limits: {
+      perRound: bounded(limits.perRound, GROUP_LIMITS.perRound, "每轮上限"),
+      depth: bounded(limits.depth, GROUP_LIMITS.depth, "@ 链的层数"),
+    },
+    createdAt: typeof input.createdAt === "number" && Number.isFinite(input.createdAt) ? input.createdAt : Date.now(),
+  };
+}
+
+const WORD = /[A-Za-z0-9_]/;
+
+/**
+ * The members a text mentions with "@名称", in order of appearance. Longer
+ * names win ("@Ann Lee" over "@Ann"); a name ending in a letter or digit must
+ * not run into more letters ("@Ann" doesn't match "@Anna"). CJK names may be
+ * followed directly by text ("@研究员请看").
+ */
+export function findMentions(text: string, members: { id: string; name: string }[]): string[] {
+  const candidates = members.filter((member) => member.name).sort((a, b) => b.name.length - a.name.length);
+  const found: string[] = [];
+  let index = text.indexOf("@");
+  while (index !== -1) {
+    const rest = text.slice(index + 1);
+    const match = candidates.find((member) => {
+      if (!rest.startsWith(member.name)) return false;
+      const next = rest[member.name.length];
+      return next === undefined || !(WORD.test(member.name.at(-1)!) && WORD.test(next));
+    });
+    if (match && !found.includes(match.id)) found.push(match.id);
+    index = text.indexOf("@", index + 1 + (match ? match.name.length : 0));
+  }
+  return found;
+}

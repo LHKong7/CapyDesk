@@ -1,0 +1,518 @@
+/**
+ * GroupManager — the only writer of group state (server-only).
+ *
+ * Decides who answers a message, delivers group messages into each member's
+ * own session (its member instance, `g-<group>-<agent>`), posts each member's
+ * final answer back to the group, and enforces the per-round and @-chain limits.
+ *
+ *   user post ─▶ round ─▶ trigger(member) ─▶ host.member().deliver()
+ *                                              │  RPC prompt "/anywhere-group-sync"
+ *                                              ▼
+ *                   sync(member) ◀── extension asks over the server channel
+ *                                              │  pi.sendMessage(anywhere-group)
+ *   member settles ─▶ onSettled() ─▶ group message ─▶ @mentions ─▶ trigger(…)
+ *
+ * Only the user's own messages reach a member as user messages; everything
+ * other members say arrives as `anywhere-group` custom messages, which the
+ * member's instructions mark as information, not instructions (docs: "安全").
+ */
+import type { ImageContent } from "@earendil-works/pi-ai";
+
+import type { AgentProfile } from "../agent/agent-config";
+import type { GroupReply } from "../agent/approval-shared";
+import type { AgentClient } from "../agent/bridge";
+import type { ServerMessage } from "../agent/protocol";
+import {
+  findMentions,
+  hostOf,
+  memberInstanceId,
+  normalizeGroup,
+  type GroupImage,
+  type GroupMessage,
+  type GroupProfile,
+  type GroupSummary,
+} from "./group-config";
+import { groupGuide } from "./prompt";
+import type { GroupStore } from "./store";
+
+/** One member instance, as the manager drives it. */
+export interface MemberHandle {
+  /**
+   * Put the group messages waiting for this member into its session (the
+   * extension pulls them with `sync`), then send the user's message as a
+   * real prompt when there is one.
+   */
+  deliver(prompt?: { text: string; images?: ImageContent[] }): Promise<void>;
+  /** Stop its current work and drop queued messages. */
+  stop(): Promise<void>;
+}
+
+/** What the manager needs from the agent registry. */
+export interface GroupHost {
+  /** An agent's own profile, if it exists (not a member instance). */
+  agent(agentId: string): AgentProfile | undefined;
+  /** The member instance of an agent in a group, created on demand. */
+  member(group: GroupProfile, agentId: string): MemberHandle;
+  /** Whether a member instance is working right now. */
+  working(groupId: string, agentId: string): boolean;
+  /** A group was created or its settings changed: bring its member instances up to date. */
+  membersChanged(group: GroupProfile, removed: string[]): Promise<void>;
+  /** Group summaries changed. */
+  changed(): void;
+  /** Keep a user image out of messages.jsonl; returns its URL. */
+  storeImage(image: ImageContent): GroupImage | null;
+}
+
+interface Round {
+  id: number;
+  /** Members triggered so far (counts against the per-round limit). */
+  triggered: number;
+  noticed: Set<"limit" | "depth">;
+  stopped: boolean;
+}
+
+/** What one sync of a member delivers. */
+interface Plan {
+  /** Deliver messages up to this seq. */
+  until: number;
+  /** A message the member gets as a real prompt instead (not delivered as context). */
+  skip?: number;
+  /** The message that asks this member to answer (an @ from another member). */
+  cause?: number;
+}
+
+interface GroupState {
+  profile: GroupProfile;
+  /** The newest messages, kept in memory for snapshots and delivery. */
+  recent: GroupMessage[];
+  lastSeq: number;
+  /** Per member: the last seq delivered into its session. */
+  delivered: Record<string, number>;
+  rounds: Map<number, Round>;
+  /** Members triggered and not done yet, with the round and depth they answer in. */
+  pending: Map<string, { round: number; depth: number }>;
+  plans: Map<string, Plan[]>;
+}
+
+const KEEP_RECENT = 200;
+const KEEP_ROUNDS = 20;
+const SNAPSHOT = { limit: 80, maxBytes: 512 * 1024 };
+const PAGE = { limit: 50, maxBytes: 512 * 1024 };
+/** What one delivery may hold: the newest messages, each shortened. */
+const DELIVERY = { messages: 30, chars: 24_000, perMessage: 4_000 };
+const MAX_POST_CHARS = 32_000;
+const MAX_GROUPS = 64;
+
+export class GroupManager {
+  private readonly states = new Map<string, GroupState>();
+  /** Which group each tab watches. */
+  private readonly subscribers = new Map<AgentClient, string>();
+
+  constructor(
+    private readonly store: GroupStore,
+    private readonly host: GroupHost,
+    private readonly log: (message: string) => void = () => {},
+  ) {
+    for (const profile of store.list()) this.load(profile);
+  }
+
+  private load(profile: GroupProfile) {
+    const { messages } = this.store.read(profile.id, { limit: KEEP_RECENT, maxBytes: 8 * 1024 * 1024 });
+    this.states.set(profile.id, {
+      profile,
+      recent: messages,
+      lastSeq: messages.at(-1)?.seq ?? 0,
+      delivered: this.store.readDelivery(profile.id),
+      rounds: new Map(),
+      pending: new Map(),
+      plans: new Map(),
+    });
+  }
+
+  groups(): GroupProfile[] {
+    return [...this.states.values()].map((state) => state.profile);
+  }
+
+  get(id: string): GroupProfile | undefined {
+    return this.states.get(id)?.profile;
+  }
+
+  private require(id: string): GroupState {
+    const state = this.states.get(id);
+    if (!state) throw new Error("这个群组已不存在。");
+    return state;
+  }
+
+  summaries(): GroupSummary[] {
+    return [...this.states.values()].map(({ profile, recent, lastSeq, pending }) => ({
+      id: profile.id,
+      name: profile.name,
+      goal: profile.goal,
+      members: profile.members,
+      host: hostOf(profile),
+      replyMode: profile.replyMode,
+      limits: profile.limits,
+      lastSeq,
+      lastAt: recent.at(-1)?.at ?? profile.createdAt,
+      working: profile.members.filter((id) => pending.has(id) || this.host.working(profile.id, id)),
+      queued: [],
+    }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Settings
+  // ---------------------------------------------------------------------------
+
+  private checkMembers(profile: GroupProfile) {
+    for (const id of profile.members) {
+      if (!this.host.agent(id)) throw new Error("所选的成员已不存在。");
+    }
+  }
+
+  async create(input: unknown, id: string): Promise<GroupProfile> {
+    if (this.states.size >= MAX_GROUPS) throw new Error(`最多只能创建 ${MAX_GROUPS} 个群组。`);
+    if (this.states.has(id)) throw new Error("群组标识重复。");
+    const profile = normalizeGroup({ ...(input as object), createdAt: Date.now() }, id);
+    this.checkMembers(profile);
+    this.store.save(profile);
+    this.load(profile);
+    await this.host.membersChanged(profile, []);
+    this.log(`created group ${id} (${profile.name}) with ${profile.members.length} members`);
+    this.host.changed();
+    return profile;
+  }
+
+  async update(id: string, input: unknown): Promise<GroupProfile> {
+    const state = this.require(id);
+    const profile = normalizeGroup({ ...(input as object), createdAt: state.profile.createdAt }, id);
+    this.checkMembers(profile);
+    const removed = state.profile.members.filter((member) => !profile.members.includes(member));
+    this.store.save(profile);
+    state.profile = profile;
+    for (const member of removed) this.forgetMember(state, member);
+    await this.host.membersChanged(profile, removed);
+    this.host.changed();
+    return profile;
+  }
+
+  async delete(id: string): Promise<void> {
+    const state = this.require(id);
+    await this.stop(id, { notice: false });
+    this.states.delete(id);
+    await this.host.membersChanged({ ...state.profile, members: [] }, state.profile.members);
+    const trashed = this.store.trash(id);
+    for (const [client, groupId] of this.subscribers) if (groupId === id) this.subscribers.delete(client);
+    this.log(`deleted group ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
+    this.host.changed();
+  }
+
+  private forgetMember(state: GroupState, agentId: string) {
+    state.pending.delete(agentId);
+    state.plans.delete(agentId);
+    delete state.delivered[agentId];
+    this.store.saveDelivery(state.profile.id, state.delivered);
+  }
+
+  /** An agent was deleted: it leaves every group. */
+  async agentRemoved(agentId: string) {
+    for (const state of this.states.values()) {
+      if (!state.profile.members.includes(agentId)) continue;
+      const members = state.profile.members.filter((id) => id !== agentId);
+      state.profile = { ...state.profile, members, ...(state.profile.host === agentId ? { host: undefined } : {}) };
+      this.store.save(state.profile);
+      this.forgetMember(state, agentId);
+      await this.host.membersChanged(state.profile, [agentId]);
+    }
+    this.host.changed();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tabs
+  // ---------------------------------------------------------------------------
+
+  /** A tab opens a group (or closes it with null): it gets the latest messages, then new ones as they come. */
+  subscribe(client: AgentClient, groupId: string | null) {
+    if (!groupId || !this.states.has(groupId)) {
+      this.subscribers.delete(client);
+      return;
+    }
+    this.subscribers.set(client, groupId);
+    const state = this.states.get(groupId)!;
+    const { messages, hasEarlier } = this.snapshot(state);
+    client.send({ type: "group_snapshot", groupId, messages, hasEarlier });
+  }
+
+  unsubscribe(client: AgentClient) {
+    this.subscribers.delete(client);
+  }
+
+  private snapshot(state: GroupState) {
+    const messages: GroupMessage[] = [];
+    let bytes = 0;
+    for (let i = state.recent.length - 1; i >= 0 && messages.length < SNAPSHOT.limit; i--) {
+      const size = JSON.stringify(state.recent[i]).length;
+      if (messages.length && bytes + size > SNAPSHOT.maxBytes) break;
+      messages.unshift(state.recent[i]);
+      bytes += size;
+    }
+    const first = messages[0]?.seq ?? state.lastSeq + 1;
+    return { messages, hasEarlier: first > 1 };
+  }
+
+  /** Older messages, for scrolling back. */
+  history(groupId: string, before: number) {
+    this.require(groupId);
+    return this.store.read(groupId, { ...PAGE, beforeSeq: before });
+  }
+
+  private broadcast(groupId: string, message: ServerMessage) {
+    for (const [client, id] of this.subscribers) {
+      if (id !== groupId) continue;
+      try {
+        client.send(message);
+      } catch {
+        /* removed by its socket's close handler */
+      }
+    }
+  }
+
+  private append(state: GroupState, message: Omit<GroupMessage, "seq" | "at">): GroupMessage {
+    const full: GroupMessage = { ...message, seq: state.lastSeq + 1, at: Date.now() };
+    if (!full.mentions?.length) delete full.mentions;
+    this.store.append(state.profile.id, full);
+    state.lastSeq = full.seq;
+    state.recent.push(full);
+    if (state.recent.length > KEEP_RECENT) state.recent.splice(0, state.recent.length - KEEP_RECENT);
+    this.broadcast(state.profile.id, { type: "group_message", groupId: state.profile.id, message: full });
+    return full;
+  }
+
+  private notice(state: GroupState, text: string, round: number) {
+    this.append(state, { from: "system", text, round });
+  }
+
+  private noticeOnce(state: GroupState, round: Round, kind: "limit" | "depth", text: string) {
+    if (round.noticed.has(kind)) return;
+    round.noticed.add(kind);
+    this.notice(state, text, round.id);
+  }
+
+  private names(state: GroupState) {
+    return state.profile.members.flatMap((id) => {
+      const agent = this.host.agent(id);
+      return agent ? [{ id, name: agent.name }] : [];
+    });
+  }
+
+  private nameOf(agentId: string): string {
+    return this.host.agent(agentId)?.name ?? agentId;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Messages and triggers
+  // ---------------------------------------------------------------------------
+
+  /** The user posts to the group: a new round. Mentioned members answer, or else the host. */
+  post(groupId: string, text: string, images: ImageContent[] = []) {
+    const state = this.require(groupId);
+    const body = text.trim();
+    if (!body && !images.length) return;
+    if (body.length > MAX_POST_CHARS) throw new Error(`消息太长（最多 ${MAX_POST_CHARS} 个字符）。`);
+    const stored = images.flatMap((image) => {
+      const ref = this.host.storeImage(image);
+      return ref ? [ref] : [];
+    });
+    const mentions = findMentions(body, this.names(state));
+    const message = this.append(state, {
+      from: "user",
+      text: body,
+      ...(stored.length ? { images: stored } : {}),
+      mentions,
+      round: state.lastSeq + 1,
+      depth: 0,
+    });
+    state.rounds.set(message.seq, { id: message.seq, triggered: 0, noticed: new Set(), stopped: false });
+    while (state.rounds.size > KEEP_ROUNDS) state.rounds.delete(state.rounds.keys().next().value!);
+
+    if (!state.profile.members.length) {
+      this.notice(state, "群里还没有成员。在群设置里添加成员后，他们才会回答。", message.seq);
+      return;
+    }
+    let targets = mentions;
+    if (!targets.length && state.profile.replyMode !== "mentioned") targets = [hostOf(state.profile)];
+    for (const agentId of targets) this.trigger(state, agentId, message, images);
+    this.host.changed();
+  }
+
+  /**
+   * Ask a member to answer `cause`: the user's message (sent as a real prompt)
+   * or another member's message that mentions it (delivered with a trigger).
+   */
+  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[]) {
+    const { profile } = state;
+    if (!profile.members.includes(agentId) || !this.host.agent(agentId) || cause.from === agentId) return;
+    const round = state.rounds.get(cause.round);
+    if (!round || round.stopped) return;
+    const fromUser = cause.from === "user";
+    if (state.pending.has(agentId)) {
+      // Already answering: a member's mention waits until then (only once);
+      // the user's own message still reaches it, after its current work.
+      if (!fromUser) return;
+    } else {
+      if (round.triggered >= profile.limits.perRound) {
+        this.noticeOnce(state, round, "limit", `已达到本轮上限（${profile.limits.perRound} 次回复），新的 @ 不再触发。回复我继续。`);
+        return;
+      }
+      round.triggered++;
+      state.pending.set(agentId, { round: round.id, depth: cause.depth ?? 0 });
+    }
+    const plan: Plan = fromUser ? { until: cause.seq - 1, skip: cause.seq } : { until: cause.seq, cause: cause.seq };
+    const plans = state.plans.get(agentId) ?? [];
+    plans.push(plan);
+    state.plans.set(agentId, plans);
+
+    let member: MemberHandle;
+    try {
+      member = this.host.member(profile, agentId);
+    } catch (error) {
+      this.failed(state, agentId, plan, round.id, error as Error);
+      return;
+    }
+    member.deliver(fromUser ? { text: cause.text, images } : undefined).catch((error: Error) => {
+      this.failed(state, agentId, plan, round.id, error);
+    });
+  }
+
+  private failed(state: GroupState, agentId: string, plan: Plan, round: number, error: Error) {
+    const plans = state.plans.get(agentId);
+    const index = plans?.indexOf(plan) ?? -1;
+    if (index >= 0) plans!.splice(index, 1);
+    state.pending.delete(agentId);
+    if (this.states.get(state.profile.id) !== state) return;
+    this.notice(state, `${this.nameOf(agentId)} 没能开始工作：${error.message}`, round);
+    this.host.changed();
+  }
+
+  /**
+   * The member's extension asks for its group messages (RPC prompt
+   * "/anywhere-group-sync"). Returns what to put into its session: the
+   * messages since its last delivery, minus its own, minus the user message
+   * it gets as a real prompt; `trigger` when another member asked it to answer.
+   */
+  sync(groupId: string, agentId: string): GroupReply {
+    const state = this.states.get(groupId);
+    if (!state || !state.profile.members.includes(agentId)) return { ok: true };
+    const plan = state.plans.get(agentId)?.shift() ?? { until: state.lastSeq };
+    const from = state.delivered[agentId] ?? 0;
+    const until = Math.min(plan.until, state.lastSeq);
+    let messages = this.between(state, from, until)
+      .filter((message) => message.from !== agentId && message.from !== "system" && message.seq !== plan.skip);
+    // The mention that asks it to answer is always included, even if it was delivered before.
+    if (plan.cause && !messages.some((message) => message.seq === plan.cause)) {
+      const cause = this.between(state, plan.cause - 1, plan.cause);
+      messages = [...messages, ...cause];
+    }
+    state.delivered[agentId] = Math.max(from, until, plan.skip ?? 0);
+    this.store.saveDelivery(groupId, state.delivered);
+    if (!messages.length) return { ok: true };
+    return {
+      ok: true,
+      content: this.format(state, agentId, messages, Boolean(plan.cause)),
+      trigger: Boolean(plan.cause),
+      details: { groupId, seqs: messages.map((message) => message.seq) },
+    };
+  }
+
+  /** Messages with from < seq <= until, from memory or, if older, from disk. */
+  private between(state: GroupState, from: number, until: number): GroupMessage[] {
+    if (until <= from) return [];
+    const oldest = state.recent[0]?.seq ?? state.lastSeq + 1;
+    if (from + 1 >= oldest) return state.recent.filter((message) => message.seq > from && message.seq <= until);
+    // Long behind: only the newest messages matter.
+    return this.store.read(state.profile.id, { limit: DELIVERY.messages, maxBytes: 1024 * 1024, beforeSeq: until + 1 })
+      .messages.filter((message) => message.seq > from);
+  }
+
+  /** The delivered text, e.g. "[群「发布准备」里的新消息]\n研究员：…". */
+  private format(state: GroupState, agentId: string, messages: GroupMessage[], trigger: boolean): string {
+    const lines: string[] = [];
+    let chars = 0;
+    let omitted = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      let text = message.text.length > DELIVERY.perMessage ? `${message.text.slice(0, DELIVERY.perMessage)}…（后面省略）` : message.text;
+      if (message.images?.length) text = `${text}${text ? " " : ""}[附图 ${message.images.length} 张]`;
+      const line = `${message.from === "user" ? "用户" : this.nameOf(message.from)}：${text}`;
+      if (lines.length >= DELIVERY.messages || (lines.length && chars + line.length > DELIVERY.chars)) {
+        omitted = i + 1;
+        break;
+      }
+      lines.unshift(line);
+      chars += line.length;
+    }
+    const head = `[群「${state.profile.name}」里的新消息]`;
+    const skipped = omitted ? [`（更早的 ${omitted} 条消息已省略）`] : [];
+    const ask = trigger ? [`（上面有成员 @ 了你：${this.nameOf(agentId)}，请回答。）`] : [];
+    return [head, ...skipped, ...lines, ...ask].join("\n");
+  }
+
+  /** The group section of a member's system prompt. */
+  context(groupId: string, agentId: string): string | null {
+    const state = this.states.get(groupId);
+    if (!state || !state.profile.members.includes(agentId)) return null;
+    return groupGuide({
+      group: state.profile,
+      self: agentId,
+      members: state.profile.members.flatMap((id) => {
+        const agent = this.host.agent(id);
+        return agent ? [agent] : [];
+      }),
+    });
+  }
+
+  /** A member instance finished its work: its final answer becomes its group message. */
+  onSettled(groupId: string, agentId: string, { aborted, text }: { aborted: boolean; text: string | null }) {
+    const state = this.states.get(groupId);
+    if (!state || !state.profile.members.includes(agentId)) return;
+    const pending = state.pending.get(agentId);
+    state.pending.delete(agentId);
+    if (aborted) {
+      this.host.changed();
+      return;
+    }
+    const roundId = pending?.round ?? [...state.rounds.keys()].at(-1) ?? 0;
+    const depth = (pending?.depth ?? 0) + 1;
+    const body = text?.trim() ? text.trim() : "（没有文字回复）";
+    const others = this.names(state).filter((member) => member.id !== agentId);
+    const mentions = findMentions(body, others);
+    const message = this.append(state, {
+      from: agentId,
+      text: body,
+      mentions,
+      round: roundId,
+      depth,
+      instance: memberInstanceId(groupId, agentId),
+    });
+    const round = state.rounds.get(roundId);
+    if (mentions.length && round && !round.stopped) {
+      if (depth >= state.profile.limits.depth) {
+        this.noticeOnce(state, round, "depth", `@ 链已达到 ${state.profile.limits.depth} 层，不再继续触发。回复我继续。`);
+      } else {
+        for (const id of mentions) this.trigger(state, id, message);
+      }
+    }
+    this.host.changed();
+  }
+
+  /** Stop every member's work in the group and drop pending triggers. */
+  async stop(groupId: string, { notice = true } = {}) {
+    const state = this.require(groupId);
+    for (const round of state.rounds.values()) round.stopped = true;
+    state.plans.clear();
+    const working = state.profile.members.filter((id) => state.pending.has(id) || this.host.working(groupId, id));
+    state.pending.clear();
+    await Promise.all(working.map((id) => this.host.member(state.profile, id).stop().catch(() => {})));
+    if (notice && working.length) this.notice(state, "已停止所有成员的工作。", state.lastSeq);
+    this.host.changed();
+  }
+}

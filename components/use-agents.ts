@@ -18,11 +18,24 @@ import {
   type WorkspaceRequest,
 } from "@/lib/agent/protocol";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
+import type { ImageContent } from "@earendil-works/pi-ai";
 
 /** Client messages that get a `reply`; their requestId is filled in by `request`. */
 export type RequestMessage =
   | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
+  | Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "load_group_history" }>
   | WorkspaceRequest;
+
+/** The group open in this tab. */
+export interface GroupView {
+  id: string;
+  messages: GroupMessage[];
+  /** Older messages exist on the server. */
+  hasEarlier: boolean;
+  /** The first snapshot arrived. */
+  loaded: boolean;
+}
 export type WithoutRequestId<T> = T extends unknown ? Omit<T, "requestId"> : never;
 
 /** The selected agent, as the chat panel uses it. */
@@ -58,6 +71,15 @@ export interface AgentsConnection {
   skills: SkillSummary[];
   /** Every workspace on the server. */
   workspaces: WorkspaceSummary[];
+  /** Every group's summary. */
+  groups: GroupSummary[];
+  /** The group open in this tab, if any. */
+  group: GroupView | null;
+  /** Open a group (null: close it). */
+  openGroup(groupId: string | null): void;
+  postToGroup(text: string, images: ImageContent[]): boolean;
+  /** Load the page of messages before the oldest one shown. */
+  loadEarlierGroupMessages(): Promise<void>;
   /** Send a request that gets a reply (skill library, workspaces, files); rejects with the server's message. */
   request<T = unknown>(message: WithoutRequestId<RequestMessage>): Promise<T>;
   /** Send any message, e.g. an approval for another agent or an agent change. */
@@ -68,6 +90,7 @@ export interface AgentsConnection {
 }
 
 const SELECTED_KEY = "anywhere:selected-agent";
+const GROUP_KEY = "anywhere:open-group";
 /** The desktop agents share (lib/desktop/config.ts DEFAULT_DESKTOP_ID). */
 const SHARED_DESKTOP_ID = "main";
 
@@ -93,6 +116,9 @@ export function useAgents(): AgentsConnection {
   const [windows, setWindows] = useState<DesktopWindowInfo[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [group, setGroup] = useState<GroupView | null>(null);
+  const groupRef = useRef<string | null>(null);
   /** Requests waiting for their reply, by request id. */
   const replies = useRef(new Map<string, { resolve: (data: unknown) => void; reject: (error: Error) => void }>());
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
@@ -164,6 +190,15 @@ export function useAgents(): AgentsConnection {
     selectedRef.current = savedSelection();
     setSelectedId(selectedRef.current);
     resetAgentState();
+    try {
+      const saved = window.localStorage.getItem(GROUP_KEY);
+      if (saved) {
+        groupRef.current = saved;
+        setGroup({ id: saved, messages: [], hasEarlier: false, loaded: false });
+      }
+    } catch {
+      /* a convenience only */
+    }
 
     const connect = () => {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -176,6 +211,7 @@ export function useAgents(): AgentsConnection {
         setConnection("open");
         socket.send(JSON.stringify({ type: "subscribe", agentIds: [selectedRef.current] } satisfies ClientMessage));
         socket.send(JSON.stringify({ type: "watch_desktop", desktopId: SHARED_DESKTOP_ID } satisfies ClientMessage));
+        if (groupRef.current) socket.send(JSON.stringify({ type: "subscribe_group", groupId: groupRef.current } satisfies ClientMessage));
       };
       socket.onmessage = (event) => {
         if (disposed || socketRef.current !== socket) return;
@@ -203,6 +239,29 @@ export function useAgents(): AgentsConnection {
             return;
           case "workspaces":
             setWorkspaces(message.workspaces);
+            return;
+          case "groups":
+            setGroups(message.groups);
+            // The open group was deleted (here or in another tab).
+            if (groupRef.current && !message.groups.some((item) => item.id === groupRef.current)) {
+              groupRef.current = null;
+              setGroup(null);
+              try {
+                window.localStorage.removeItem(GROUP_KEY);
+              } catch {
+                /* a convenience only */
+              }
+            }
+            return;
+          case "group_snapshot":
+            if (message.groupId !== groupRef.current) return;
+            setGroup({ id: message.groupId, messages: message.messages, hasEarlier: message.hasEarlier, loaded: true });
+            return;
+          case "group_message":
+            if (message.groupId !== groupRef.current) return;
+            setGroup((current) => current && current.id === message.groupId && !current.messages.some((m) => m.seq === message.message.seq)
+              ? { ...current, messages: [...current.messages, message.message] }
+              : current);
             return;
           case "reply": {
             const pending = replies.current.get(message.requestId);
@@ -283,6 +342,43 @@ export function useAgents(): AgentsConnection {
     socket.send(JSON.stringify({ ...message, requestId }));
   }), []);
 
+  const openGroup = useCallback((groupId: string | null) => {
+    if (groupRef.current === groupId) return;
+    groupRef.current = groupId;
+    setGroup(groupId ? { id: groupId, messages: [], hasEarlier: false, loaded: false } : null);
+    try {
+      if (groupId) window.localStorage.setItem(GROUP_KEY, groupId);
+      else window.localStorage.removeItem(GROUP_KEY);
+    } catch {
+      /* a convenience only */
+    }
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "subscribe_group", groupId } satisfies ClientMessage));
+    }
+  }, []);
+
+  const postToGroup = useCallback((text: string, images: ImageContent[]) => {
+    const groupId = groupRef.current;
+    if (!groupId) return false;
+    return sendRaw({ type: "group_post", groupId, text, ...(images.length ? { images } : {}) });
+  }, [sendRaw]);
+
+  const loadEarlierGroupMessages = useCallback(async () => {
+    const current = group;
+    if (!current || !current.hasEarlier || !current.messages.length) return;
+    const page = await request<{ messages: GroupMessage[]; hasEarlier: boolean }>({
+      type: "load_group_history", groupId: current.id, before: current.messages[0].seq,
+    });
+    setGroup((latest) => latest && latest.id === current.id
+      ? {
+          ...latest,
+          messages: [...page.messages.filter((m) => m.seq < (latest.messages[0]?.seq ?? Infinity)), ...latest.messages],
+          hasEarlier: page.hasEarlier,
+        }
+      : latest);
+  }, [group, request]);
+
   const clearError = useCallback(() => setError(null), []);
   const browseHistory = useCallback(() => historyRef.current?.browse(), []);
   const loadEarlierHistory = useCallback(() => historyRef.current?.earlier(), []);
@@ -302,6 +398,11 @@ export function useAgents(): AgentsConnection {
     windows,
     skills,
     workspaces,
+    groups,
+    group,
+    openGroup,
+    postToGroup,
+    loadEarlierGroupMessages,
     request,
     sendRaw,
     createAgent,
