@@ -294,7 +294,7 @@ test("pruning in place releases the same screenshots, batch by batch, as pruning
     live.push(shot(n));
     // What the model is sent each request, with images released along the way…
     const sent = releasePrunedScreenshots(live as never);
-    assert.equal(sent, live as never, "the same array, changed in place");
+    assert.ok((sent as unknown) === live, "the same array, changed in place");
     // …is what pruning the full, untouched history would send.
     const expected = pruneScreenshots(Array.from({ length: n }, (_, i) => shot(i + 1)) as never);
     assert.deepEqual(sent.map(hasImage), expected.map(hasImage), `after ${n} screenshots`);
