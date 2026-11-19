@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import type { AgentProfile } from "../lib/agent/agent-config";
+import { normalizeProfile, type AgentProfile } from "../lib/agent/agent-config";
 import { parseClientMessage } from "../lib/agent/agent-ws";
 import type { AgentClient } from "../lib/agent/bridge";
 import { instancePaths, memberPaths } from "../lib/agent/profile";
@@ -14,6 +14,7 @@ import { AgentRegistry } from "../lib/agent/registry";
 import { findMentions, isInstanceId, memberBoundary, memberInstanceId, normalizeGroup, parseMemberInstanceId, type GroupMessage } from "../lib/group/group-config";
 import { GroupManager, type GroupHost } from "../lib/group/manager";
 import { GroupStore } from "../lib/group/store";
+import { GROUP_TEMPLATES, newMemberId } from "../lib/group/templates";
 
 const GiB = 1024 ** 3;
 
@@ -320,7 +321,7 @@ test("registry: a group's members get instances with their own sessions; only th
   registry.addClient(client);
   const reply = (requestId: string) => messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
 
-  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布准备", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布准备", host: "agent-a", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
   const { groupId } = reply("g").data as { groupId: string };
   const instance = registry.get(memberInstanceId(groupId, "agent-a"))!;
   assert.deepEqual(instance.group, { id: groupId, name: "发布准备", agentId: "agent-a" });
@@ -377,7 +378,7 @@ test("shared content: the group workspace with NOTES.md, group skills only in th
     .launchWorkspaces(registry.get(id)!.profile);
   const base = { replyMode: "host", limits: { perRound: 6, depth: 4 } } as const;
 
-  await registry.handle({ type: "create_group", requestId: "g", group: { ...base, name: "发布准备", goal: "周五发布", members: ["agent-a", "agent-b"], skills: ["shared-skill"] } }, client);
+  await registry.handle({ type: "create_group", requestId: "g", group: { ...base, name: "发布准备", goal: "周五发布", host: "agent-a", members: ["agent-a", "agent-b"], skills: ["shared-skill"] } }, client);
   const { groupId } = reply("g").data as { groupId: string };
   const group = registry.groups.get(groupId)!;
   const workspace = registry.workspaces.get(group.workspace!)!;
@@ -472,7 +473,7 @@ test("registry: at the run limit a member waits for a slot; stopping the group c
   const messages: ServerMessage[] = [];
   const client: AgentClient = { send: (message) => { messages.push(message); } };
   registry.addClient(client);
-  await registry.handle({ type: "create_group", requestId: "g", group: { name: "四人群", members: ["agent-a", "agent-b", "agent-c", "agent-d"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "四人群", host: "agent-a", members: ["agent-a", "agent-b", "agent-c", "agent-d"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
   const { groupId } = (messages.find((m) => m.type === "reply") as { data: { groupId: string } }).data;
   // Two members are running: with three slots, the last is kept for a private chat, so the next member waits.
   const fake = (id: string, status: string) => {
@@ -607,7 +608,7 @@ test("registry: renaming an agent to a name its group already has is refused", a
   t.after(() => registry.shutdown());
   const messages: ServerMessage[] = [];
   const client: AgentClient = { send: (message) => { messages.push(message); } };
-  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布", host: "agent-a", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
   await assert.rejects(
     registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "开发者", desktop: { mode: "none" } } }, client),
     /群「发布」里已经有成员叫“开发者”/,
@@ -719,4 +720,61 @@ test("registry: 新话题 moves a member's sessions to the trash and resets its 
   assert.equal(registry.get(memberInstanceId(groupId, "agent-a"))!.summary().status, "stopped");
   assert.ok(parseClientMessage(JSON.stringify({ type: "group_new_topic", requestId: "x", groupId })));
   assert.equal(parseClientMessage(JSON.stringify({ type: "group_new_topic", groupId })), null);
+});
+
+test("registry: a group from a template creates its new agents in the same step; the host must be chosen", async (t) => {
+  const dir = temp(t);
+  saveProfile(dir, { id: "agent-a", name: "研究员", desktop: { mode: "none" }, createdAt: 1 });
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  registry.addClient(client);
+  const reply = (requestId: string) => messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
+  const base = { replyMode: "host", limits: { perRound: 6, depth: 4 } } as const;
+  const agentCount = () => (registry as unknown as { agentBridges(): unknown[] }).agentBridges().length;
+  const before = agentCount();
+
+  // Several members, no host: refused before anything is created.
+  await registry.handle({ type: "create_group", requestId: "n", group: { ...base, name: "g", members: ["agent-a", "+0"] }, newMembers: [{ name: "写手" }] }, client);
+  assert.match(reply("n").error!, /请选择主持人/);
+  assert.equal(agentCount(), before);
+
+  const template = GROUP_TEMPLATES.find((item) => item.id === "research-writing")!;
+  const newMembers = template.members.map((profile, index) => (index === 0 ? { ...profile, name: "研究员 2" } : profile));
+  await registry.handle({
+    type: "create_group",
+    requestId: "g",
+    group: { ...base, name: template.name, goal: template.goal, members: ["agent-a", ...newMembers.map((_, i) => newMemberId(i))], host: newMemberId(0) },
+    newMembers,
+  }, client);
+  const { groupId, agentIds } = reply("g").data as { groupId: string; agentIds: string[] };
+  assert.equal(agentIds.length, 3);
+  const group = registry.groups.get(groupId)!;
+  assert.deepEqual(group.members, ["agent-a", ...agentIds]);
+  assert.equal(group.host, agentIds[0]);
+  assert.deepEqual(agentIds.map((id) => registry.get(id)!.profile.name), ["研究员 2", "写手", "审校"]);
+  assert.deepEqual(registry.get(agentIds[2])!.profile.tools, { preset: "readonly" });
+  assert.equal(agentCount(), before + 3);
+
+  // A group that can't be created takes its new agents (and their workspaces) back.
+  const workspaces = registry.workspaces.list().length;
+  await registry.handle({
+    type: "create_group",
+    requestId: "dup",
+    group: { ...base, name: "重名", members: ["+0", "+1"], host: "+0" },
+    newMembers: [{ name: "同名" }, { name: "同名" }],
+  }, client);
+  assert.match(reply("dup").error!, /同名/);
+  assert.equal(agentCount(), before + 3);
+  assert.equal(registry.workspaces.list().length, workspaces);
+
+  assert.equal(parseClientMessage(JSON.stringify({ type: "create_group", requestId: "x", group: {}, newMembers: "x" })), null);
+  assert.equal(parseClientMessage(JSON.stringify({ type: "create_group", requestId: "x", group: {}, newMembers: Array(13).fill({}) })), null);
+  // Template members are valid profiles with names that differ.
+  for (const item of GROUP_TEMPLATES) {
+    assert.equal(new Set(item.members.map((member) => member.name)).size, item.members.length, item.id);
+    assert.ok(item.replyMode !== "host" || item.host !== undefined, item.id);
+    for (const member of item.members) normalizeProfile(member, "x");
+  }
 });

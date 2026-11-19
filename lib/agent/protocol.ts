@@ -291,7 +291,13 @@ export type ClientMessage =
 
 /** Agent Team groups. Requests with a requestId get a `reply`. */
 export type GroupClientMessage =
-  | { type: "create_group"; requestId: string; group: GroupInput }
+  /**
+   * `newMembers`: agents to create with the group (e.g. from a template);
+   * `group.members` and `group.host` name them "+0", "+1", … Replies
+   * `{ groupId, agentIds? }`. With replyMode "host" and several members the
+   * host must be chosen.
+   */
+  | { type: "create_group"; requestId: string; group: GroupInput; newMembers?: AgentProfileInput[] }
   | { type: "update_group"; requestId: string; groupId: string; group: GroupInput }
   /** `deleteWorkspace`: also delete the group workspace if it was created with the group and nothing else uses it. */
   | { type: "delete_group"; requestId: string; groupId: string; deleteWorkspace?: boolean }

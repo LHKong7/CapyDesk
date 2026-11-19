@@ -5,7 +5,9 @@ import { useState, type ReactNode } from "react";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { BOUNDARY_CHOICES, Button, Field, inputClass, Modal, SandboxNotice, WorkspacePicker } from "@/components/agents/agent-settings";
-import { GROUP_LIMITS, type GroupBoundary, type GroupInput, type GroupReplyMode } from "@/lib/group/group-config";
+import { PROFILE_LIMITS, type AgentProfileInput } from "@/lib/agent/agent-config";
+import { GROUP_LIMITS, nameKey, type GroupBoundary, type GroupInput, type GroupReplyMode } from "@/lib/group/group-config";
+import { GROUP_TEMPLATES, isNewMemberId, newMemberId, type GroupTemplate } from "@/lib/group/templates";
 import type { AgentSummary, SkillSummary } from "@/lib/agent/protocol";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -14,6 +16,14 @@ const REPLY_MODES: { value: GroupReplyMode; label: string; description: string }
   { value: "all", label: "所有成员依次回答", description: "按成员顺序一个接一个回答，后面的能看到前面的回答" },
   { value: "mentioned", label: "只回答被 @ 的成员", description: "没有 @ 任何人的消息没人回答" },
 ];
+
+/** `name`, or "name 2", "name 3", … when an agent already has it. */
+function freeName(name: string, taken: Set<string>): string {
+  let candidate = name;
+  for (let n = 2; taken.has(nameKey(candidate)); n++) candidate = `${name} ${n}`;
+  taken.add(nameKey(candidate));
+  return candidate;
+}
 
 export function defaultGroupInput(): GroupInput {
   return {
@@ -121,7 +131,8 @@ export function GroupSettingsDialog({
   /** bubblewrap works on the server. */
   sandbox?: boolean;
   creating?: boolean;
-  onSave: (group: GroupInput) => Promise<void>;
+  /** `newMembers`: agents to create with the group; `group.members`/`host` name them "+0", "+1", … */
+  onSave: (group: GroupInput, newMembers: AgentProfileInput[]) => Promise<void>;
   /** Delete the group; `deleteWorkspace`: also its workspace. */
   onDelete?: (deleteWorkspace: boolean) => Promise<void>;
   /** The group workspace was created with the group and nothing else uses it: offer to delete it too. */
@@ -140,6 +151,51 @@ export function GroupSettingsDialog({
   const set = (patch: Partial<GroupInput>) => setDraft((current) => ({ ...current, ...patch }));
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const others = agents.filter((agent) => !draft.members.includes(agent.id));
+  /** Agents to create with the group (from a template); members name them "+0", "+1", … */
+  const [newAgents, setNewAgents] = useState<AgentProfileInput[]>([]);
+  const [template, setTemplate] = useState<GroupTemplate | null>(null);
+  const memberOf = (id: string) => {
+    if (isNewMemberId(id)) {
+      const profile = newAgents[Number(id.slice(1))];
+      return { name: profile?.name ?? "", avatar: { color: "#71717a", ...profile?.avatar }, isNew: true };
+    }
+    const agent = byId.get(id);
+    return { name: agent?.name ?? "已删除的 agent", avatar: agent?.avatar ?? { color: "#71717a" }, isNew: false };
+  };
+  // A new group's host is chosen, not implied by the member order.
+  const needsHost = Boolean(creating) && draft.replyMode === "host" && draft.members.length > 1
+    && !(draft.host && draft.members.includes(draft.host));
+
+  const applyTemplate = (next: GroupTemplate | null) => {
+    setTemplate(next);
+    if (!next) {
+      setNewAgents([]);
+      set({ name: "", goal: "", members: [], host: undefined, replyMode: "host" });
+      return;
+    }
+    const taken = new Set(agents.map((agent) => nameKey(agent.name)));
+    const fresh = next.members.map((profile) => ({ ...profile, name: freeName(profile.name, taken) }));
+    setNewAgents(fresh);
+    set({
+      name: next.name,
+      goal: next.goal,
+      replyMode: next.replyMode,
+      members: fresh.map((_, index) => newMemberId(index)),
+      host: next.host !== undefined ? newMemberId(next.host) : undefined,
+    });
+  };
+
+  /** Only the new agents still in the group are created, numbered in member order. */
+  const save = () => {
+    const used = draft.members.filter(isNewMemberId);
+    const renumber = new Map(used.map((id, index) => [id, newMemberId(index)]));
+    const group: GroupInput = {
+      ...draft,
+      members: draft.members.map((id) => renumber.get(id) ?? id),
+      host: draft.host ? renumber.get(draft.host) ?? draft.host : undefined,
+    };
+    return onSave(group, used.map((id) => newAgents[Number(id.slice(1))]));
+  };
 
   const run = async (task: () => Promise<void>) => {
     setBusy(true);
@@ -174,12 +230,30 @@ export function GroupSettingsDialog({
           {error && <span className="min-w-0 flex-1 text-xs text-red-300">{error}</span>}
           <span className="ml-auto" />
           <Button onClick={onClose}>取消</Button>
-          <Button primary disabled={busy || !draft.name.trim() || !draft.members.length} onClick={() => void run(() => onSave(draft))}>
+          <Button primary disabled={busy || !draft.name.trim() || !draft.members.length || needsHost} onClick={() => void run(save)}>
             {creating ? "创建" : "保存"}
           </Button>
         </>
       }
     >
+      {creating && (
+        <Field label="从模板开始" hint="模板会同时新建它的成员 agent（可以改名或移除），也可以加入已有的 agent。">
+          <div className="flex flex-wrap gap-1.5">
+            {[null, ...GROUP_TEMPLATES].map((item) => (
+              <button
+                key={item?.id ?? "blank"}
+                type="button"
+                title={item?.description}
+                onClick={() => applyTemplate(item)}
+                className={`rounded-full border px-3 py-1 text-xs ${template?.id === item?.id ? "border-sky-500/60 bg-sky-500/15 text-sky-200" : "border-white/10 text-zinc-300 hover:bg-white/5"}`}
+              >
+                {item?.label ?? "空白"}
+              </button>
+            ))}
+          </div>
+          {template && <p className="text-xs text-zinc-500">{template.description}</p>}
+        </Field>
+      )}
       <Field label="群名">
         <input className={inputClass} value={draft.name} maxLength={GROUP_LIMITS.name} placeholder="例如：发布准备" onChange={(e) => set({ name: e.target.value })} />
       </Field>
@@ -189,11 +263,24 @@ export function GroupSettingsDialog({
       <Field label="成员" hint="每个成员在群里有独立的会话，和它的私聊分开；审批模式、模型、工具和桌面沿用它自己的设置。">
         <ul className="space-y-1">
           {draft.members.map((id, index) => {
-            const agent = byId.get(id);
+            const member = memberOf(id);
             return (
               <li key={id} className="flex items-center gap-2 rounded-lg border border-white/10 px-2 py-1.5">
-                <AgentAvatar name={agent?.name ?? "?"} avatar={agent?.avatar ?? { color: "#71717a" }} size="sm" />
-                <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">{agent?.name ?? "已删除的 agent"}</span>
+                <AgentAvatar name={member.name || "?"} avatar={member.avatar} size="sm" />
+                {member.isNew ? (
+                  <>
+                    <input
+                      aria-label="新成员的名字"
+                      className="min-w-0 flex-1 rounded bg-transparent px-1.5 py-0.5 text-sm text-zinc-100 outline-none ring-1 ring-white/10 focus:ring-sky-500/60"
+                      value={member.name}
+                      maxLength={PROFILE_LIMITS.name}
+                      onChange={(e) => setNewAgents(newAgents.map((profile, i) => (i === Number(id.slice(1)) ? { ...profile, name: e.target.value } : profile)))}
+                    />
+                    <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300" title="创建群组时新建这个 agent">新建</span>
+                  </>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">{member.name}</span>
+                )}
                 <button type="button" aria-label="上移" disabled={index === 0} onClick={() => move(index, -1)} className="text-zinc-500 hover:text-white disabled:opacity-30"><ArrowUp className="size-3.5" /></button>
                 <button type="button" aria-label="下移" disabled={index === draft.members.length - 1} onClick={() => move(index, 1)} className="text-zinc-500 hover:text-white disabled:opacity-30"><ArrowDown className="size-3.5" /></button>
                 <button type="button" onClick={() => set({ members: draft.members.filter((member) => member !== id), ...(draft.host === id ? { host: undefined } : {}) })} className="text-xs text-zinc-500 hover:text-red-300">移除</button>
@@ -226,10 +313,17 @@ export function GroupSettingsDialog({
           ))}
         </div>
         {draft.replyMode === "host" && draft.members.length > 0 && (
-          <select aria-label="主持人" className={inputClass} value={draft.host ?? draft.members[0]} onChange={(e) => set({ host: e.target.value })}>
-            {draft.members.map((id) => <option key={id} value={id}>主持人：{byId.get(id)?.name ?? id}</option>)}
+          <select
+            aria-label="主持人"
+            className={inputClass}
+            value={draft.host && draft.members.includes(draft.host) ? draft.host : creating && draft.members.length > 1 ? "" : draft.members[0]}
+            onChange={(e) => set({ host: e.target.value || undefined })}
+          >
+            {creating && draft.members.length > 1 && <option value="" disabled>选择主持人…</option>}
+            {draft.members.map((id) => <option key={id} value={id}>主持人：{memberOf(id).name || "新成员"}</option>)}
           </select>
         )}
+        {needsHost && <p className="text-xs text-amber-300">请选择主持人：没有 @ 任何人的消息由它回答，也由它给其他成员分工。</p>}
       </Field>
       <SharedFields draft={draft} set={set} workspaces={workspaces} skills={skills} creating={creating} sandbox={sandbox} />
       {extra?.(draft, set)}

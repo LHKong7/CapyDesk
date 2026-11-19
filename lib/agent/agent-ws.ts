@@ -20,7 +20,7 @@ import {
   type WorkspaceRequest,
 } from "./protocol";
 import { isWorkspaceId } from "../workspace/workspace-config";
-import { isGroupId, isInstanceId } from "../group/group-config";
+import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 
 // Room for pasted screenshots and file uploads (25 MiB, base64-encoded).
 const MAX_MESSAGE_BYTES = 36 * 1024 * 1024;
@@ -115,8 +115,15 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "undo_check":
       return parseWorkspaceRequest(data);
     case "create_group":
+      if (data.newMembers !== undefined
+        && (!Array.isArray(data.newMembers) || data.newMembers.length > GROUP_LIMITS.members || !data.newMembers.every(isObject))) return null;
       return isRequestId(data.requestId) && isObject(data.group)
-        ? { type: "create_group", requestId: data.requestId as string, group: data.group as never }
+        ? {
+          type: "create_group",
+          requestId: data.requestId as string,
+          group: data.group as never,
+          ...(Array.isArray(data.newMembers) && data.newMembers.length ? { newMembers: data.newMembers as never } : {}),
+        }
         : null;
     case "update_group":
       return isRequestId(data.requestId) && isGroupId(data.groupId) && isObject(data.group)

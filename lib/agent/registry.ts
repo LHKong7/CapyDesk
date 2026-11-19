@@ -88,6 +88,7 @@ import {
   type WorkspaceSummary,
 } from "../workspace/workspace-config";
 import { notesTemplate } from "../group/prompt";
+import { isNewMemberId } from "../group/templates";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
 export interface AgentHub {
@@ -771,10 +772,26 @@ export class AgentRegistry implements AgentHub {
   ): Promise<unknown> {
     switch (message.type) {
       case "create_group": {
-        let id: string;
-        do id = randomBytes(4).toString("hex"); while (this.groups.get(id));
-        const group = await this.groups.create(message.group, id);
-        return { groupId: group.id };
+        const fields = message.group as unknown as Record<string, unknown>;
+        const members = Array.isArray(fields.members) ? fields.members : [];
+        if ((fields.replyMode ?? "host") === "host" && members.length > 1
+          && (typeof fields.host !== "string" || !members.includes(fields.host))) {
+          throw new Error("请选择主持人：没有 @ 任何人的消息由主持人回答。");
+        }
+        // New agents for the group first (e.g. from a template); "+n" in members and host names them.
+        const created: string[] = [];
+        try {
+          for (const profile of message.newMembers ?? []) created.push(this.create(profile).id);
+          const resolve = (value: unknown) => (isNewMemberId(value) ? created[Number(value.slice(1))] ?? value : value);
+          const group = created.length ? { ...fields, members: members.map(resolve), host: resolve(fields.host) } : fields;
+          let id: string;
+          do id = randomBytes(4).toString("hex"); while (this.groups.get(id));
+          const profile = await this.groups.create(group, id);
+          return { groupId: profile.id, ...(created.length ? { agentIds: created } : {}) };
+        } catch (error) {
+          for (const id of created) await this.delete(id, { deleteWorkspace: true }).catch(() => {});
+          throw error;
+        }
       }
       case "update_group":
         await this.groups.update(message.groupId, message.group);

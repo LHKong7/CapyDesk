@@ -197,7 +197,8 @@ workspace; the newest 20 always stay), and the workspace page shows how much
 space each history takes.
 
 **群组** (groups) let several agents work together. Create a group in the
-left column, pick its members and a host, and chat: a message that mentions
+left column, pick its members and a host (or start from a template: 调研写作,
+开发小组 or 方案评审 create their member agents in the same step), and chat: a message that mentions
 `@名称` goes to those members, anything else to the host; members can hand
 work to each other with `@`. Each member works in its own session for the
 group (separate from its private chat); 查看工作过程 opens it, and approvals

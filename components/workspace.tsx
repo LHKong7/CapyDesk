@@ -306,8 +306,8 @@ export function Workspace() {
           workspaces={hub.workspaces}
           skills={hub.skills}
           sandbox={hub.sandbox}
-          onSave={async (group) => {
-            const { groupId } = await hub.request<{ groupId: string }>({ type: "create_group", group });
+          onSave={async (group, newMembers) => {
+            const { groupId } = await hub.request<{ groupId: string }>({ type: "create_group", group, ...(newMembers.length ? { newMembers } : {}) });
             setDialog(null);
             openGroup(groupId);
           }}

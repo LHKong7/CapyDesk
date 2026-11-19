@@ -71,7 +71,7 @@ test("registry: two agents write the same file; the later one must read again fi
   const client: AgentClient = { send: (message) => { messages.push(message); } };
   registry.addClient(client);
   const reply = (requestId: string) => messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
-  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布准备", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
+  await registry.handle({ type: "create_group", requestId: "g", group: { name: "发布准备", host: "agent-a", members: ["agent-a", "agent-b"], replyMode: "host", limits: { perRound: 6, depth: 4 } } }, client);
   const { groupId } = reply("g").data as { groupId: string };
   const group = registry.groups.get(groupId)!;
   const root = registry.workspaces.root(group.workspace!);
