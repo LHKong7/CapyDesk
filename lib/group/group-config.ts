@@ -28,6 +28,9 @@ export const GROUP_LIMITS = {
   perRound: { min: 1, max: 30, default: 6 },
   /** How long a chain of members mentioning members may get. */
   depth: { min: 1, max: 10, default: 4 },
+  /** Optional per-round budget: tokens and US dollars the members' runs may use (0: no budget). */
+  tokens: { max: 1_000_000_000 },
+  cost: { max: 10_000 },
 };
 
 export interface GroupProfile {
@@ -40,7 +43,11 @@ export interface GroupProfile {
   /** Answers messages that mention nobody (replyMode "host"); default the first member. */
   host?: string;
   replyMode: GroupReplyMode;
-  limits: { perRound: number; depth: number };
+  /**
+   * `tokens`/`cost`: the round's budget. Once the runs of one user message
+   * have used this much, no new answers start (running ones finish).
+   */
+  limits: { perRound: number; depth: number; tokens?: number; cost?: number };
   /**
    * The group workspace: every member instance's working directory, writable
    * by all. Created with the group (a managed workspace) unless one is chosen.
@@ -99,6 +106,30 @@ export interface GroupMessage {
   depth?: number;
   /** For member messages: the member instance whose work produced it ("查看工作过程"). */
   instance?: string;
+  /** For member messages: what the run that produced it used. */
+  usage?: RunUsage;
+}
+
+/** Tokens and US dollars one run (or one round) used, from pi's session stats. */
+export interface RunUsage {
+  tokens: number;
+  cost: number;
+}
+
+/** "12.3k tokens · US$0.040" */
+export function usageText({ tokens, cost }: RunUsage): string {
+  const count = tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(2)}M`
+    : tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  return `${count} tokens${cost > 0 ? ` · US$${cost.toFixed(cost < 1 ? 3 : 2)}` : ""}`;
+}
+
+/** The round budget in words, or null without one. */
+export function budgetText({ tokens, cost }: Pick<GroupProfile["limits"], "tokens" | "cost">): string | null {
+  const parts = [
+    ...(tokens ? [usageText({ tokens, cost: 0 })] : []),
+    ...(cost ? [`US$${cost}`] : []),
+  ];
+  return parts.length ? parts.join(" / ") : null;
 }
 
 /** What every tab knows about each group. */
@@ -156,6 +187,15 @@ const hasControl = (text: string, allowNewlines = false) => [...text].some((char
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** An optional budget: missing or 0 means none. */
+function budget(value: unknown, max: number, field: string, integer: boolean): number {
+  if (value === undefined || value === null || value === 0) return 0;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > max || (integer && !Number.isInteger(value))) {
+    throw new Error(`${field}需在 0 到 ${max} 之间（0 表示不限）。`);
+  }
+  return value;
 }
 
 function bounded(value: unknown, { min, max, default: fallback }: { min: number; max: number; default: number }, field: string): number {
@@ -224,6 +264,8 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
   }
 
   const limits = isObject(input.limits) ? input.limits : {};
+  const tokens = budget(limits.tokens, GROUP_LIMITS.tokens.max, "每轮 token 预算", true);
+  const cost = budget(limits.cost, GROUP_LIMITS.cost.max, "每轮费用预算", false);
   return {
     id,
     name,
@@ -234,6 +276,8 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     limits: {
       perRound: bounded(limits.perRound, GROUP_LIMITS.perRound, "每轮上限"),
       depth: bounded(limits.depth, GROUP_LIMITS.depth, "@ 链的层数"),
+      ...(tokens ? { tokens } : {}),
+      ...(cost ? { cost } : {}),
     },
     ...(workspace ? { workspace } : {}),
     ...(workspace && input.workspaceCreated === true ? { workspaceCreated: true } : {}),

@@ -10,7 +10,7 @@ import { agentActivity } from "@/components/agents/agent-rail";
 import { IconButton } from "@/components/chat/chat-panel";
 import { Markdown } from "@/components/chat/markdown";
 import type { GroupView } from "@/components/use-agents";
-import { memberInstanceId, type GroupMessage, type GroupSummary } from "@/lib/group/group-config";
+import { memberInstanceId, usageText, type GroupMessage, type GroupSummary, type RunUsage } from "@/lib/group/group-config";
 import type { AgentSummary } from "@/lib/agent/protocol";
 
 const MAX_IMAGES = 4;
@@ -73,8 +73,22 @@ export function GroupChat({
   const scroller = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const messages = view?.messages ?? [];
+  const messages = useMemo(() => view?.messages ?? [], [view?.messages]);
   const lastSeq = messages.at(-1)?.seq;
+  /** What each round's answers (among the loaded messages) used together. */
+  const roundUsage = useMemo(() => {
+    const totals = new Map<number, RunUsage & { replies: number }>();
+    for (const message of messages) {
+      if (!message.usage) continue;
+      const total = totals.get(message.round) ?? { tokens: 0, cost: 0, replies: 0 };
+      totals.set(message.round, {
+        tokens: total.tokens + message.usage.tokens,
+        cost: total.cost + message.usage.cost,
+        replies: total.replies + 1,
+      });
+    }
+    return totals;
+  }, [messages]);
 
   useLayoutEffect(() => {
     if (stick && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
@@ -148,9 +162,18 @@ export function GroupChat({
             在这里和群成员一起工作。没有 @ 任何人的消息由{group.replyMode === "mentioned" ? "被 @ 的成员" : `主持人 ${byId.get(group.host)?.name ?? ""}`}回答；输入 @ 可以指定成员。
           </div>
         )}
-        {messages.map((message) => (
-          <GroupMessageView key={message.seq} message={message} agent={byId.get(message.from)} onOpenMember={onOpenMember} />
-        ))}
+        {messages.map((message, i) => {
+          // After a round's last loaded message: what its answers used together.
+          const total = messages[i + 1]?.round !== message.round ? roundUsage.get(message.round) : undefined;
+          return (
+            <div key={message.seq} className="space-y-4">
+              <GroupMessageView message={message} agent={byId.get(message.from)} onOpenMember={onOpenMember} />
+              {total && total.replies > 1 && (
+                <p className="text-center text-[10px] text-zinc-600">本轮 {total.replies} 次回答，共 {usageText(total)}</p>
+              )}
+            </div>
+          );
+        })}
         {working.map((agentId) => {
           const agent = byId.get(agentId);
           const instance = instanceOf(agentId);
@@ -215,6 +238,7 @@ function GroupMessageView({ message, agent, onOpenMember }: {
         <div className="flex items-baseline gap-2 text-xs">
           <span className="font-medium text-zinc-200">{name}</span>
           <span className="text-zinc-600">{time(message.at)}</span>
+          {message.usage && <span className="text-zinc-600" title="这次回答用的 tokens 和费用">{usageText(message.usage)}</span>}
         </div>
         <div className="text-sm text-zinc-200"><Markdown text={message.text} /></div>
         {images}

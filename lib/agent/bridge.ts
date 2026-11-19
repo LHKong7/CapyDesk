@@ -66,6 +66,7 @@ import {
 } from "./settings";
 import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
+import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { toUiEvent } from "./ui-event";
 
@@ -104,8 +105,11 @@ interface BridgeOptions {
   paths?: AgentPaths;
   /** For a member instance: the group it works in and the agent it is. */
   group?: BridgeGroup;
-  /** The agent finished working (pi settled), with its last answer; for group replies. */
-  onSettled?: (result: { aborted: boolean; text: string | null }) => void;
+  /**
+   * The agent finished working (pi settled), with its last answer and what
+   * the run used (null when unknown); for group replies and round budgets.
+   */
+  onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null }) => void;
   /** The agent started working (a run began). */
   onRunStarted?: () => void;
 }
@@ -135,6 +139,8 @@ export class AgentBridge {
   private readonly onSettled?: BridgeOptions["onSettled"];
   private readonly onRunStarted?: () => void;
   private _group: BridgeGroup | undefined;
+  /** The session's totals when last read: a run's usage is the difference. */
+  private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
   private pi: PiProcess | null = null;
@@ -439,24 +445,31 @@ export class AgentBridge {
     }
   }
 
-  /** Tokens and cost of the current conversation, for the agent list. */
-  private async refreshUsage() {
+  /**
+   * Tokens and cost of the current conversation, for the agent list. Returns
+   * what was used since the last read (one run, when read as it settles):
+   * pi's totals cover the whole session, so a new session counts from zero.
+   */
+  private async refreshUsage(): Promise<RunUsage | null> {
     const pi = this.pi;
-    if (!pi) return;
+    if (!pi) return null;
     try {
       const stats = await pi.send<Json>({ type: "get_session_stats" });
-      if (this.pi !== pi) return;
-      const tokens = (stats.tokens as Json | undefined)?.total;
+      if (this.pi !== pi) return null;
+      const total = (stats.tokens as Json | undefined)?.total;
       const percent = (stats.contextUsage as Json | undefined)?.percent;
-      this.setMeta({
-        usage: {
-          tokens: typeof tokens === "number" ? tokens : 0,
-          cost: typeof stats.cost === "number" ? stats.cost : 0,
-          contextPercent: typeof percent === "number" ? percent : null,
-        },
-      });
+      const tokens = typeof total === "number" ? total : 0;
+      const cost = typeof stats.cost === "number" ? stats.cost : 0;
+      const sessionId = typeof stats.sessionId === "string" ? stats.sessionId : "";
+      const mark = this.usageMark;
+      this.usageMark = { sessionId, tokens, cost };
+      this.setMeta({ usage: { tokens, cost, contextPercent: typeof percent === "number" ? percent : null } });
+      if (!mark) return null;
+      return mark.sessionId === sessionId
+        ? { tokens: Math.max(0, tokens - mark.tokens), cost: Math.max(0, cost - mark.cost) }
+        : { tokens, cost };
     } catch {
-      /* stats are informational */
+      return null; // stats are informational
     }
   }
 
@@ -661,7 +674,6 @@ export class AgentBridge {
     if (type === "agent_settled") {
       this.onRunEnded?.();
       this.reportSettled(Boolean(event.aborted));
-      void this.refreshUsage();
       if (this.meta.pendingRestart) {
         this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
       } else {
@@ -686,13 +698,18 @@ export class AgentBridge {
     this.setMeta({ lastRun });
   }
 
-  /** Tell the group what the agent answered. Asked right away, before any later prompt can start a new run. */
+  /**
+   * Update the usage, and tell the group what the agent answered and what the
+   * run used. Both asked right away, before any later prompt can start a new run.
+   */
   private reportSettled(aborted: boolean) {
     const { onSettled, pi } = this;
+    const usage = this.refreshUsage();
     if (!onSettled || !pi) return;
-    pi.send<{ text?: string | null }>({ type: "get_last_assistant_text" })
-      .then((data) => onSettled({ aborted, text: typeof data?.text === "string" ? data.text : null }))
-      .catch(() => onSettled({ aborted, text: lastAssistantText(this.transcript.messages) }));
+    const text = pi.send<{ text?: string | null }>({ type: "get_last_assistant_text" })
+      .then((data) => (typeof data?.text === "string" ? data.text : null))
+      .catch(() => lastAssistantText(this.transcript.messages));
+    void Promise.all([text, usage]).then(([text, usage]) => onSettled({ aborted, text, usage }));
   }
 
   /**
@@ -868,6 +885,7 @@ export class AgentBridge {
           await this.refreshFromPi(pi);
           // A new session starts on pi's default model; keep the selected model.
           await this.applySavedModel(pi);
+          void this.refreshUsage();
           this.setMeta({ status: "idle" });
           return pi;
         })().catch((error) => {

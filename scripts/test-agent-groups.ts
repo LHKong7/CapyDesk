@@ -613,3 +613,52 @@ test("registry: renaming an agent to a name its group already has is refused", a
   await registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "调研员", desktop: { mode: "none" } } }, client);
   assert.equal(registry.get("agent-a")!.profile.name, "调研员");
 });
+
+test("budget: a round stops starting answers once its runs used the budget; each answer carries its usage", async (t) => {
+  assert.deepEqual(normalizeGroup({ name: "g", members: ["a"], limits: { tokens: 0, cost: 0 } }, "0a1b2c3d").limits, { perRound: 6, depth: 4 });
+  assert.deepEqual(normalizeGroup({ name: "g", members: ["a"], limits: { tokens: 50_000, cost: 0.5 } }, "0a1b2c3d").limits,
+    { perRound: 6, depth: 4, tokens: 50_000, cost: 0.5 });
+  for (const limits of [{ tokens: -1 }, { tokens: 1.5 }, { tokens: "1000" }, { cost: Number.NaN }, { cost: 10_001 }]) {
+    assert.throws(() => normalizeGroup({ name: "g", members: ["a"], limits }, "0a1b2c3d"), JSON.stringify(limits));
+  }
+
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b", "agent-c"], limits: { perRound: 30, depth: 10, tokens: 100_000 } }, "0a1b2c3d");
+  s.manager.subscribe(s.client, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "@研究员 @Ann 开始");
+  await flush();
+  assert.equal(s.delivered.length, 2);
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "@开发者 1", usage: { tokens: 60_000, cost: 0.02 } });
+  await flush();
+  assert.equal(s.delivered.length, 3);
+  assert.deepEqual(s.posted().at(-1)!.usage, { tokens: 60_000, cost: 0.02 });
+  // Aborted runs count too; the round is now over budget: Ann's mention starts nothing.
+  s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: true, text: null, usage: { tokens: 30_000, cost: 0 } });
+  s.manager.onSettled("0a1b2c3d", "agent-c", { aborted: false, text: "@研究员 2", usage: { tokens: 20_000, cost: 0 } });
+  await flush();
+  assert.equal(s.delivered.length, 3);
+  const notices = s.posted().filter((m) => m.from === "system");
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /本轮已用 110\.0k tokens · US\$0\.020，达到每轮预算（100\.0k tokens）/);
+  // Unknown or zero usage leaves the message without it.
+  s.manager.post("0a1b2c3d", "@研究员 新的一轮");
+  await flush();
+  assert.equal(s.delivered.length, 4);
+  s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "好", usage: null });
+  assert.equal(s.posted().at(-1)!.usage, undefined);
+
+  // A queued request of an over-budget round is dropped when the member is done.
+  const q = setup(t);
+  await q.manager.create({ name: "g", members: ["agent-a", "agent-b"], limits: { perRound: 30, depth: 10, cost: 0.1 } }, "0a1b2c3d");
+  q.manager.subscribe(q.client, "0a1b2c3d");
+  q.manager.post("0a1b2c3d", "@研究员 第一件");
+  await flush();
+  q.manager.post("0a1b2c3d", "@开发者 @研究员 第二件");
+  await flush();
+  assert.deepEqual(q.delivered.map((d) => d.agentId), ["agent-a", "agent-b"]);
+  q.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "做完", usage: { tokens: 10, cost: 0.2 } });
+  q.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "第一件做完了", usage: { tokens: 10, cost: 0.01 } });
+  await flush();
+  assert.deepEqual(q.delivered.map((d) => d.agentId), ["agent-a", "agent-b"]);
+  assert.match(q.posted().at(-1)!.text, /达到每轮预算（US\$0\.1）/);
+});

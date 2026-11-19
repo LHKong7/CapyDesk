@@ -261,6 +261,40 @@ export function GroupSettingsDialog({
           </label>
         </div>
       </Field>
+      <Field label="每轮预算" hint="一条消息引发的所有回答合计最多用多少；用完后不再开始新的回答（正在回答的会做完），回复群里即可继续。留空或 0 表示不限。费用按模型价格计算，自定义模型可能没有价格。">
+        <div className="flex flex-wrap gap-3">
+          <label className="flex items-center gap-2 whitespace-nowrap text-xs text-zinc-400">
+            <input
+              type="number"
+              className={`${inputClass} !w-24`}
+              min={0}
+              step={100}
+              placeholder="不限"
+              value={draft.limits.tokens ? draft.limits.tokens / 1000 : ""}
+              onChange={(e) => {
+                const value = Math.round(Number(e.target.value) * 1000);
+                set({ limits: { ...draft.limits, tokens: Number.isFinite(value) && value > 0 ? value : 0 } });
+              }}
+            />
+            千 tokens
+          </label>
+          <label className="flex items-center gap-2 whitespace-nowrap text-xs text-zinc-400">
+            US$
+            <input
+              type="number"
+              className={`${inputClass} !w-24`}
+              min={0}
+              step={0.1}
+              placeholder="不限"
+              value={draft.limits.cost || ""}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                set({ limits: { ...draft.limits, cost: Number.isFinite(value) && value > 0 ? value : 0 } });
+              }}
+            />
+          </label>
+        </div>
+      </Field>
       {usage}
       {confirmDelete && (
         <div className="space-y-2 text-xs text-red-200">

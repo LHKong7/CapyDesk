@@ -29,10 +29,13 @@ import {
   memberInstanceId,
   nameKey,
   normalizeGroup,
+  budgetText,
+  usageText,
   type GroupImage,
   type GroupMessage,
   type GroupProfile,
   type GroupSummary,
+  type RunUsage,
 } from "./group-config";
 import { groupGuide } from "./prompt";
 import type { GroupStore } from "./store";
@@ -76,12 +79,17 @@ export interface GroupHost {
   deleteGroupWorkspace(id: string): void;
 }
 
+/** What a round tells the group only once. */
+type Notice = "limit" | "depth" | "budget";
+
 interface Round {
   id: number;
   /** Members triggered so far (counts against the per-round limit). */
   triggered: number;
-  noticed: Set<"limit" | "depth">;
+  noticed: Set<Notice>;
   stopped: boolean;
+  /** What the members' runs for this round used so far (aborted ones too). */
+  usage: RunUsage;
   /**
    * "所有成员依次回答": the members still to answer the user's message, in
    * order, after `current` (the one answering now), and the message's images.
@@ -387,7 +395,7 @@ export class GroupManager {
     this.append(state, { from: "system", text, round });
   }
 
-  private noticeOnce(state: GroupState, round: Round, kind: "limit" | "depth", text: string) {
+  private noticeOnce(state: GroupState, round: Round, kind: Notice, text: string) {
     if (round.noticed.has(kind)) return;
     round.noticed.add(kind);
     this.notice(state, text, round.id);
@@ -427,7 +435,7 @@ export class GroupManager {
       round: state.lastSeq + 1,
       depth: 0,
     });
-    state.rounds.set(message.seq, { id: message.seq, triggered: 0, noticed: new Set(), stopped: false });
+    state.rounds.set(message.seq, { id: message.seq, triggered: 0, noticed: new Set(), stopped: false, usage: { tokens: 0, cost: 0 } });
     while (state.rounds.size > KEEP_ROUNDS) state.rounds.delete(state.rounds.keys().next().value!);
 
     if (!state.profile.members.length) {
@@ -474,7 +482,7 @@ export class GroupManager {
     const { profile } = state;
     if (!profile.members.includes(agentId) || !this.host.agent(agentId) || cause.from === agentId) return;
     const round = state.rounds.get(cause.round);
-    if (!round || round.stopped) return;
+    if (!round || round.stopped || this.overBudget(state, round)) return;
     const busy = state.pending.has(agentId) || this.host.working(profile.id, agentId);
     const queue = state.waiting.get(agentId) ?? [];
     // A member's mention waits only once: the member reads every newer message when it gets to it.
@@ -525,7 +533,8 @@ export class GroupManager {
     const queue = state.waiting.get(agentId);
     while (queue?.length) {
       const job = queue.shift()!;
-      if (state.rounds.get(job.cause.round)?.stopped) continue;
+      const round = state.rounds.get(job.cause.round);
+      if (round && (round.stopped || this.overBudget(state, round))) continue;
       if (!queue.length) state.waiting.delete(agentId);
       this.start(state, agentId, job);
       return;
@@ -627,19 +636,38 @@ export class GroupManager {
     });
   }
 
+  /**
+   * The round has used up the group's token or cost budget: no new answers
+   * start in it (running ones finish). Tells the group once.
+   */
+  private overBudget(state: GroupState, round: Round): boolean {
+    const { tokens, cost } = state.profile.limits;
+    const over = Boolean((tokens && round.usage.tokens >= tokens) || (cost && round.usage.cost >= cost));
+    if (over) {
+      this.noticeOnce(state, round, "budget",
+        `本轮已用 ${usageText(round.usage)}，达到每轮预算（${budgetText(state.profile.limits)}），不再开始新的回答。回复我继续。`);
+    }
+    return over;
+  }
+
   /** A member instance finished its work: its final answer becomes its group message. */
-  onSettled(groupId: string, agentId: string, { aborted, text }: { aborted: boolean; text: string | null }) {
+  onSettled(groupId: string, agentId: string, { aborted, text, usage = null }: { aborted: boolean; text: string | null; usage?: RunUsage | null }) {
     const state = this.states.get(groupId);
     if (!state || !state.profile.members.includes(agentId)) return;
     const pending = state.pending.get(agentId);
     state.pending.delete(agentId);
+    const roundId = pending?.round ?? [...state.rounds.keys()].at(-1) ?? 0;
+    const round = state.rounds.get(roundId);
+    const used = usage && (usage.tokens > 0 || usage.cost > 0) ? usage : null;
+    if (round && used) {
+      round.usage = { tokens: round.usage.tokens + used.tokens, cost: round.usage.cost + used.cost };
+    }
     if (aborted) {
-      this.nextTurn(state, pending ? state.rounds.get(pending.round) : undefined, agentId);
+      this.nextTurn(state, pending ? round : undefined, agentId);
       this.drain(state, agentId);
       this.host.changed();
       return;
     }
-    const roundId = pending?.round ?? [...state.rounds.keys()].at(-1) ?? 0;
     const depth = (pending?.depth ?? 0) + 1;
     const body = text?.trim() ? text.trim() : "（没有文字回复）";
     const others = this.names(state).filter((member) => member.id !== agentId);
@@ -651,8 +679,8 @@ export class GroupManager {
       round: roundId,
       depth,
       instance: memberInstanceId(groupId, agentId),
+      ...(used ? { usage: used } : {}),
     });
-    const round = state.rounds.get(roundId);
     if (mentions.length && round && !round.stopped) {
       if (depth >= state.profile.limits.depth) {
         this.noticeOnce(state, round, "depth", `@ 链已达到 ${state.profile.limits.depth} 层，不再继续触发。回复我继续。`);
