@@ -98,8 +98,9 @@ function createTerminal(config: IgorConfig, rules: BoundaryRules) {
     socket: config.paths.tmuxSocket,
     title: config.desktop.terminalTitle,
     window: config.desktop.mode !== "none",
-    beforeOpenWindow: async () => {
-      await host.server({ op: "acquire", tool: "terminal", force: true }, { ok: true }).catch(() => {});
+    beforeOpenWindow: async (signal) => {
+      // An aborted command (or a note that stops waiting) withdraws its place in the queue.
+      await host.server({ op: "acquire", tool: "terminal", force: true }, { ok: true }, signal).catch(() => {});
     },
   });
 }

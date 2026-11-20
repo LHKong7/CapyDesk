@@ -42,8 +42,11 @@ export interface AgentTerminalOptions {
   title?: string;
   /** Open a terminal window on the desktop; false for agents without a desktop. */
   window?: boolean;
-  /** Called before the window opens (it takes the keyboard focus), e.g. to wait for a turn on a shared desktop. */
-  beforeOpenWindow?: () => Promise<void>;
+  /**
+   * Called before the window opens (it takes the keyboard focus), e.g. to wait for a turn on a
+   * shared desktop. `signal` ends the wait: the command was aborted, or a note gave up waiting.
+   */
+  beforeOpenWindow?: (signal?: AbortSignal) => Promise<void>;
   /** bwrap arguments for one command (lib/workspace/sandbox.ts); null or absent: run it directly. */
   sandbox?: (job: { commandFile: string; cwd: string }) => string[] | null;
   /** Folders in which the runner looks for files a command changed (skipping .git, node_modules, …). */
@@ -52,13 +55,16 @@ export interface AgentTerminalOptions {
   onChanged?: (files: string[]) => void;
 }
 
+/** How long a note waits for the desktop before it is printed without opening the window. */
+const NOTE_WINDOW_WAIT_MS = 3_000;
+
 export class AgentTerminal {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly fifo: string;
   private readonly socket: string;
   private readonly title: string;
   private readonly window: boolean;
-  private readonly beforeOpenWindow?: () => Promise<void>;
+  private readonly beforeOpenWindow?: (signal?: AbortSignal) => Promise<void>;
   private readonly sandbox?: AgentTerminalOptions["sandbox"];
   private readonly watch?: string[];
   private readonly onChanged?: (files: string[]) => void;
@@ -90,8 +96,11 @@ export class AgentTerminal {
     return result;
   }
 
-  /** Make sure the tmux session exists and a window shows it on the desktop. */
-  async ensure() {
+  /**
+   * Make sure the tmux session exists and a window shows it on the desktop.
+   * `signal` cuts short the wait for the desktop before the window opens.
+   */
+  async ensure(signal?: AbortSignal) {
     if (!which("tmux")) throw new Error("tmux is not installed. Run scripts/install-ubuntu-deps.sh.");
     fs.mkdirSync(this.jobDir, { recursive: true });
     if (!fs.existsSync(this.fifo)) await exec("mkfifo", ["-m", "600", this.fifo]);
@@ -101,8 +110,10 @@ export class AgentTerminal {
       () => false,
     );
     // The tmux session outlives the server. If it runs an older runner script
-    // (e.g. after an update), replace it so fixes to the runner take effect.
-    const version = createHash("sha1").update(fs.readFileSync(this.runnerPath)).digest("hex").slice(0, 12);
+    // (e.g. after an update), replace it so fixes to the runner take effect; so
+    // too if its runner serves another job directory (another state directory
+    // on the same socket): it would never read this one's jobs.
+    const version = createHash("sha1").update(`${fs.readFileSync(this.runnerPath)}\0${this.jobDir}`).digest("hex").slice(0, 12);
     if (exists) {
       const running = await this.tmux("show-options", "-v", "-t", SESSION, "@anywhere_runner").catch(() => "");
       if (running.trim() !== version) {
@@ -123,7 +134,8 @@ export class AgentTerminal {
 
     if (!this.window) return;
     const clients = await this.tmux("list-clients", "-t", SESSION).catch(() => "");
-    if (!clients.trim()) await this.beforeOpenWindow?.().catch(() => {});
+    if (!clients.trim()) await this.beforeOpenWindow?.(signal).catch(() => {});
+    if (signal?.aborted) return;
     // Without a terminal emulator there is no window to wait for; don't stall every command.
     if (!clients.trim() && this.openWindow()) {
       for (let i = 0; i < 40; i++) {
@@ -155,7 +167,7 @@ export class AgentTerminal {
   }
 
   /** Hand a job id to the runner. The runner holds the FIFO open, so ENXIO means it is gone. */
-  private async submit(id: string) {
+  private async submit(id: string, signal?: AbortSignal) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const deadline = Date.now() + 3_000;
       while (Date.now() < deadline) {
@@ -171,18 +183,29 @@ export class AgentTerminal {
       }
       // The runner is gone (e.g. the session was killed): recreate it once.
       await this.tmux("kill-session", "-t", SESSION).catch(() => {});
-      await this.ensure();
+      await this.ensure(signal);
     }
     throw new Error("The Agent Terminal is not responding.");
   }
 
-  /** Print a line in the Agent Terminal without running anything. */
+  /**
+   * Print a line in the Agent Terminal without running anything. A note never
+   * waits long for the desktop (the user may hold it): after a few seconds it
+   * is printed without opening the window, so it cannot hold up the commands
+   * queued behind it.
+   */
   note(text: string): Promise<void> {
     return this.enqueue(async () => {
-      await this.ensure();
-      const id = randomUUID();
-      fs.writeFileSync(path.join(this.jobDir, `${id}.note`), text);
-      await this.submit(id);
+      const giveUp = new AbortController();
+      const timer = setTimeout(() => giveUp.abort(), NOTE_WINDOW_WAIT_MS);
+      try {
+        await this.ensure(giveUp.signal);
+        const id = randomUUID();
+        fs.writeFileSync(path.join(this.jobDir, `${id}.note`), text);
+        await this.submit(id, giveUp.signal);
+      } finally {
+        clearTimeout(timer);
+      }
     });
   }
 
@@ -198,7 +221,9 @@ export class AgentTerminal {
 
   private async run(command: string, cwd: string, { onData, signal, timeout, env }: ExecOptions) {
     if (signal?.aborted) throw new Error("aborted");
-    await this.ensure();
+    await this.ensure(signal);
+    // Aborted while waiting for the desktop: the command never starts.
+    if (signal?.aborted) throw new Error("aborted");
 
     const id = randomUUID();
     const file = (ext: string) => path.join(this.jobDir, `${id}.${ext}`);
@@ -214,7 +239,7 @@ export class AgentTerminal {
     const sandbox = this.sandbox?.({ commandFile: file("cmd"), cwd });
     if (sandbox) fs.writeFileSync(file("sandbox"), `${sandbox.join("\0")}\0`);
     if (this.watch?.length) fs.writeFileSync(file("watch"), `${this.watch.join("\n")}\n`);
-    await this.submit(id);
+    await this.submit(id, signal);
 
     let offset = 0;
     const pump = () => {
