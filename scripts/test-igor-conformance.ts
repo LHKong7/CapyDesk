@@ -9,16 +9,14 @@
  * entry ids, tool call ids (numbered in order of appearance), timestamps,
  * durations, temp paths and the system prompt's text.
  *
- * pi's results are recorded once into scripts/fixtures/igor-conformance/, so
- * the comparison keeps working after pi is removed. The test (`npm run
- * test:igor`) runs the scenarios on Igor only and compares them with those
- * fixtures, minus the intended differences in `WHITELIST`. To re-record (needs
- * pi: after changing a scenario, the mock or pi's version):
+ * pi's results (pi 1.5.2 with anywhere's extension) were recorded into
+ * scripts/fixtures/igor-conformance/ before pi was removed from anywhere; they
+ * can no longer be re-recorded. The test (`npm run test:igor`) runs the
+ * scenarios on Igor and compares them with those fixtures, minus the intended
+ * differences in `WHITELIST`. A changed scenario needs its fixture edited by
+ * hand. To see Igor's normalized results for that:
  *
- *   node --import tsx scripts/test-igor-conformance.ts --record
- *
- * `--record --engine igor --out <dir>` writes Igor's normalized results to
- * <dir> instead, to diff them with the fixtures by hand.
+ *   node --import tsx scripts/test-igor-conformance.ts --record --out <dir>
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -383,8 +381,7 @@ function writeModels(igorDir: string, port: number) {
       },
     },
   }));
-  // pi starts on the mock (as the bridge's saved model would select it); Igor gets it in its configuration.
-  fs.writeFileSync(path.join(igorDir, "settings.json"), JSON.stringify({ defaultProvider: "mock", defaultModel: "mock-agent" }));
+
 }
 
 /** A UTF-8 locale for the Agent Terminal (tmux), as the bridge sets it; no desktop. */
@@ -397,23 +394,7 @@ function childEnv(): Record<string, string | undefined> {
 
 async function startEngine(engine: Engine, setup: Setup, profile: AgentProfile, stateDir: string, work: string): Promise<AgentProcess> {
   const paths = agentPaths(stateDir, profile.id);
-  if (engine === "pi") {
-    // Only recording needs pi; the test itself must keep working once pi is gone.
-    const { PiProcess } = await import("../lib/agent/pi-process");
-    const { agentEnv, buildPiArgs } = await import("../lib/agent/profile");
-    return new PiProcess({
-      cwd: work,
-      args: buildPiArgs({ extensionPath: path.join(REPO, "agent", "extension.ts"), profile, paths, skillsDir: skillsDir(stateDir) }),
-      env: {
-        ...childEnv(),
-        PI_CODING_AGENT_DIR: setup.igorDir,
-        ANYWHERE_STATE_DIR: stateDir,
-        ...agentEnv(profile, paths),
-        ANYWHERE_AGENT_BOUNDARY: "off",
-        ANYWHERE_AGENT_SANDBOX: "0",
-      },
-    });
-  }
+  if (engine === "pi") throw new Error("pi is no longer part of anywhere: its results are the recorded fixtures.");
   const gateway = setup.gateway!;
   const config = buildIgorConfig({
     profile,
@@ -425,7 +406,7 @@ async function startEngine(engine: Engine, setup: Setup, profile: AgentProfile, 
     workspaces: [],
     sandbox: false,
     gateway: { socket: gateway.socket, token: await gateway.issueToken(profile.id) },
-    terminalRunner: path.join(REPO, "agent", "terminal-runner.sh"),
+    terminalRunner: path.join(REPO, "igor", "terminal-runner.sh"),
   });
   config.model = { provider: "mock", id: "mock-agent" };
   return new IgorProcess({ cwd: work, env: childEnv(), config });
@@ -581,13 +562,12 @@ if (process.argv.includes("--record")) {
     const at = process.argv.indexOf(name);
     return at === -1 ? undefined : process.argv[at + 1];
   };
-  const engine = (option("--engine") ?? "pi") as Engine;
-  const out = option("--out") ?? (engine === "pi" ? FIXTURES : undefined);
-  if ((engine !== "pi" && engine !== "igor") || !out) {
-    console.error("usage: --record [--engine pi|igor] [--out <dir>] (Igor's results need --out: the fixtures are pi's)");
+  const out = option("--out");
+  if (!out) {
+    console.error("usage: --record --out <dir> (Igor's results; the fixtures are pi's and stay as recorded)");
     process.exitCode = 2;
   } else {
-    record(engine, path.resolve(out)).catch((error: Error) => {
+    record("igor", path.resolve(out)).catch((error: Error) => {
       console.error(error);
       process.exitCode = 1;
     });

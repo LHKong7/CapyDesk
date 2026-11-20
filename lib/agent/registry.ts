@@ -2,15 +2,15 @@
  * AgentRegistry — every agent the user has, one AgentBridge each, behind the
  * single `/agent` WebSocket.
  *
- *   browser ⇄ /agent ⇄ AgentRegistry ─┬─ AgentBridge("main")  ⇄ pi
- *                                     ├─ AgentBridge("…")     ⇄ pi
+ *   browser ⇄ /agent ⇄ AgentRegistry ─┬─ AgentBridge("main")  ⇄ Igor
+ *                                     ├─ AgentBridge("…")     ⇄ Igor
  *                                     └─ …
  *
  * - Every tab receives every agent's summary (`agents`), so the agent list,
  *   approvals and desktop marks work without subscribing.
  * - A tab subscribes to the agents it shows; only those stream snapshots and
  *   live events, tagged with `agentId`.
- * - pi processes start on demand. Before one starts, the registry checks the
+ * - Igor processes start on demand. Before one starts, the registry checks the
  *   machine's limits and stops the least recently active idle agent if needed.
  */
 import { execFile } from "node:child_process";
@@ -29,7 +29,7 @@ import {
 } from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
 import { ModelGateway } from "./model-gateway";
-import { piAgentDir } from "./settings";
+import { igorDir } from "./settings";
 import {
   AdmitCancelled,
   availableMemory,
@@ -48,7 +48,7 @@ import {
   type AgentProfile,
 } from "./agent-config";
 import type { ActivityReply, ActivityRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
-import { AgentBridge, agentEngine, type AgentClient, type BridgeGroup } from "./bridge";
+import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
 import { agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
@@ -183,7 +183,7 @@ export class AgentRegistry implements AgentHub {
     this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
-    this.gateway = new ModelGateway({ stateDir: this.stateDir, igorDir: piAgentDir(this.stateDir), version: appVersion(), log: this.log });
+    this.gateway = new ModelGateway({ stateDir: this.stateDir, igorDir: igorDir(this.stateDir), version: appVersion(), log: this.log });
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
       this.add(this.upgrade(profile));
@@ -404,7 +404,7 @@ export class AgentRegistry implements AgentHub {
   private upgrade(profile: AgentProfile): AgentProfile {
     if (profile.workspaces || !profile.cwd) return profile;
     const workspace = this.workspaces.adopt(profile.cwd, path.basename(profile.cwd) || profile.cwd);
-    if (!workspace) return profile; // keeps cwd; pi reports a missing directory as before
+    if (!workspace) return profile; // keeps cwd; the agent reports a missing directory as before
     const { cwd: _cwd, ...rest } = profile;
     void _cwd;
     const next: AgentProfile = { ...rest, workspaces: { primary: workspace.id } };
@@ -413,7 +413,7 @@ export class AgentRegistry implements AgentHub {
     return next;
   }
 
-  /** The workspaces an agent's pi starts with: its own, or the home workspace. */
+  /** The workspaces an agent's process starts with: its own, or the home workspace. */
   private launchWorkspaces(profile: AgentProfile): LaunchWorkspace[] {
     if (!profile.workspaces) return profile.cwd ? [] : this.workspaces.launch(HOME_WORKSPACE_ID);
     return this.workspaces.launch(profile.workspaces.primary, profile.workspaces.extra);
@@ -789,7 +789,7 @@ export class AgentRegistry implements AgentHub {
     this.lease.release(id);
     await bridge.shutdown();
     if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
-    // The agent's Agent Terminal (its own tmux server) outlives pi; close it too.
+    // The agent's Agent Terminal (its own tmux server) outlives the agent process; close it too.
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
     const trashed = trashAgentFiles(this.stateDir, id);
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
@@ -1138,7 +1138,6 @@ export class AgentRegistry implements AgentHub {
    */
   private async mcpChanged(server: string) {
     await Promise.all([...this.bridges.values()]
-      .filter((bridge) => bridge.engine === "igor")
       .filter((bridge) => {
         const servers = bridge.profile.mcp?.servers;
         return !servers || servers.includes(server);
@@ -1150,13 +1149,12 @@ export class AgentRegistry implements AgentHub {
 
   /** Stored credentials changed: every agent picks up the new model list. */
   /**
-   * An agent's chat saved an API key or a custom model. The gateway rereads
-   * auth.json and models.json; Igor agents refresh their model lists (pi
-   * agents read credentials when they start: the one that saved restarts).
+   * An agent's chat saved an API key or a custom model: the gateway rereads
+   * auth.json and models.json, and every agent refreshes its model list.
    */
   private async credentialsSaved() {
     await this.gateway.credentialsChanged();
-    if (agentEngine() === "igor") await this.credentialsChanged();
+    await this.credentialsChanged();
   }
 
   private async credentialsChanged() {
@@ -1193,7 +1191,7 @@ export class AgentRegistry implements AgentHub {
 
   /**
    * A skill was edited (same name), renamed (`after` differs) or deleted
-   * (`after` null): update the agents that use it and restart them so pi
+   * (`after` null): update the agents that use it and restart them so Igor
    * reloads their skills.
    */
   private async afterSkillChange(before: string, after: string | null) {
@@ -1234,7 +1232,7 @@ export class AgentRegistry implements AgentHub {
         return this.activityRequest(agentId, request);
       case "group_sync":
       case "group_context": {
-        // Only a member instance's own group: the pi process that asks identifies it.
+        // Only a member instance's own group: the Igor process that asks identifies it.
         const member = this.bridges.get(agentId)?.group;
         if (!member) return request.op === "group_sync" ? { ok: true } : { ok: true, prompt: null };
         return request.op === "group_sync"
@@ -1396,7 +1394,7 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
 
   /**
-   * Called before an agent's pi starts. A member instance that finds no room
+   * Called before an agent's process starts. A member instance that finds no room
    * waits in line ("等待运行名额") until another agent stops or goes idle,
    * since a group's answers come one after another anyway; any other agent
    * gets the error right away.
@@ -1486,7 +1484,7 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** Stop an idle agent's pi (and its dedicated desktop) to free memory. */
+  /** Stop an idle agent's process (and its dedicated desktop) to free memory. */
   private async stopAgent(bridge: AgentBridge): Promise<boolean> {
     if (!(await bridge.stopIfIdle())) return false;
     // A dedicated desktop stops once neither its agent nor one of its member instances runs.

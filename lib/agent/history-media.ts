@@ -17,7 +17,7 @@ const IMAGE_ID = /^[a-f0-9]{64}\.(png|jpeg|gif|webp)$/;
 
 type ImageBlock = Extract<ContentBlock, { type: "image" }> & { url?: string };
 
-/** Store UI images outside transcript JSON; pi's original messages stay intact. */
+/** Store UI images outside transcript JSON; the session's original messages stay intact. */
 export class HistoryMedia {
   private readonly directory: string;
 
@@ -80,7 +80,7 @@ export class HistoryMedia {
     return result?.content ? { ...result, content: this.projectContent(result.content) } : result;
   }
 
-  /** Call after toUiEvent: unused pi batch events must not reach the browser. */
+  /** Call after toUiEvent: unused batch events must not reach the browser. */
   projectEvent(event: AgentEvent): AgentEvent {
     switch (event.type) {
       case "message_start":

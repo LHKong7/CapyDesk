@@ -1,7 +1,7 @@
 /**
- * One agent's process, whichever engine runs it (pi or Igor), as the agent
- * bridge sees it: JSONL commands and responses, pi-shaped events, and typed
- * requests from the agent to the server (lib/agent/igor-protocol.ts).
+ * One agent's process (Igor), as the agent bridge sees it: JSONL commands and
+ * responses, pi-shaped events, and typed requests from the agent to the
+ * server (lib/agent/igor-protocol.ts).
  *
  * `JsonlProcess` is the shared child-process client: stdout is split on LF
  * only (JSON strings may contain U+2028/2029), `response` records resolve
@@ -10,7 +10,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-import type { AgentEngine, HostReply, HostRequestRecord } from "./igor-protocol";
+import type { HostReply, HostRequestRecord } from "./igor-protocol";
 
 type Json = Record<string, unknown>;
 
@@ -27,7 +27,6 @@ export interface AgentProcessEvents {
 }
 
 export interface AgentProcess extends EventEmitter<AgentProcessEvents> {
-  readonly engine: AgentEngine;
   readonly alive: boolean;
   /** Start the process; resolves once it accepts commands. */
   start(): Promise<void>;

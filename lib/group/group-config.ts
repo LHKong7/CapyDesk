@@ -1,5 +1,5 @@
 /**
- * Agent Team groups, shared by the browser, the server and the pi extension:
+ * Agent Team groups, shared by the browser, the server and Igor:
  * types, validation, member instance ids and @mention parsing. Client-safe.
  * See docs/agent-team-design.md.
  */
@@ -117,7 +117,7 @@ export interface GroupMessage {
   topic?: boolean;
 }
 
-/** Tokens and US dollars one run (or one round) used, from pi's session stats. */
+/** Tokens and US dollars one run (or one round) used, from the session stats. */
 export interface RunUsage {
   tokens: number;
   cost: number;

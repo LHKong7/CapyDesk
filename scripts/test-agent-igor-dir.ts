@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { igorDir, migrateIgorDir, piAgentDir } from "../lib/agent/settings";
+import { igorDir, migrateIgorDir } from "../lib/agent/settings";
 
 const DIR_VARIABLES = ["ANYWHERE_IGOR_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
 let previous: Record<string, string | undefined> = {};
@@ -30,7 +30,6 @@ afterEach(() => {
 
 test("the Igor directory is igor/ in the state directory unless configured", () => {
   assert.equal(igorDir(stateDir), path.join(stateDir, "igor"));
-  assert.equal(piAgentDir(stateDir), igorDir(stateDir));
   process.env.ANYWHERE_PI_AGENT_DIR = path.join(stateDir, "old");
   assert.equal(igorDir(stateDir), path.join(stateDir, "old"));
   process.env.ANYWHERE_IGOR_DIR = path.join(stateDir, "new");

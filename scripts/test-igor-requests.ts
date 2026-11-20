@@ -11,12 +11,10 @@
  * Chat Completions provider whose URL looks like OpenRouter's, the kind of
  * target pi adds its attribution headers for.
  *
- * pi's requests are recorded once and kept as fixtures in
- * scripts/fixtures/igor-requests/ (pi still runs with ANYWHERE_ENGINE=pi and
- * will be removed). Re-record them after upgrading pi or changing a provider
- * entry below:
- *
- *   node --import tsx scripts/test-igor-requests.ts --record
+ * pi's requests (pi 1.5.2 with anywhere's extension) were recorded into
+ * scripts/fixtures/igor-requests/ before pi was removed from anywhere; they
+ * can no longer be re-recorded. After upgrading pi-ai or changing a provider
+ * entry below, check the differences by hand and update the fixtures.
  *
  * To look at a difference, IGOR_REQUESTS_OUT=<dir> writes Igor's requests in
  * the fixtures' format, for a diff with them.
@@ -46,8 +44,7 @@ import type { AgentProcess } from "../lib/agent/agent-process";
 import { IgorProcess } from "../lib/agent/igor-process";
 import type { HostRequestRecord } from "../lib/agent/igor-protocol";
 import { ModelGateway } from "../lib/agent/model-gateway";
-import { PiProcess } from "../lib/agent/pi-process";
-import { agentEnv, agentPaths, buildIgorConfig, buildPiArgs } from "../lib/agent/profile";
+import { agentPaths, buildIgorConfig } from "../lib/agent/profile";
 
 type Json = Record<string, unknown>;
 
@@ -195,7 +192,7 @@ function answerHost(agent: AgentProcess, { id, request }: HostRequestRecord) {
 /** Run the conversation in a started agent; resolves with its session id once the run settled. */
 async function converse(agent: AgentProcess): Promise<string> {
   const settled = new Promise<Json>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${agent.engine} did not settle in time.\n${agent.getStderr()}`)), 60_000);
+    const timer = setTimeout(() => reject(new Error(`The agent did not settle in time.\n${agent.getStderr()}`)), 60_000);
     agent.on("event", (event) => {
       if (event.type !== "agent_settled") return;
       clearTimeout(timer);
@@ -389,39 +386,6 @@ function cleanEnv(): Record<string, string | undefined> {
   return env;
 }
 
-async function runPi(root: string, igorDir: string, provider: Provider): Promise<string> {
-  const { profile, paths, work } = prepareAgent(root, provider);
-  const sandboxBase = path.dirname(paths.instructionsFile);
-  // As lib/agent/bridge.ts starts pi for an agent without a desktop.
-  const pi = new PiProcess({
-    cwd: work,
-    args: buildPiArgs({ extensionPath: path.join(process.cwd(), "agent", "extension.ts"), profile, paths, skillsDir: path.join(root, "skills") }),
-    env: {
-      ...cleanEnv(),
-      PI_OFFLINE: "1",
-      PI_CODING_AGENT_DIR: igorDir,
-      ANYWHERE_STATE_DIR: root,
-      ...agentEnv(profile, paths),
-      ANYWHERE_AGENT_BOUNDARY: "off",
-      ANYWHERE_AGENT_ALLOWED_APPS: "",
-      ANYWHERE_AGENT_SANDBOX: "0",
-      ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
-      ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),
-      ANYWHERE_AGENT_READONLY: "[]",
-    },
-  });
-  pi.on("host_request", (record) => answerHost(pi, record));
-  await pi.start();
-  try {
-    await pi.send({ type: "get_state" }, 60_000);
-    // As the bridge applies the agent's saved model.
-    await pi.send({ type: "set_model", provider: provider.id, modelId: MODEL_ID }, 30_000);
-    return await converse(pi);
-  } finally {
-    await pi.stop();
-  }
-}
-
 async function runIgor(root: string, igorDir: string, gateway: ModelGateway, provider: Provider): Promise<string> {
   const { profile, paths, work } = prepareAgent(root, provider);
   const token = await gateway.issueToken(profile.id);
@@ -436,7 +400,7 @@ async function runIgor(root: string, igorDir: string, gateway: ModelGateway, pro
     workspaces: [],
     sandbox: false,
     gateway: { socket: gateway.socket, token },
-    terminalRunner: path.join(process.cwd(), "agent", "terminal-runner.sh"),
+    terminalRunner: path.join(process.cwd(), "igor", "terminal-runner.sh"),
   });
   config.model = { provider: provider.id, id: MODEL_ID };
   const igor = new IgorProcess({ cwd: work, env: cleanEnv(), config });
@@ -449,39 +413,9 @@ async function runIgor(root: string, igorDir: string, gateway: ModelGateway, pro
   }
 }
 
-/** Record pi's requests as the fixtures. */
-async function record() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "igor-requests-pi-")));
-  const capture = await startCapture();
-  try {
-    const igorDir = writeModels(root, capture.url);
-    fs.mkdirSync(FIXTURES, { recursive: true });
-    for (const provider of PROVIDERS) {
-      const sessionId = await runPi(root, igorDir, provider);
-      const captured = requestsOf(capture, provider);
-      const fixture: Fixture = {
-        provider: provider.id,
-        api: provider.api,
-        identity: captured.map(identity),
-        requests: captured.map((request) => normalize(request, sessionId)),
-      };
-      fs.writeFileSync(path.join(FIXTURES, `${provider.id}.json`), `${JSON.stringify(fixture, null, 2)}\n`);
-      console.log(`recorded ${captured.length} requests for ${provider.id}`);
-    }
-  } finally {
-    await capture.close();
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-
 // --- the test --------------------------------------------------------------------------------
 
-if (process.argv.includes("--record")) {
-  record().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
-} else {
+{
   let root: string;
   let capture: CaptureServer;
   let gateway: ModelGateway;

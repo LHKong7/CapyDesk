@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { normalizeProfile, type AgentProfile } from "../lib/agent/agent-config";
 import { parseClientMessage } from "../lib/agent/agent-ws";
 import type { AgentClient } from "../lib/agent/bridge";
-import { instancePaths, memberPaths } from "../lib/agent/profile";
+import { memberPaths } from "../lib/agent/profile";
 import { saveProfile } from "../lib/agent/profile-store";
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
@@ -115,9 +115,7 @@ test("groups: validation, instance ids and member paths", () => {
     terminalDir: "/s/groups/0a1b2c3d/members/agent-a/agent-terminal",
     tmuxSocket: `anywhere-agent-${id}`,
   });
-  assert.deepEqual(instancePaths("/s", id), paths);
   assert.equal(memberPaths("/s", "0a1b2c3d", "main").settingsFile, "/s/agent.json");
-  assert.equal(instancePaths("/s", "agent-a").sessionDir, "/s/agents/agent-a/sessions");
 });
 
 test("the user mentions two members: both answer in parallel; a member's @ triggers another as a group message", async (t) => {

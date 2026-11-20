@@ -1,10 +1,10 @@
 /**
  * Prompt sections about where the agent works: its workspaces and boundary
- * (agent/workspaces.ts's guide) and, for a group member, the group's context
+ * (igor/workspace-guide.ts) and, for a group member, the group's context
  * from the server (lib/group/prompt.ts), asked before every run.
  */
 import type { GroupReply } from "../../lib/agent/approval-shared";
-import { workspaceGuide } from "../../agent/workspaces";
+import { workspaceGuide } from "../workspace-guide";
 import type { IgorModule, ModuleContext } from "./types";
 
 export function workspacesModule(context: ModuleContext): IgorModule {

@@ -5,12 +5,28 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { AgentTerminal } from "../agent/terminal";
-import { boundaryRules, sandboxSpec, workspaceGuide } from "../agent/workspaces";
+import { AgentTerminal } from "../igor/terminal";
+import { workspaceGuide } from "../igor/workspace-guide";
+import type { IgorConfig, HostReply, HostRequest } from "../lib/agent/igor-protocol";
 import { normalizeProfile } from "../lib/agent/agent-config";
 import { checkCommand, checkFileTool, checkOpenApp, displayPath, simpleProgram, zoneOf, type BoundaryRules } from "../lib/workspace/boundary";
-import { registerApprovals } from "../agent/approval";
-import { sandboxArgs, sandboxAvailable } from "../lib/workspace/sandbox";
+import { sandboxArgs, sandboxAvailable, type SandboxSpec } from "../lib/workspace/sandbox";
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+// igor/ is an ES module package; the CommonJS test loads it with import().
+const igorSandbox = () => import("../igor/sandbox");
+const igorPermission = () => import("../igor/modules/permission");
+
+/** An Igor configuration with this boundary (only what the boundary code reads). */
+function igorConfig(state: string, workspaces: IgorConfig["workspaces"], mode: BoundaryRules["mode"], settingsFile = path.join(state, "agent.json")): IgorConfig {
+  return {
+    paths: { stateDir: state, igorDir: path.join(state, "igor"), settingsFile, tmp: path.join(state, "agents", "a", "tmp"), home: path.join(state, "agents", "a", "home") },
+    workspaces,
+    boundary: { mode, allowedApps: [], sandbox: true },
+    skills: { dirs: [], installed: false },
+    cwd: workspaces[0]?.path ?? state,
+  } as unknown as IgorConfig;
+}
 
 function temp(t: TestContext) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-boundary-")));
@@ -112,24 +128,22 @@ test("profiles: boundary is validated; off is the default and isn't stored", () 
   assert.throws(() => normalizeProfile({ name: "a", boundary: "loose" }, "a"));
 });
 
-test("the extension reads its boundary from the environment; the prompt explains it", (t) => {
-  const { state, managed, home } = layout(t, "confirm");
-  const env = {
-    ANYWHERE_AGENT_BOUNDARY: "strict",
-    ANYWHERE_STATE_DIR: state,
-    ANYWHERE_AGENT_WORKSPACES: JSON.stringify([{ id: "ws-1", name: "报告", path: managed, access: "write", primary: true }]),
-    ANYWHERE_AGENT_TMP: path.join(state, "agents", "a", "tmp"),
-    ANYWHERE_AGENT_HOME: path.join(state, "agents", "a", "home"),
-  } as unknown as NodeJS.ProcessEnv;
-  const rules = boundaryRules(env);
+test("Igor takes its boundary from its configuration; the prompt explains it", async (t) => {
+  const { state, managed } = layout(t, "confirm");
+  const { boundaryRules, sandboxSpec } = await igorSandbox();
+  const workspace = { id: "ws-1", name: "报告", path: managed, access: "write" as const, primary: true };
+  const config = igorConfig(state, [workspace], "strict");
+  const rules = boundaryRules(config);
   assert.equal(rules.mode, "strict");
   assert.equal(rules.stateDir, state);
-  const spec = sandboxSpec({ ...rules, home }, env);
+  assert.deepEqual(rules.workspaces, [{ name: "报告", path: managed, access: "write" }]);
+  const spec = sandboxSpec(config, rules)!;
   assert.equal(spec.tmpDir, path.join(state, "agents", "a", "tmp"));
-  const guide = workspaceGuide([{ id: "ws-1", name: "报告", path: managed, access: "write", primary: true }], "strict", true)!;
+  assert.equal(spec.homeDir, path.join(state, "agents", "a", "home"));
+  const guide = workspaceGuide([workspace], "strict", true)!;
   assert.match(guide, /Boundary \(strict\)/);
   assert.match(guide, /sandbox/);
-  assert.equal(boundaryRules({} as unknown as NodeJS.ProcessEnv).mode, "off");
+  assert.equal(sandboxSpec(igorConfig(state, [workspace], "off")), null, "no boundary, no sandbox");
 });
 
 test("sandbox arguments: hide first, then mount back, shallow to deep", () => {
@@ -178,7 +192,7 @@ test("a sandboxed command in the Agent Terminal: workspaces writable, state dire
     homeDir: path.join(state, "agents", "a", "home"),
     workspaces: [{ path: managed, access: "write" as const }, { path: path.join(home, "docs"), access: "read" as const }],
   };
-  const terminal = new AgentTerminal(jobs, path.join(import.meta.dirname, "..", "agent", "terminal-runner.sh"), {
+  const terminal = new AgentTerminal(jobs, path.join(import.meta.dirname, "..", "igor", "terminal-runner.sh"), {
     socket, window: false, sandbox: (job) => sandboxArgs(spec, job),
   });
   const run = async (command: string) => {
@@ -217,28 +231,30 @@ test("open_app: listed apps skip the boundary's ask for plain commands only; the
   assert.deepEqual(normalizeProfile({ name: "a", allowedApps: [" firefox ", "thunar", "firefox"] }, "a").allowedApps, ["firefox", "thunar"]);
   assert.throws(() => normalizeProfile({ name: "a", allowedApps: ["firefox; rm"] }, "a"), /只填程序名/);
 
-  // Through the approval hook, in 完全放行 mode: asked once, then allowed for the session.
+  // Through Igor's permission module, in 完全放行 mode: asked once, then allowed for the session.
+  const { permissionModule } = await igorPermission();
   const settings = path.join(managed, "agent.json");
   fs.writeFileSync(settings, JSON.stringify({ approvalMode: "auto" }));
-  const previous = process.env.ANYWHERE_AGENT_SETTINGS;
-  process.env.ANYWHERE_AGENT_SETTINGS = settings;
-  t.after(() => {
-    if (previous === undefined) delete process.env.ANYWHERE_AGENT_SETTINGS;
-    else process.env.ANYWHERE_AGENT_SETTINGS = previous;
-  });
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
-  const pi = { on: (name: string, handler: never) => handlers.set(name, handler), appendEntry: () => {} };
-  registerApprovals(pi as never, { rules, sandbox: true });
-  const asked: string[][] = [];
-  const ctx = { cwd: managed, ui: { select: async (_title: string, options: string[]) => { asked.push(options); return options[1]; } } };
-  const call = (id: string) => handlers.get("tool_call")!({ toolName: "open_app", toolCallId: id, input: { command: "mousepad x" } }, ctx);
-  assert.equal(await call("1"), undefined);
-  assert.deepEqual(asked, [["允许", "本次会话都允许「打开应用」", "拒绝"]]);
-  assert.equal(await call("2"), undefined);
-  assert.equal(asked.length, 1);
+  const asked: HostRequest[] = [];
+  const host = {
+    request: async (request: HostRequest): Promise<HostReply> => {
+      asked.push(request);
+      return { choice: request.kind === "permission" && request.choices.includes("allow_session") ? "allow_session" : "allow" };
+    },
+    server: async <T,>(_request: unknown, fallback: T) => fallback,
+  };
+  const config = igorConfig(rules.stateDir, [{ id: "ws-1", name: "报告", path: managed, access: "write", primary: true }], "confirm", settings);
+  const session = { id: "s", messages: [], appendCustomEntry() {}, complete: async () => "", notify() {} };
+  const mod = permissionModule({ config, host, session, log() {} } as never, { rules, sandbox: true });
+  const call = (id: string, toolName: string, args: Json) =>
+    mod.beforeToolCall!({ toolCall: { type: "toolCall", id, name: toolName, arguments: args }, tool: { name: toolName } as never, args, assistant: {} as never }, new AbortController().signal);
+  assert.equal(await call("1", "open_app", { command: "mousepad x" }), undefined);
+  assert.deepEqual(asked.map((request) => request.kind === "permission" && request.choices), [["allow", "allow_session", "deny"]]);
+  assert.equal(await call("2", "open_app", { command: "mousepad x" }), undefined);
+  assert.equal(asked.length, 1, "allowed for the session");
   // Out-of-bounds writes are still asked one by one, without a session option.
-  await handlers.get("tool_call")!({ toolName: "write", toolCallId: "3", input: { path: "~/.bashrc", content: "" } }, ctx);
-  assert.deepEqual(asked.at(-1), ["允许", "拒绝"]);
+  await call("3", "write", { path: "~/.bashrc", content: "" });
+  assert.deepEqual((asked.at(-1) as Extract<HostRequest, { kind: "permission" }>).choices, ["allow", "deny"]);
 });
 
 test("skill directories: readable in every mode, even inside the state directory; never writable", (t) => {
@@ -255,7 +271,8 @@ test("skill directories: readable in every mode, even inside the state directory
   // Without them, the library is part of the state directory and refused.
   assert.equal(checkFileTool(rules, "read", { path: path.join(library, "SKILL.md") }, state).action, "deny");
 
-  const args = sandboxArgs({ ...sandboxSpec(withSkills), mode: "confirm", readOnly: [library] }, { commandFile: "/tmp/cmd", cwd: "/tmp" })!;
+  const spec: SandboxSpec = { mode: "confirm", workspaces: withSkills.workspaces, stateDir: state, home, tmpDir: path.join(state, "tmp"), homeDir: path.join(state, "home"), readOnly: [library] };
+  const args = sandboxArgs(spec, { commandFile: "/tmp/cmd", cwd: "/tmp" })!;
   const hide = args.findIndex((arg, i) => arg === "--tmpfs" && args[i + 1] === state);
   const mount = args.findIndex((arg, i) => arg === "--ro-bind" && args[i + 1] === library);
   assert.ok(hide >= 0 && mount > hide, "the skill directory is mounted back after the state directory is hidden");

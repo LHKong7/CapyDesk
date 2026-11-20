@@ -99,7 +99,7 @@ async function startIgor(approvalMode: "auto" | "user", options: { work?: string
     workspaces: [],
     sandbox: false,
     gateway: { socket: gateway.socket, token },
-    terminalRunner: path.join(process.cwd(), "agent", "terminal-runner.sh"),
+    terminalRunner: path.join(process.cwd(), "igor", "terminal-runner.sh"),
   });
   config.model = options.model ?? { provider: "mock", id: "mock-agent" };
   const igor = new IgorProcess({ cwd: work, env: { ...process.env, NODE_ENV: undefined }, config });

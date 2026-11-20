@@ -24,22 +24,16 @@ export interface MemoryBudget {
 }
 
 /**
- * The budgets for the engine agents run on (docs/agent-runtime-design.md,
- * "实测内存"). Igor: an idle process measured about 60 MB, and it keeps only
- * the current context (old screenshots pruned); the one model gateway,
- * about 125 MB, counts in `base`. pi keeps the whole session and grows with it.
+ * The budgets (docs/agent-runtime-design.md, "实测内存"): an idle Igor process
+ * measured about 60 MB, and it keeps only the images the model still sees;
+ * the one model gateway, about 125 MB, counts in `base`.
  */
-export function memoryBudget(env: Record<string, string | undefined> = process.env): MemoryBudget {
-  const pi = env.ANYWHERE_ENGINE === "pi";
-  return {
-    base: (pi ? 1024 : 1152) * MiB,
-    agent: (pi ? 300 : 160) * MiB,
-    desktop: 512 * MiB,
-    margin: 256 * MiB,
-  };
-}
-
-export const MEMORY_BUDGET = memoryBudget();
+export const MEMORY_BUDGET: MemoryBudget = {
+  base: 1152 * MiB,
+  agent: 160 * MiB,
+  desktop: 512 * MiB,
+  margin: 256 * MiB,
+};
 
 export interface MemoryLimits {
   /** Total memory the limits were computed from (machine or cgroup). */
@@ -104,7 +98,7 @@ export function memoryLimits(
   total = machineMemory(),
   env: Record<string, string | undefined> = process.env,
 ): MemoryLimits {
-  const { base, agent, desktop } = memoryBudget(env);
+  const { base, agent, desktop } = MEMORY_BUDGET;
   const agents = clamp(Math.floor((total - base) / agent), 1, 16);
   // Leave room for at least two agents before giving memory to dedicated desktops.
   const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, 8);

@@ -1,13 +1,13 @@
 /**
- * Computer-use tools and the desktop guide, as agent/tools.ts and
- * agent/extension.ts give them to pi: the agent sees the virtual desktop
- * through screenshots and drives it with the mouse and keyboard (agent/desktop.ts:
+ * Computer-use tools and the desktop guide, as anywhere's pi extension gave
+ * them: the agent sees the virtual desktop
+ * through screenshots and drives it with the mouse and keyboard (igor/x11.ts:
  * ImageMagick and xdotool). On the shared desktop each action first waits for
  * this agent's turn (lib/desktop/lease.ts) over the server channel.
  */
 import type { DesktopReply } from "../../lib/agent/approval-shared";
 import { screenshotGeometry } from "../../lib/agent/coords";
-import * as desktop from "../../agent/desktop";
+import * as desktop from "../x11";
 import type { ToolDef, ToolResult } from "../tools/types";
 import type { IgorModule, ModuleContext } from "./types";
 

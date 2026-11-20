@@ -1,6 +1,6 @@
 /**
- * What file tools did, made visible and recorded, as agent/extension.ts does
- * it for pi: `[read]`, `[write]` and `[edit]` lines (with a colored diff) in
+ * What file tools did, made visible and recorded, as anywhere's pi extension
+ * did: `[read]`, `[write]` and `[edit]` lines (with a colored diff) in
  * the Agent Terminal, denied actions noted there too, and reads and changes
  * reported to the server's change records (lib/workspace/activity.ts).
  */

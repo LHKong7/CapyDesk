@@ -13,7 +13,7 @@
 
 import type { ImageContent } from "@earendil-works/pi-ai";
 
-import { AgentTerminal } from "../agent/terminal";
+import { AgentTerminal } from "./terminal";
 import type { ServerReply, ServerRequest } from "../lib/agent/approval-shared";
 import { IGOR_PROTOCOL, type HostReply, type HostRequest, type IgorConfig } from "../lib/agent/igor-protocol";
 import type { BoundaryRules } from "../lib/workspace/boundary";
@@ -116,10 +116,7 @@ async function init(config: IgorConfig) {
   process.chdir(config.cwd);
   const rules = boundaryRules(config);
   const terminal = createTerminal(config, rules);
-  const operations = terminal.operations();
-  const backend: TerminalBackend = {
-    exec: (command, cwd, options) => operations.exec(command, cwd, { ...options, env: options.env as NodeJS.ProcessEnv | undefined }),
-  };
+  const backend: TerminalBackend = terminal.operations();
   gateway = new SocketGateway(config.gateway.socket, config.gateway.token);
   const modules: ModuleFactory[] = [
     (context) => permissionModule(context, {

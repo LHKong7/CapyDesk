@@ -20,7 +20,8 @@
     "desktop:status": "tsx cli/anywhere.ts status",
     "desktop:doctor": "tsx cli/anywhere.ts doctor",
     "mock:llm": "node scripts/mock-llm.mjs",
-    "test:igor": "node --import tsx --test scripts/test-igor-*.ts igor/*.test.ts"
+    "test:igor": "node --import tsx --test scripts/test-igor-*.ts igor/*.test.ts",
+    "test:app": "node --import tsx scripts/e2e-app.ts"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "^1.5.2",

@@ -2,7 +2,7 @@
 
 本文设计 anywhere 自己的 agent，名字叫 **Igor**：参照 pi 的源码（`@earendil-works/pi-coding-agent` 1.5.2 和它下面的 `pi-agent-core`、`pi-ai`），自己实现 agent loop、工具、技能、MCP、会话、上下文压缩和系统提示词，替换现在作为子进程运行的 pi。已经实现，是默认的引擎；实现和本文原设计不同的地方见文末“实现记录”。
 
-Igor 由两部分组成：每个 agent 一个的 Igor 进程（下文也叫“运行时”，代码在 `igor/`），和全机共用一个的模型网关。所有 agent 已经切换到 Igor；pi agent 暂时保留，设 `ANYWHERE_ENGINE=pi` 仍可用，删除另行安排（见“实施阶段”）。
+Igor 由两部分组成：每个 agent 一个的 Igor 进程（下文也叫“运行时”，代码在 `igor/`），和全机共用一个的模型网关。所有 agent 已经切换到 Igor，pi agent 已经删除（见“实施阶段”和文末“实现记录”）。
 
 相关文档：现有 agent 的设计见 [agent-design.md](agent-design.md)，多 agent 见 [custom-agents-design.md](custom-agents-design.md)，群组和工作区见 [agent-team-design.md](agent-team-design.md)。下文的“现在”指 pi 1.5.2 加 `agent/extension.ts` 的实现。
 
@@ -58,7 +58,7 @@ pi 还会把整个会话的条目留在内存里，包括截图的 base64，所�
 - **更轻**：每个 agent 的空闲进程目标是 60 MB 以内，模型网关全机一个（原估约 95 MB，实测 125 MB，见“实现记录”）；内存里只留当前上下文需要的图片，不留整个会话的截图。
 - **存储的凭据不进 agent 进程**：`auth.json` 里的 API Key、模型厂商和 MCP 的 OAuth token 只在模型网关里。进程的环境变量照旧完整地传给 agent 和它的终端（包括写在环境变量里的厂商 Key），agent 写的脚本可以照常使用。
 - **可测试**：agent loop 用脚本化的模型做单元测试；同一组场景在 pi 和 Igor 上各跑一遍，比较事件序列和会话文件（一致性测试）。
-- **开发完成后一次切换**：开发期间 pi 照常工作，Igor 只在设了 `ANYWHERE_ENGINE=igor` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 Igor（已完成）。删除 pi agent（pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量）按最新的决定暂缓：现在 `ANYWHERE_ENGINE=pi` 仍能切回 pi。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
+- **开发完成后一次切换**：开发期间 pi 照常工作，Igor 只在设了 `ANYWHERE_ENGINE=igor` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 Igor，再删除 pi agent（pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量）：两步都已完成。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
 - **读取原来 pi 目录里的用户文件**：`.anywhere/pi/` 改名为 `.anywhere/igor/`，其中的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 等由 Igor 按 pi 的规则读取（见“Igor 目录”）。
 
 **不做**：
@@ -108,8 +108,7 @@ server.ts
 │                             OAuth、远程目录缓存）+ llama.cpp provider + 代理和超时设置
 │                                ▲ Unix socket（每个运行时一个 token）
 └─ AgentRegistry                 │
-   └─ AgentBridge ── AgentProcess（默认 Igor；ANYWHERE_ENGINE=pi 时用 pi）
-                     ├─ PiProcess     ⇄ pi --mode rpc + agent/extension.ts   暂时保留，以后删除
+   └─ AgentBridge ── AgentProcess
                      └─ IgorProcess   ⇄ node build/igor/worker.mjs
                                          └─ AgentSession
                                              ├─ loop.ts            agent loop
@@ -153,7 +152,7 @@ server.ts
 
 下文的 `<igorDir>` 指 `<stateDir>/igor/`，也就是现在的 `<stateDir>/pi/`（`piAgentDir()`）改名后的位置；`ANYWHERE_IGOR_DIR` 可以指定别的位置，旧的 `ANYWHERE_PI_AGENT_DIR` 仍然认。
 
-- **改名的时机**：切换到 Igor 的那个版本第一次启动时（`server.ts` 调 `migrateIgorDir()`），如果 `igor/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `igor/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → igor` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `ANYWHERE_IGOR_DIR` 或 `ANYWHERE_PI_AGENT_DIR` 时不动。用 `ANYWHERE_ENGINE=pi` 时 pi 也读 `igor/`。
+- **改名的时机**：切换到 Igor 的那个版本第一次启动时（`server.ts` 调 `migrateIgorDir()`），如果 `igor/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `igor/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → igor` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `ANYWHERE_IGOR_DIR` 或 `ANYWHERE_PI_AGENT_DIR` 时不动。
 - `main` 的会话在这个目录的 `sessions/` 下，随目录一起移动，切换后直接接续。
 
 目录里的文件，Igor 按 pi 的规则读取：
@@ -1004,7 +1003,7 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 1. **名字**：新的 agent 叫 Igor。代码目录 `igor/`，状态目录 `<stateDir>/igor/`，开场白以 “You are Igor” 开头，界面文案里的 pi 改成 Igor。
 2. **原 pi 目录里的用户文件照样读**：`.anywhere/pi/` 改名为 `.anywhere/igor/`，`AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 按 pi 的规则读取（见“Igor 目录”）；扩展、提示模板、主题不读。
 3. **做 MCP**：放在 R5，见“MCP”。
-4. **开发完成后一次切换**：开发期间 pi 照常工作；全部阶段完成后所有 agent 一起切到 Igor（R6）。删除 pi agent 暂缓（“完成后先不删除 pi agent”）：`ANYWHERE_ENGINE=pi` 可以切回。pi-ai、pi-coding-agent 的 `ModelRuntime` 和 pi-mcp 作为库保留，为了厂商兼容一致。
+4. **开发完成后一次切换**：开发期间 pi 照常工作；全部阶段完成后所有 agent 一起切到 Igor（R6）。pi agent 在应用层对照全部一致之后删除。pi-ai、pi-coding-agent 的 `ModelRuntime` 和 pi-mcp 作为库保留，为了厂商兼容一致。
 5. **每次运行的轮数上限**：默认不限，是 agent 的参数，用户在 agent 设置里自己填（`profile.limits.maxTurnsPerRun`）。
 6. **客户端标识不沿用 pi 的**：User-Agent 是 `Igor/<版本> (…)`，不带署名头，厂商 OAuth 登录以 Igor 的名字登记，MCP 的 OAuth 用 Igor 的名字动态注册（见“请求参数”和“MCP”）。
 7. **不从 agent 的环境里去掉凭据变量**：服务器的完整环境照旧传给 Igor 进程和 Agent 终端，和现在一样；存储的凭据（`auth.json`、OAuth token）只在网关里。
@@ -1025,7 +1024,7 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 | R3 进程 | 完成（`worker.ts`、esbuild 打包到 `build/igor/`、权限管线、终端后端、重试、压缩、图片缩放） |
 | R4 模块 | 完成（桌面、工作区、群组 `inject`、运行预算、截图裁剪） |
 | R5 MCP | 完成 |
-| R6 切换 | 切换部分完成：Igor 是默认引擎，`pi/` 改名为 `igor/`，文档和界面文案已改。删除 pi agent 暂缓，`ANYWHERE_ENGINE=pi` 可以切回 |
+| R6 切换，删除 pi agent | 完成：Igor 是唯一的引擎，`pi/` 改名为 `igor/`；`agent/` 扩展、`PiProcess`、`buildPiArgs`、`ANYWHERE_ENGINE`、`ANYWHERE_PI_CLI`、标题前缀常量、`verify-pi-team.ts` 已删除，Igor 还在用的 `agent/` 代码移到了 `igor/`（`x11.ts`、`terminal.ts`、`terminal-runner.sh`、`workspace-guide.ts`）。`typebox` 不需要直接依赖（Igor 不直接用它） |
 | R7 改进 | 未开始 |
 
 ### 和原设计不同的地方
@@ -1085,4 +1084,19 @@ R1 不依赖 Igor 本身，先做的好处是：OAuth 订阅登录、完整的�
 - **工具执行中 Igor 进程被杀**：重启后会话照常继续；没有结果的工具调用留在文件里，pi-ai 发给厂商时补一条 “No result provided”，对话仍然合法（pi 相同）。
 - **审批卡片开着时中止**：请求被撤回（`host_cancel`），运行以 aborted 结束。修正：Igor 进程在中止、新会话、退出时撤回所有未答复的请求，并告诉服务器（原来只在本地结束，服务器那边靠 bridge 自己清理）。
 - **模型回复途中中止**（经过网关的 `llm.cancel`）：回复记作 aborted，下一个请求照常。
+
+### 应用层对照和删除 pi（R6）
+
+删除 pi 之前，`scripts/e2e-app.ts`（当时叫 `e2e-engines.ts`）把应用的 18 个场景经过真实的服务器路径——`AgentRegistry`、`AgentBridge`、引擎进程和模型网关、桌面（Xvfb + Openbox）、bubblewrap 沙箱——分别在 pi 和 Igor 上跑一遍，用 mock 模型，比较浏览器看到的东西：聊天记录、审批卡片、审查徽标、群消息、文件。场景包括：沙箱里的文件工具和命令、用户审批（允许、拒绝）、自审、工作区边界、技能库、模板、工作区自带的资源、插话和排队再中止、新会话和历史、群组（指名、全员回答、新话题）、图片、改设置后重启、空闲停止后接续、分页的历史、专用桌面、接管再交还桌面、共享桌面的截图和操作。最后 18 个场景全部一致，pi 的结果存为 `scripts/fixtures/igor-app/pi.json`，现在 `npm run test:app` 拿 Igor 和它比较。
+
+对照找出并修好的问题：
+
+1. **启动时已有的 agent 拿不到模型网关**：registry 先给已有的 agent 建 bridge，后建网关，所以服务器重启后已有的 agent（包括 `main`）在 Igor 上都报“模型网关不可用”，只有之后新建的能用。现在先建网关。
+2. **接管桌面时正在跑命令，agent 卡到交还为止**：Agent Terminal 打开窗口前要排队等桌面，这个等待没有接上命令的中止；同一个 socket 上留着另一个状态目录的 tmux 会话时，runner 读不到这边的任务，3 秒后重建会话又去排队，中止就一直等不到。现在等待跟着命令的中止撤回、另一个任务目录的会话直接换掉、在终端里打印的提示行最多等 3 秒（这是 pi 时期就有的潜在问题）。
+3. **提示模板**：pi 会展开 `<agentDir>/prompts/*.md`（`/名字 参数`），Igor 补上了（`igor/prompt-templates.ts`，参数规则和 pi 一致，用 pi 的编译文件对照测试）。
+4. **关掉图片缩放时**，pi 仍把 BMP 等格式转成 PNG，Igor 补上了（`read` 工具也按这个设置）。
+
+另外确认了一点：anywhere 一直用 `--no-approve` 启动 pi，所以 pi 从来不读工作区自己的 `.pi/`（设置、技能、模板、`SYSTEM.md`）和 `.agents/skills`，也不会问是否信任这个文件夹。Igor 和它一样不读；对照测试里 pi 的会话也按这个方式建。
+
+删除 pi 时，`agent/` 里 Igor 还在用的代码移到 `igor/`；扩展本身（`extension.ts`、`approval.ts`、`group.ts`、`tools.ts`、两个服务器通道）、`PiProcess`、`buildPiArgs`、`agentEnv`、`loadedSkillDirs`、`ANYWHERE_ENGINE`、对话框标题前缀、`dialog` 类主机请求、pi 的内存预算都删除；原来测试扩展的用例（从环境变量读边界、`open_app` 的会话允许）改成测 Igor 的 `igor/sandbox.ts` 和 `permission` 模块。录制的对照数据（厂商请求、事件和会话、应用场景）不能再重新录制，以后改动时手工核对后更新。
 

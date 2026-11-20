@@ -109,10 +109,12 @@ the agent processes don't load them. Its tools:
 Screenshots are scaled to fit 1280×800. The model gives coordinates in
 screenshot pixels and the tools map them back to the desktop.
 
-`ANYWHERE_ENGINE=pi` runs the agents on pi itself instead (`pi --mode rpc`
-with anywhere's extension, `agent/extension.ts`), with the same tools,
-conversations and settings; the per-agent choice of MCP servers and the run
-limits apply only on Igor. This way back will be removed in a later version.
+Earlier versions ran the pi agent itself (with an extension for anywhere).
+Igor replaced it and pi was removed; conversations, settings, keys and skills
+carry over (a `.anywhere/pi` directory is moved to `.anywhere/igor` on the
+first start). Before the switch, every scenario of the app was run on both
+and gave the same results; those results are kept as the tests' reference
+(`npm run test:app`).
 
 In the chat you can:
 
@@ -318,11 +320,9 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
 | `ANYWHERE_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
 | `ANYWHERE_IGOR_DIR`        | `./.anywhere/igor` | Igor's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. `ANYWHERE_PI_AGENT_DIR` still works. A `.anywhere/pi` from an older version is moved here on the first start |
-| `ANYWHERE_ENGINE`          | `igor`             | `pi` runs the agents on pi instead of Igor                      |
-| `ANYWHERE_PI_CLI`          | bundled pi         | Path to a different pi CLI entry point (with `ANYWHERE_ENGINE=pi`) |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
-| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines; 3 with pi); idle ones are stopped to make room |
+| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
 | `ANYWHERE_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
 | `ANYWHERE_DEDICATED_SESSION` / `ANYWHERE_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
@@ -354,7 +354,8 @@ with the same architecture, or enforce resource limits on the entire build
 process group. A Node heap limit alone does not cover Turbopack's native
 allocations or child processes. Run `npm run lint`, `npm run test:providers`,
 `npm run test:memory`, `npm run test:history`, `npm run test:agents` and
-`npm run test:igor` before deployment.
+`npm run test:igor` before deployment (and, on a machine with the desktop
+packages, `npm run test:app`).
 
 Production starts the custom server directly with `node --import tsx`, without
 the extra tsx CLI process, and runs Igor and its model gateway from the bundles
@@ -377,9 +378,7 @@ Screenshots are served on demand from private files under
 base64 image copies. Session history and original screenshots are preserved.
 Igor keeps only what the model still sees in memory: older screenshots are
 replaced by a note in batches, and everything before a compaction is released,
-so an agent's memory stays bounded in a long session. (pi, with
-`ANYWHERE_ENGINE=pi`, keeps all session entries in memory; start a new
-conversation to release them.) Desktop log reads inspect
+so an agent's memory stays bounded in a long session. Desktop log reads inspect
 at most the last 256 KiB instead of loading the entire log file.
 
 ## Accessing it from another machine
@@ -414,7 +413,7 @@ Built-in protections:
   This blocks DNS rebinding, where a website points its own domain at
   127.0.0.1 to look same-origin.
 - API keys stay on the server. The browser can save a key but never reads one
-  back, and keys starting with `!` (which pi would run as a command) are
+  back, and keys starting with `!` (which the model layer would run as a command) are
   rejected.
 - The web API accepts only known session names. Arbitrary session commands
   are allowed from the CLI only.
@@ -449,13 +448,9 @@ igor/                    Igor, the agent runtime (one process per agent)
   gateway.ts             the model gateway (pi's ModelRuntime, credentials)
   loop.ts, session.ts    agent loop; runs, queue, retries, compaction
   tools/, modules/       file and shell tools; permissions, desktop, MCP, …
-agent/                   desktop tools and the Agent Terminal (shared with
-                         pi's extension, used with ANYWHERE_ENGINE=pi)
-  extension.ts           registers tools, approvals and the desktop prompt
-  tools.ts, desktop.ts   computer-use tools (xdotool, ImageMagick)
+  x11.ts                 screenshots, mouse and keyboard (xdotool, ImageMagick)
   terminal.ts            bash backend that runs in the visible Agent Terminal
   terminal-runner.sh     job runner inside the Agent Terminal's tmux pane
-  approval.ts            user / agent / auto approval of tool calls
 components/
   workspace.tsx          chat + desktop layout
   use-agent.ts           /agent WebSocket client and state
@@ -467,13 +462,12 @@ lib/agent/
   bridge.ts              owns the agent process; state shared with every tab
   igor-process.ts        JSONL client for an Igor process
   model-gateway.ts       starts the model gateway, tokens, provider sign-in
-  pi-process.ts          JSONL client for `pi --mode rpc`
   agent-ws.ts            /agent WebSocket endpoint
   protocol.ts            browser ⇄ server message types
   transcript.ts          event reducer shared by server and browser
   coords.ts, tool-meta.ts  screenshot scaling, tool labels for the UI
   settings.ts            approval mode, model and API key storage
-  profile.ts             per-agent file locations, Igor config, pi arguments
+  profile.ts             per-agent file locations and Igor's configuration
 lib/desktop/
   config.ts              Defaults + ANYWHERE_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files

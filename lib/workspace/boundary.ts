@@ -1,7 +1,7 @@
 /**
  * The workspace boundary (docs/agent-team-design.md, "边界"): which file tool
  * calls an agent may make, given its boundary mode and workspaces. Node-only
- * and free of Next/React: the pi extension checks every tool call with it.
+ * and free of Next/React: Igor's permission module checks every tool call with it.
  *
  * A path is judged by its real location (symlinks resolved, a file to be
  * created by its deepest existing folder): the deepest of the agent's
@@ -85,7 +85,7 @@ export function checkFileTool(rules: BoundaryRules, toolName: string, input: Rec
   const writing = WRITE_TOOLS.has(toolName);
   if (!reading && !writing) return ALLOW;
   const raw = typeof input.path === "string" && input.path ? input.path : reading ? "." : null;
-  if (raw === null) return ALLOW; // pi rejects the call itself
+  if (raw === null) return ALLOW; // the tool rejects the call itself
   const real = realpathDeep(resolveToolPath(raw, cwd, rules.home));
   const zone = zoneOf(rules, real);
   const shown = displayPath(rules, real, zone);

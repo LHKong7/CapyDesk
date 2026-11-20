@@ -1,5 +1,5 @@
 /**
- * Screenshot <-> desktop coordinate mapping, shared by the pi extension
+ * Screenshot <-> desktop coordinate mapping, shared by Igor's desktop tools
  * (which scales screenshots for the model) and the browser overlay (which
  * draws the agent's clicks on the live desktop).
  *

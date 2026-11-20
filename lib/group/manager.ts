@@ -9,7 +9,7 @@
  *                                              │  RPC prompt "/anywhere-group-sync"
  *                                              ▼
  *                   sync(member) ◀── extension asks over the server channel
- *                                              │  pi.sendMessage(anywhere-group)
+ *                                              │  inject(anywhere-group)        
  *   member settles ─▶ onSettled() ─▶ group message ─▶ @mentions ─▶ trigger(…)
  *
  * Only the user's own messages reach a member as user messages; everything
@@ -80,7 +80,7 @@ export interface GroupHost {
   /** Delete the workspace created with a deleted group, unless something else uses it. */
   deleteGroupWorkspace(id: string): void;
   /**
-   * "新话题": the member's group conversation starts over (its pi stops and
+   * "新话题": the member's group conversation starts over (its process stops and
    * its sessions go to the trash), without starting it just for that.
    */
   startOver(group: GroupProfile, agentId: string): Promise<void>;
@@ -649,7 +649,7 @@ export class GroupManager {
 
   /**
    * What is left of the round's budget for a run starting now (Igor ends the
-   * run after the turn that reaches it; pi lets it finish). Undefined without a budget.
+   * run after the turn that reaches it). Undefined without a budget.
    */
   private remainingBudget(state: GroupState, round: Round | undefined): RunBudget | undefined {
     const { tokens, cost } = state.profile.limits;

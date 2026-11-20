@@ -1,15 +1,18 @@
 /**
- * Can Igor replace pi in the app? The same scenarios run through the real
- * server path — AgentRegistry, AgentBridge, the engine's processes, the
- * desktop (Xvfb + Openbox), bubblewrap — once with ANYWHERE_ENGINE=pi and once
- * with Igor, against the scripted model (scripts/mock-llm.mjs), and what the
- * browser would see is compared: transcripts, approval cards, review badges,
- * group messages, files.
+ * The whole app with Igor, end to end: each scenario runs through the real
+ * server path — AgentRegistry, AgentBridge, Igor's processes and the model
+ * gateway, the desktop (Xvfb + Openbox), bubblewrap — against the scripted
+ * model (scripts/mock-llm.mjs), and what the browser would see (transcripts,
+ * approval cards, review badges, group messages, files) must equal what pi
+ * gave in the same scenarios. pi's results were recorded into
+ * scripts/fixtures/igor-app/pi.json before pi was removed from anywhere.
  *
- *   node --import tsx scripts/e2e-engines.ts            # both engines, prints the differences
+ *   npm run test:app                          # every scenario
+ *   ONLY="group" npm run test:app             # scenarios whose name matches
+ *   OUT=results.json npm run test:app         # also write Igor's results
  *
  * Needs the Ubuntu packages (xvfb, openbox, x11vnc, xdotool, imagemagick, tmux,
- * bubblewrap). A one-off check before removing pi; not part of the test scripts.
+ * bubblewrap); takes about a minute.
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -23,7 +26,7 @@ import type { AgentClient } from "../lib/agent/bridge";
 import { AgentRegistry } from "../lib/agent/registry";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-type Engine = "pi" | "igor";
+type Engine = "igor";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -490,7 +493,6 @@ const SCENARIOS: Scenario[] = [
 
 async function runEngine(engine: Engine, port: number, display: number): Promise<Record<string, unknown>> {
   const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `igor-e2e-${engine}-`)));
-  process.env.ANYWHERE_ENGINE = engine;
   process.env.ANYWHERE_STATE_DIR = stateDir;
   process.env.ANYWHERE_DISPLAY = `:${display}`;
   process.env.ANYWHERE_SESSION = "openbox";
@@ -538,31 +540,30 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
   return results;
 }
 
+const FIXTURE = path.join(import.meta.dirname, "fixtures", "igor-app", "pi.json");
+
 async function main() {
   const port = await freePort();
   const mock: ChildProcess = spawn(process.execPath, [path.join(import.meta.dirname, "mock-llm.mjs"), "--port", String(port), "--delay", "0"], { stdio: ["ignore", "pipe", "inherit"] });
   await new Promise<void>((resolve) => mock.stdout!.on("data", (chunk) => String(chunk).includes("listening") && resolve()));
   try {
-    const engines = (process.env.ENGINES ?? "pi,igor").split(",") as Engine[];
-    const results: Partial<Record<Engine, Record<string, unknown>>> = {};
-    for (const [index, engine] of engines.entries()) results[engine] = await runEngine(engine, port, 120 + index);
-    if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(results, null, 2));
-    if (!results.pi || !results.igor) {
-      console.log(JSON.stringify(results, null, 2));
-      return;
-    }
+    // Through JSON, as the recorded results went (fields that are undefined drop out).
+    const igor = JSON.parse(JSON.stringify(await runEngine("igor", port, 120))) as Record<string, unknown>;
+    if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(igor, null, 1));
+    const pi = JSON.parse(fs.readFileSync(FIXTURE, "utf8")) as Record<string, unknown>;
     let differences = 0;
     for (const scenario of SCENARIOS) {
-      if (!(scenario.name in results.pi)) continue;
+      if (!(scenario.name in igor)) continue;
       try {
-        assert.deepEqual(results.igor[scenario.name], results.pi[scenario.name]);
-        console.log(`same       ${scenario.name}`);
+        assert.ok(scenario.name in pi, "no recorded result from pi");
+        assert.deepEqual(igor[scenario.name], pi[scenario.name]);
+        console.log(`same as pi  ${scenario.name}`);
       } catch (error) {
         differences++;
-        console.log(`DIFFERENT  ${scenario.name}\n${(error as Error).message.split("\n").slice(0, 80).join("\n")}\n`);
+        console.log(`DIFFERENT   ${scenario.name}\n${(error as Error).message.split("\n").slice(0, 80).join("\n")}\n`);
       }
     }
-    console.log(differences ? `${differences} scenario(s) differ` : "all scenarios are the same on pi and Igor");
+    console.log(differences ? `${differences} scenario(s) differ from pi` : "every scenario gives what pi gave");
     process.exitCode = differences ? 1 : 0;
   } finally {
     mock.kill();

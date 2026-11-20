@@ -1,12 +1,8 @@
 /**
- * The protocol between the anywhere server and an agent process, whichever
- * engine runs it (docs/agent-runtime-design.md, "协议"):
- *
- *   - Igor (igor/worker.ts) speaks it natively: JSONL on stdio, commands with
- *     the names and fields pi's RPC mode uses, pi's event shapes, plus typed
- *     requests from the agent to the server (`host_request`).
- *   - pi is adapted to it by lib/agent/pi-process.ts, which turns pi's
- *     extension dialogs (the title-prefix channel) into the same requests.
+ * The protocol between the anywhere server and an Igor process
+ * (igor/worker.ts; docs/agent-runtime-design.md, "协议"): JSONL on stdio,
+ * commands with the names and fields pi's RPC mode used, pi's event shapes,
+ * plus typed requests from the agent to the server (`host_request`).
  *
  * Client-safe and dependency-free: type-only imports.
  */
@@ -17,10 +13,6 @@ import type { ServerReply, ServerRequest } from "./approval-shared";
 import type { BoundaryMode, LaunchWorkspace } from "../workspace/workspace-config";
 
 export const IGOR_PROTOCOL = 1;
-
-/** The engines an agent can run on. */
-export type AgentEngine = "pi" | "igor";
-export const AGENT_ENGINES: AgentEngine[] = ["pi", "igor"];
 
 // --- requests from the agent to the server ------------------------------------
 
@@ -42,22 +34,11 @@ export type HostRequest =
       choices: PermissionChoice[];
     }
   /** The shared desktop, file activity or group context (answered by the registry, never shown). */
-  | { kind: "server"; request: ServerRequest }
-  /** A generic dialog (pi's extensions only); shown as is. */
-  | {
-      kind: "dialog";
-      method: "select" | "confirm" | "input" | "editor";
-      title: string;
-      message?: string;
-      options?: string[];
-      placeholder?: string;
-      timeout?: number;
-    };
+  | { kind: "server"; request: ServerRequest };
 
 export type HostReply =
   | { choice: PermissionChoice }
   | { server: ServerReply }
-  | { value?: string; confirmed?: boolean }
   /** The request was withdrawn or the user dismissed it. */
   | { cancelled: true };
 
@@ -104,7 +85,7 @@ export interface IgorConfig {
     settingsFile: string;
     /** Agent Terminal job files. */
     terminalDir: string;
-    /** agent/terminal-runner.sh */
+    /** igor/terminal-runner.sh */
     terminalRunner: string;
     tmuxSocket: string;
     /** The agent's own scratch directories (the sandbox's /tmp and, in strict mode, HOME). */

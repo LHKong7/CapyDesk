@@ -1,6 +1,6 @@
 /**
  * The permission pipeline (docs/agent-runtime-design.md, "权限管线"), as
- * agent/approval.ts does it for pi: the workspace boundary first (in every
+ * anywhere's pi extension did it: the workspace boundary first (in every
  * approval mode), then the write guard (someone else changed the file since
  * this agent read it), then the approval mode, read from the settings file on
  * every call so a change in the chat applies to the next call. Every decision

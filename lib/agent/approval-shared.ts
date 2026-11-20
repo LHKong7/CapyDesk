@@ -1,23 +1,13 @@
 /**
- * Constants shared by the pi extension (agent/approval.ts) and the bridge
- * (lib/agent/bridge.ts). Kept dependency-free so the extension can import it.
+ * What Igor and the server share about approvals and Igor's requests to the
+ * server (HostRequest `server`: the shared desktop, file activity, the
+ * group). Kept dependency-free so Igor can import it.
  */
 
-/** Custom session entry the extension appends for every approval decision. */
+/** Custom session entry Igor's permission module appends for every approval decision. */
 export const REVIEW_ENTRY_TYPE = "anywhere-review";
 
-/** Dialog titles starting with this marker carry a JSON approval request. */
-export const APPROVAL_TITLE_PREFIX = "anywhere-approval:";
-
-/**
- * Dialog titles starting with this marker carry a request for the anywhere
- * server: about the shared desktop (lib/desktop/lease.ts) or the agent's group
- * (lib/group/manager.ts). The server answers them; the user never sees them.
- * The pi process that asks identifies the agent.
- */
-export const SERVER_TITLE_PREFIX = "anywhere-server:";
-
-/** What the extension asks the server about the shared desktop. */
+/** What an agent asks the server about the shared desktop (lib/desktop/lease.ts answers). */
 export type DesktopRequest =
   /** Wait for this agent's turn to act. `force`: the action doesn't depend on a screenshot (e.g. opening its terminal window). */
   | { op: "acquire"; tool: string; force?: boolean }
@@ -51,7 +41,7 @@ export interface GroupDeliveryDetails {
   seqs: number[];
 }
 
-/** What the extension reports about files (lib/workspace/activity.ts). Paths are absolute. */
+/** What the agent reports about files (lib/workspace/activity.ts). Paths are absolute. */
 export type ActivityRequest =
   /** The agent read a file. */
   | { op: "file_read"; path: string }
@@ -72,5 +62,3 @@ export const GROUP_OPS = ["group_sync", "group_context"] as const;
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "anywhere-group";
 
-/** The extension command (sent as an RPC prompt) that pulls pending group messages into the session. */
-export const GROUP_SYNC_COMMAND = "anywhere-group-sync";

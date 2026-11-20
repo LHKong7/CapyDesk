@@ -31,7 +31,7 @@ export type ToolAccess = "read" | "write" | "exec" | "gui" | "observe";
 export type ToolApproval = "never" | "user" | "review";
 
 /**
- * Runs shell commands: the Agent Terminal (agent/terminal.ts) or a plain
+ * Runs shell commands: the Agent Terminal (igor/terminal.ts) or a plain
  * child process. Throws `Error("aborted")` or `Error("timeout:<seconds>")`.
  */
 export interface TerminalBackend {

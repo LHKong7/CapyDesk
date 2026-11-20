@@ -22,7 +22,7 @@ interface HistoryNavigation {
 }
 
 /**
- * pi expands `/skill:name args` into the skill's whole SKILL.md wrapped in
+ * Igor expands `/skill:name args` (as pi did) into the skill's whole SKILL.md wrapped in
  * <skill …> tags; show which skill was used instead of its full text.
  */
 const SKILL_INVOCATION = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>\s*/;

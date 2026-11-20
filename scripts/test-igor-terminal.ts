@@ -1,5 +1,5 @@
 /**
- * The Agent Terminal (agent/terminal.ts) Igor runs commands in: a tmux
+ * The Agent Terminal (igor/terminal.ts) Igor runs commands in: a tmux
  * session on a socket, a runner that reads jobs from a FIFO, and a window on
  * the desktop that waits for a turn first. These cover how it recovers and
  * how it gives up waiting:
@@ -14,9 +14,9 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { AgentTerminal } from "../agent/terminal";
+import { AgentTerminal } from "../igor/terminal";
 
-const RUNNER = path.join(import.meta.dirname, "..", "agent", "terminal-runner.sh");
+const RUNNER = path.join(import.meta.dirname, "..", "igor", "terminal-runner.sh");
 const canRun = spawnSync("tmux", ["-V"]).status === 0;
 
 function setup(t: TestContext, name: string) {

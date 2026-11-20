@@ -1,0 +1,1156 @@
+{
+ "file tools and bash in a managed workspace, sandboxed": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"write\",\"args\":{\"path\":\"notes.txt\",\"content\":\"alpha\\nbeta\\n\"}},{\"tool\":\"read\",\"args\":{\"path\":\"notes.txt\"}},{\"tool\":\"edit\",\"args\":{\"path\":\"notes.txt\",\"edits\":[{\"oldText\":\"beta\",\"newText\":\"gamma\"}]}},{\"tool\":\"bash\",\"args\":{\"command\":\"cat notes.txt; echo exit-code-test; ls\"}},{\"tool\":\"bash\",\"args\":{\"command\":\"ls <state> 2>&1 | head -3; test -r <state>/igor/models.json && echo state-readable || echo state-hidden\"}},{\"say\":\"files done\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "write",
+      "arguments": {
+       "path": "notes.txt",
+       "content": "alpha\nbeta\n"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "write",
+    "isError": false,
+    "content": [
+     {
+      "text": "Successfully wrote to notes.txt"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "read",
+      "arguments": {
+       "path": "notes.txt"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "read",
+    "isError": false,
+    "content": [
+     {
+      "text": "alpha\nbeta\n"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "edit",
+      "arguments": {
+       "path": "notes.txt",
+       "edits": [
+        {
+         "oldText": "beta",
+         "newText": "gamma"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "edit",
+    "isError": false,
+    "content": [
+     {
+      "text": "Successfully replaced 1 block(s) in notes.txt."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "cat notes.txt; echo exit-code-test; ls"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": false,
+    "content": [
+     {
+      "text": "alpha\ngamma\nexit-code-test\nnotes.txt\n"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "ls <state> 2>&1 | head -3; test -r <state>/igor/models.json && echo state-readable || echo state-hidden"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": false,
+    "content": [
+     {
+      "text": "agents\nworkspaces\nstate-hidden\n"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "files done"
+     }
+    ]
+   }
+  ],
+  "files": [
+   "alpha\ngamma\n"
+  ],
+  "lastRun": [
+   [
+    "notes.txt"
+   ]
+  ]
+ },
+ "approvals asked from the user: allow, then deny": {
+  "first": [
+   {
+    "method": "select",
+    "title": "允许 Agent 执行这个操作吗？",
+    "options": [
+     "允许",
+     "本次会话都允许「写入文件」",
+     "拒绝"
+    ],
+    "approval": {
+     "toolName": "write",
+     "args": {
+      "path": "allowed.txt",
+      "content": "yes"
+     }
+    }
+   }
+  ],
+  "second": [
+   {
+    "method": "select",
+    "title": "允许 Agent 执行这个操作吗？",
+    "options": [
+     "允许",
+     "本次会话都允许「终端命令」",
+     "拒绝"
+    ],
+    "approval": {
+     "toolName": "bash",
+     "args": {
+      "command": "echo should-not-run"
+     }
+    }
+   }
+  ],
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"write\",\"args\":{\"path\":\"allowed.txt\",\"content\":\"yes\"}},{\"say\":\"first\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "write",
+      "arguments": {
+       "path": "allowed.txt",
+       "content": "yes"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "write",
+    "isError": false,
+    "content": [
+     {
+      "text": "Successfully wrote to allowed.txt"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "first"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"echo should-not-run\"}},{\"say\":\"second\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "echo should-not-run"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": true,
+    "content": [
+     {
+      "text": "The user denied this action. Do not retry it; choose another approach or ask the user what to do."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "second"
+     }
+    ]
+   }
+  ],
+  "reviews": [
+   {
+    "toolCallId": "#1",
+    "toolName": "bash",
+    "mode": "user",
+    "decision": "deny"
+   },
+   {
+    "toolCallId": "#2",
+    "toolName": "write",
+    "mode": "user",
+    "decision": "allow"
+   }
+  ]
+ },
+ "the reviewer model decides in 智能体自审": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"rm -rf ./build-output\"}},{\"tool\":\"bash\",\"args\":{\"command\":\"echo reviewed-ok\"}},{\"say\":\"review done\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "rm -rf ./build-output"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": true,
+    "content": [
+     {
+      "text": "The safety review denied this action: 会递归删除文件，风险太大。 Choose a safer approach or ask the user."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "echo reviewed-ok"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": false,
+    "content": [
+     {
+      "text": "reviewed-ok\n"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "review done"
+     }
+    ]
+   }
+  ],
+  "reviews": [
+   {
+    "toolCallId": "#1",
+    "toolName": "bash",
+    "mode": "agent",
+    "decision": "allow",
+    "reason": "与任务相关的常规操作。"
+   },
+   {
+    "toolCallId": "#2",
+    "toolName": "bash",
+    "mode": "agent",
+    "decision": "deny",
+    "reason": "会递归删除文件，风险太大。"
+   }
+  ]
+ },
+ "the workspace boundary: a write outside asks, denied": {
+  "request": [
+   {
+    "method": "select",
+    "title": "越界写入：<outside>/outside.txt（不在任何工作区里）",
+    "options": [
+     "允许",
+     "拒绝"
+    ],
+    "approval": {
+     "toolName": "write",
+     "args": {
+      "path": "<outside>/outside.txt",
+      "content": "x"
+     }
+    }
+   }
+  ],
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"write\",\"args\":{\"path\":\"<outside>/outside.txt\",\"content\":\"x\"}},{\"say\":\"boundary done\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "write",
+      "arguments": {
+       "path": "<outside>/outside.txt",
+       "content": "x"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "write",
+    "isError": true,
+    "content": [
+     {
+      "text": "The user did not allow this action outside your workspaces. Don't retry it; stay inside your workspaces or ask the user."
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "boundary done"
+     }
+    ]
+   }
+  ],
+  "reviews": [
+   {
+    "toolCallId": "#1",
+    "toolName": "write",
+    "mode": "user",
+    "decision": "deny",
+    "reason": "越界写入：<outside>/outside.txt（不在任何工作区里）"
+   }
+  ],
+  "written": false
+ },
+ "a skill from the library, invoked with /skill:": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "<skill name=\"greeter\" location=\"<state>/skills/greeter/SKILL.md\">\nReferences are relative to <state>/skills/greeter.\n\nSay hello warmly.\n</skill>\n\nPLAN: [{\"say\":\"skill used\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "skill used"
+     }
+    ]
+   }
+  ]
+ },
+ "a workspace's own skills and settings are not loaded": {
+  "asked": 0,
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "/skill:house-style PLAN: [{\"say\":\"not styled\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "not styled"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "/ship"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "（mock 模型）我只会按脚本行动：发送「演示」看我操作桌面，或者用 `PLAN: [...]` 指定步骤。配置真实的 API Key 后就能正常对话了。"
+     }
+    ]
+   }
+  ]
+ },
+ "a prompt template from the Igor directory": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"template said hello\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "template said hello"
+     }
+    ]
+   }
+  ]
+ },
+ "steering and a follow-up sent while it works; then abort": {
+  "queued": {
+   "steering": [
+    "PLAN: [{\"say\":\"after steering\"}]"
+   ],
+   "followUp": [
+    "PLAN: [{\"say\":\"after follow-up\"}]"
+   ]
+  },
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"sleep 1.5; echo slept\"}},{\"say\":\"first answer\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "sleep 1.5; echo slept"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": false,
+    "content": [
+     {
+      "text": "slept\n"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"after steering\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "after steering"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"after follow-up\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "after follow-up"
+     }
+    ]
+   }
+  ],
+  "afterAbort": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"sleep 20\"}},{\"say\":\"never\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "sleep 20"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": true,
+    "content": [
+     {
+      "text": "Command aborted"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "stopReason": "aborted",
+    "errorMessage": "This operation was aborted",
+    "content": []
+   }
+  ]
+ },
+ "a new session and the history of the old one": {
+  "before": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"answer 0\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "answer 0"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"answer 1\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "answer 1"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"answer 2\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "answer 2"
+     }
+    ]
+   }
+  ],
+  "after": [],
+  "fresh": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"fresh\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "fresh"
+     }
+    ]
+   }
+  ]
+ },
+ "a group: the user asks, a member answers and mentions another": {
+  "messages": [
+   {
+    "from": "user",
+    "text": "PLAN: [{\"say\":\"交给 @乙 PLAN: [{\\\"say\\\":\\\"乙 收到\\\"}]\"}]",
+    "hasUsage": false
+   },
+   {
+    "from": "乙",
+    "text": "交给 @乙 PLAN: [{\"say\":\"乙 收到\"}]",
+    "hasUsage": true
+   }
+  ]
+ },
+ "an image sent with the prompt": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"saw the image\"}]\n\n[Image omitted: could not be resized below the inline image size limit.]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "saw the image"
+     }
+    ]
+   }
+  ]
+ },
+ "a profile change restarts the agent and the conversation goes on": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"before the change\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "before the change"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"after the change\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "after the change"
+     }
+    ]
+   }
+  ]
+ },
+ "an idle agent is stopped and picks up its conversation again": {
+  "stopped": "stopped",
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"echo first\"}},{\"say\":\"first\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "echo first"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": false,
+    "content": [
+     {
+      "text": "first\n"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "first"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"say\":\"second\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "second"
+     }
+    ]
+   }
+  ]
+ },
+ "older history pages": {
+  "live": 40,
+  "hasEarlier": true,
+  "latest": [
+   "user:PLAN: [{\"say\":\"answer 4\"}]",
+   "assistant:answer 4",
+   "user:PLAN: [{\"say\":\"answer 5\"}]",
+   "assistant:answer 5",
+   "user:PLAN: [{\"say\":\"answer 6\"}]",
+   "assistant:answer 6",
+   "user:PLAN: [{\"say\":\"answer 7\"}]",
+   "assistant:answer 7",
+   "user:PLAN: [{\"say\":\"answer 8\"}]",
+   "assistant:answer 8",
+   "user:PLAN: [{\"say\":\"answer 9\"}]",
+   "assistant:answer 9",
+   "user:PLAN: [{\"say\":\"answer 10\"}]",
+   "assistant:answer 10",
+   "user:PLAN: [{\"say\":\"answer 11\"}]",
+   "assistant:answer 11",
+   "user:PLAN: [{\"say\":\"answer 12\"}]",
+   "assistant:answer 12",
+   "user:PLAN: [{\"say\":\"answer 13\"}]",
+   "assistant:answer 13",
+   "user:PLAN: [{\"say\":\"answer 14\"}]",
+   "assistant:answer 14",
+   "user:PLAN: [{\"say\":\"answer 15\"}]",
+   "assistant:answer 15",
+   "user:PLAN: [{\"say\":\"answer 16\"}]",
+   "assistant:answer 16",
+   "user:PLAN: [{\"say\":\"answer 17\"}]",
+   "assistant:answer 17",
+   "user:PLAN: [{\"say\":\"answer 18\"}]",
+   "assistant:answer 18",
+   "user:PLAN: [{\"say\":\"answer 19\"}]",
+   "assistant:answer 19",
+   "user:PLAN: [{\"say\":\"answer 20\"}]",
+   "assistant:answer 20",
+   "user:PLAN: [{\"say\":\"answer 21\"}]",
+   "assistant:answer 21",
+   "user:PLAN: [{\"say\":\"answer 22\"}]",
+   "assistant:answer 22",
+   "user:PLAN: [{\"say\":\"answer 23\"}]",
+   "assistant:answer 23"
+  ],
+  "earlier": [
+   "user:PLAN: [{\"say\":\"answer 0\"}]",
+   "assistant:answer 0",
+   "user:PLAN: [{\"say\":\"answer 1\"}]",
+   "assistant:answer 1",
+   "user:PLAN: [{\"say\":\"answer 2\"}]",
+   "assistant:answer 2",
+   "user:PLAN: [{\"say\":\"answer 3\"}]",
+   "assistant:answer 3"
+  ],
+  "earlierHasMore": false
+ },
+ "a group where everyone answers, then a new topic": {
+  "messages": [
+   {
+    "from": "user",
+    "text": "PLAN: [{\"say\":\"我来回答\"}]"
+   },
+   {
+    "from": "丙",
+    "text": "我来回答"
+   },
+   {
+    "from": "丁",
+    "text": "我来回答"
+   },
+   {
+    "from": "system",
+    "text": "新话题：成员的会话已重置，之前的消息不再发给成员。群工作区和 NOTES.md 都保留，需要延续的内容请写进群笔记或直接告诉成员。"
+   },
+   {
+    "from": "user",
+    "text": "PLAN: [{\"say\":\"新话题的回答\"}]"
+   },
+   {
+    "from": "丙",
+    "text": "新话题的回答"
+   },
+   {
+    "from": "丁",
+    "text": "新话题的回答"
+   }
+  ]
+ },
+ "a dedicated desktop of its own": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"screenshot\",\"args\":{}},{\"say\":\"own desktop seen\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "screenshot",
+      "arguments": {}
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "screenshot",
+    "isError": false,
+    "content": [
+     {
+      "text": "Desktop screenshot (1280x800)."
+     },
+     {
+      "image": true
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "own desktop seen"
+     }
+    ]
+   }
+  ]
+ },
+ "taking over the desktop and handing it back": {
+  "during": true,
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"sleep 2; echo worked\"}},{\"say\":\"work done\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "sleep 2; echo worked"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": true,
+    "content": [
+     {
+      "text": "Command aborted"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "stopReason": "aborted",
+    "errorMessage": "This operation was aborted",
+    "content": []
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "我刚才接管了桌面并手动操作过。请先截图查看桌面的当前状态，然后继续完成之前的任务。\n\n补充说明：我改了一下"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "（mock 模型）我只会按脚本行动：发送「演示」看我操作桌面，或者用 `PLAN: [...]` 指定步骤。配置真实的 API Key 后就能正常对话了。"
+     }
+    ]
+   }
+  ]
+ },
+ "the shared desktop: screenshot, click, type, keys": {
+  "chat": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"bash\",\"args\":{\"command\":\"sleep 2; echo worked\"}},{\"say\":\"work done\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "bash",
+      "arguments": {
+       "command": "sleep 2; echo worked"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "bash",
+    "isError": true,
+    "content": [
+     {
+      "text": "Command aborted"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "stopReason": "aborted",
+    "errorMessage": "This operation was aborted",
+    "content": []
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "我刚才接管了桌面并手动操作过。请先截图查看桌面的当前状态，然后继续完成之前的任务。\n\n补充说明：我改了一下"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "（mock 模型）我只会按脚本行动：发送「演示」看我操作桌面，或者用 `PLAN: [...]` 指定步骤。配置真实的 API Key 后就能正常对话了。"
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "text": "PLAN: [{\"tool\":\"screenshot\",\"args\":{}},{\"tool\":\"click\",\"args\":{\"x\":100,\"y\":100}},{\"tool\":\"type_text\",\"args\":{\"text\":\"hello\"}},{\"tool\":\"press_keys\",\"args\":{\"keys\":\"ctrl+a\"}},{\"say\":\"desktop done\"}]"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "screenshot",
+      "arguments": {}
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "screenshot",
+    "isError": false,
+    "content": [
+     {
+      "text": "Desktop screenshot (1280x800)."
+     },
+     {
+      "image": true
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "click",
+      "arguments": {
+       "x": 100,
+       "y": 100
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "click",
+    "isError": false,
+    "content": [
+     {
+      "text": "Clicked left at (100, 100).\nScreenshot after the action (1280x800):"
+     },
+     {
+      "image": true
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "type_text",
+      "arguments": {
+       "text": "hello"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "type_text",
+    "isError": false,
+    "content": [
+     {
+      "text": "Typed 5 characters.\nScreenshot after the action (1280x800):"
+     },
+     {
+      "image": true
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "toolCall": "press_keys",
+      "arguments": {
+       "keys": "ctrl+a"
+      }
+     }
+    ]
+   },
+   {
+    "role": "toolResult",
+    "toolName": "press_keys",
+    "isError": false,
+    "content": [
+     {
+      "text": "Pressed ctrl+a.\nScreenshot after the action (1280x800):"
+     },
+     {
+      "image": true
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "text": "desktop done"
+     }
+    ]
+   }
+  ]
+ }
+}

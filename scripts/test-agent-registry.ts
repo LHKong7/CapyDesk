@@ -108,10 +108,6 @@ test("memory limits scale from a 2 GiB machine and can be overridden", () => {
   assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 5 });
   assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 16, maxDesktops: 8 });
   assert.equal(memoryLimits(0.5 * GiB, {}).maxRunningAgents, 1);
-  // pi processes keep the whole session in memory.
-  const pi = { ANYWHERE_ENGINE: "pi" };
-  assert.deepEqual(memoryLimits(2 * GiB, pi), { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 });
-  assert.deepEqual(memoryLimits(4 * GiB, pi), { total: 4 * GiB, maxRunningAgents: 10, maxDesktops: 4 });
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_RUNNING_AGENTS: "5" }).maxRunningAgents, 5);
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "2" }).maxDesktops, 2);

@@ -1,6 +1,6 @@
 /**
  * Messages exchanged between the browser and the agent bridge over the
- * `/agent` WebSocket. Client-safe: type-only imports from pi.
+ * `/agent` WebSocket. Client-safe: type-only imports from pi-ai.
  */
 import type {
   ImageContent,
@@ -156,7 +156,7 @@ export interface AgentSummary {
   /** How it uses a desktop; `id` is the desktop it works on ("main" when shared, its own id when dedicated). */
   desktop: { mode: DesktopMode; id?: string };
   usage?: AgentUsage;
-  /** pi is running (or starting) and holding memory. */
+  /** The agent process is running (or starting) and holding memory. */
   running: boolean;
   pendingRestart: boolean;
   userControl: boolean;

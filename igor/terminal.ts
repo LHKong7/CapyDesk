@@ -1,17 +1,17 @@
 /**
  * "Agent Terminal": a tmux session shown in a terminal window on the virtual
- * desktop. pi's bash tool runs its commands here (via BashOperations), so the
- * user sees every command and its output live, while the output is also
- * streamed back to the model exactly like pi's normal bash tool.
+ * desktop. Igor's bash tool runs its commands here (as its TerminalBackend),
+ * so the user sees every command and its output live, while the output is
+ * also streamed back to the model like pi's bash tool does.
  *
- * Jobs are handed to agent/terminal-runner.sh through files and a FIFO.
+ * Jobs are handed to igor/terminal-runner.sh through files and a FIFO.
  */
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import type { TerminalBackend } from "./tools/types";
 
 const SESSION = "agent";
 
@@ -33,7 +33,7 @@ const which = (command: string) =>
 
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
-type ExecOptions = Parameters<BashOperations["exec"]>[2];
+type ExecOptions = Parameters<TerminalBackend["exec"]>[2];
 
 export interface AgentTerminalOptions {
   /** tmux `-L` socket name; one per agent so agents never share a pane. */
@@ -213,7 +213,7 @@ export class AgentTerminal {
     return this.tmux("send-keys", "-t", SESSION, "C-c").catch(() => {});
   }
 
-  operations(): BashOperations {
+  operations(): TerminalBackend {
     return {
       exec: (command, cwd, options) => this.enqueue(() => this.run(command, cwd, options)),
     };
