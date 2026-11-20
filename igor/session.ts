@@ -10,7 +10,7 @@
 import fs from "node:fs";
 
 import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
-import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRecoverableLength, isRetryableAssistantError } from "@earendil-works/pi-ai";
 
 import type { IgorConfig, IgorConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/igor-protocol";
 import * as compaction from "./compaction";
@@ -52,8 +52,13 @@ export type PromptDisposition = "started" | "queued";
 
 interface Queued {
   message: AgentMessage;
-  /** The user's text, shown in the queue list (user prompts only). */
-  text?: string;
+}
+
+/** A message's text blocks, joined (pi's `contentText`). */
+function contentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.filter((block) => block?.type === "text").map((block) => block.text as string).join("");
 }
 
 const sleepFor = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
@@ -109,6 +114,17 @@ export class AgentSession implements ModuleSession {
   private sections: Record<string, string> = {};
   private steering: Queued[] = [];
   private followUps: Queued[] = [];
+  /**
+   * The queued user prompts as the queue list shows them (pi's
+   * `_steeringMessages` / `_followUpMessages`): a prompt leaves the list when
+   * its message starts, not when the loop takes it.
+   */
+  private shownSteering: string[] = [];
+  private shownFollowUps: string[] = [];
+  /** Retries of the current failure (pi's `_retryAttempt`); reset by the next reply that is not an error. */
+  private retryAttempt = 0;
+  /** One compact-and-retry per user message (pi's `_overflowRecoveryAttempted`). */
+  private overflowRecoveryAttempted = false;
   private run: { controller: AbortController; done: Promise<void> } | null = null;
   private entryIds = new WeakMap<object, string>();
   private settingsCache: IgorSettings;
@@ -295,11 +311,29 @@ export class AgentSession implements ModuleSession {
   // --- events -------------------------------------------------------------------
 
   private queueUpdate() {
-    this.deps.emit({
-      type: "queue_update",
-      steering: this.steering.filter((item) => item.text !== undefined).map((item) => item.text!),
-      followUp: this.followUps.filter((item) => item.text !== undefined).map((item) => item.text!),
-    });
+    this.deps.emit({ type: "queue_update", steering: [...this.shownSteering], followUp: [...this.shownFollowUps] });
+  }
+
+  /** A user message starts: it leaves the queue list if it was queued (steering first, as pi). */
+  private userMessageStarted(message: AgentMessage) {
+    this.overflowRecoveryAttempted = false;
+    const text = contentText((message as { content?: unknown }).content);
+    for (const shown of [this.shownSteering, this.shownFollowUps]) {
+      const index = shown.indexOf(text);
+      if (index === -1) continue;
+      shown.splice(index, 1);
+      this.queueUpdate();
+      return;
+    }
+  }
+
+  /** A reply ended (pi's message_end handling): a retry that got an answer is over. */
+  private assistantMessageEnded(message: AssistantMessage) {
+    if (message.stopReason !== "error" && message.stopReason !== "length") this.overflowRecoveryAttempted = false;
+    if (message.stopReason !== "error" && this.retryAttempt > 0) {
+      this.deps.emit({ type: "auto_retry_end", success: true, attempt: this.retryAttempt });
+      this.retryAttempt = 0;
+    }
   }
 
   /** Persist a finished message, so it is on disk before anyone hears of it. */
@@ -315,8 +349,10 @@ export class AgentSession implements ModuleSession {
         this.persist(event.message);
         if (event.message.role === "assistant") addUsage(this.runState.usage, event.message.usage);
         this.deps.emit({ type: "message_end", message: event.message });
+        if (event.message.role === "assistant") this.assistantMessageEnded(event.message);
         break;
       case "message_start":
+        if (event.message.role === "user") this.userMessageStarted(event.message);
         this.deps.emit({ type: "message_start", message: event.message });
         break;
       case "message_update":
@@ -346,14 +382,13 @@ export class AgentSession implements ModuleSession {
     return this.run !== null;
   }
 
+  /** Take queued messages as pi's PendingMessageQueue drains them: all, or the first. */
   private takeQueue(queue: Queued[], mode: "all" | "one-at-a-time"): AgentMessage[] {
     const taken = mode === "all" ? queue.splice(0) : queue.splice(0, 1);
-    if (taken.length) this.queueUpdate();
     return taken.map((item) => item.message);
   }
 
   private hooks(signal: AbortSignal): LoopHooks {
-    let requests = 0;
     return {
       tools: () => this.activeTools(),
       model: () => this.requireModel(),
@@ -370,10 +405,11 @@ export class AgentSession implements ModuleSession {
         if (this.settingsCache.images.blockImages) visible = withoutImages(visible);
         return visible;
       },
-      beforeRequest: async (messages) => {
-        // Between turns: compact when the context grew past the threshold (pi does it too).
-        if (requests++ > 0) await this.compactIfNeeded("threshold", signal);
-        const update = systemUpdate(messages, this.sections, this.activeTools());
+      prepareNextTurn: async () => {
+        // Between turns: compact when the context grew past the threshold, then patch the
+        // system message (tool loadout) against the context that results, as pi does.
+        await this.compactIfNeeded("threshold", signal);
+        const update = systemUpdate(this.context, this.sections, this.activeTools());
         return update ? [update] : [];
       },
       beforeToolCall: async (call, abort) => {
@@ -441,8 +477,6 @@ export class AgentSession implements ModuleSession {
   private async execute(prompts: AgentMessage[], controller: AbortController) {
     const { signal } = controller;
     const settings = this.settings();
-    let attempt = 0;
-    let overflowRecovered = false;
     try {
       this.requireModel();
       await this.compactIfNeeded("threshold", signal);
@@ -457,48 +491,64 @@ export class AgentSession implements ModuleSession {
       // The system prompt (or its patch) comes before the prompt, as pi orders its starting messages.
       const update = systemUpdate(this.context, this.sections, this.activeTools());
       let next = update ? [update, ...prompts] : prompts;
+      let skipInitialSteeringPoll = false;
+      // pi's AgentSession: one loop run, then the post-run checks (retry, overflow, compaction,
+      // queued messages), each of which may continue the agent with another loop run.
       for (;;) {
-        await runLoop(this.context, next, this.hooks(signal), signal);
+        await runLoop(this.context, next, this.hooks(signal), signal, { skipInitialSteeringPoll });
         next = [];
+        skipInitialSteeringPoll = false;
         if (signal.aborted) break;
         const last = this.lastAssistant();
         if (!last || this.runState.stopReason !== "stop") break;
 
-        if (last.stopReason === "error" && this.model && isContextOverflow(last, this.model.contextWindow)) {
-          if (overflowRecovered) {
-            this.deps.emit({ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false, errorMessage: "Context overflow recovery failed after one compact-and-retry attempt." });
-            break;
-          }
-          overflowRecovered = true;
-          this.hide(last);
-          if (await this.compactNow("overflow", signal, true)) continue;
-          break;
+        // A transient failure: hide the reply and continue after a pause.
+        if (last.stopReason === "error" && settings.retry.enabled && this.isRetryable(last)) {
+          if (await this.prepareRetry(last, settings.retry, signal)) continue;
+          if (signal.aborted) break;
         }
-        if (last.stopReason === "error" && settings.retry.enabled && isRetryableAssistantError(last)) {
-          if (attempt >= settings.retry.maxRetries) {
-            this.deps.emit({ type: "auto_retry_end", success: false, attempt, finalError: last.errorMessage });
+        if (last.stopReason === "error" && this.retryAttempt > 0) {
+          this.deps.emit({ type: "auto_retry_end", success: false, attempt: this.retryAttempt, finalError: last.errorMessage });
+          this.retryAttempt = 0;
+        }
+
+        // Context overflow, or a reply cut short by a context-clamped output limit: compact and
+        // retry once (pi's _checkCompaction cases 1 and 2).
+        const model = this.model;
+        const overflow = model !== null && isContextOverflow(last, model.contextWindow);
+        const recoverableLength = model !== null && isRecoverableLength(last, model.maxTokens);
+        if (overflow || recoverableLength) {
+          const willRetry = last.stopReason !== "stop";
+          if (!willRetry) {
+            await this.compactNow("overflow", signal, false);
+          } else if (this.overflowRecoveryAttempted) {
+            const errorMessage = overflow
+              ? "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
+              : "Truncated response recovery failed after one compact-and-retry attempt.";
+            this.deps.emit({ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false, errorMessage });
+            break;
+          } else {
+            this.overflowRecoveryAttempted = true;
+            this.hide(last);
+            if (await this.compactNow("overflow", signal, true)) continue;
             break;
           }
-          attempt++;
-          const delayMs = Math.min(settings.retry.baseDelayMs * 2 ** (attempt - 1), settings.retry.maxAgentDelayMs);
-          this.deps.emit({ type: "auto_retry_start", attempt, maxAttempts: settings.retry.maxRetries, delayMs, errorMessage: last.errorMessage });
-          this.hide(last);
-          await (this.deps.sleep ?? sleepFor)(delayMs, signal);
-          if (signal.aborted) {
-            this.deps.emit({ type: "auto_retry_end", success: false, attempt, finalError: "Retry cancelled" });
-            break;
-          }
+        } else {
+          await this.compactIfNeeded("threshold", signal);
+        }
+        if (signal.aborted) break;
+
+        // Messages queued while the run was finishing continue it, as pi's agent.continue():
+        // steering first (taken as its mode says), else follow-ups.
+        const steering = this.takeQueue(this.steering, settings.steeringMode);
+        if (steering.length) {
+          next = steering;
+          skipInitialSteeringPoll = true;
           continue;
         }
-        if (attempt > 0 && last.stopReason !== "error") {
-          this.deps.emit({ type: "auto_retry_end", success: true, attempt });
-          attempt = 0;
-        }
-        await this.compactIfNeeded("threshold", signal);
-        // Messages queued while the run was finishing.
-        const queued = [...this.takeQueue(this.steering, "all"), ...this.takeQueue(this.followUps, settings.followUpMode)];
-        if (queued.length) {
-          next = queued;
+        const followUps = this.takeQueue(this.followUps, settings.followUpMode);
+        if (followUps.length) {
+          next = followUps;
           continue;
         }
         break;
@@ -515,6 +565,11 @@ export class AgentSession implements ModuleSession {
         this.runState.stopReason = "error";
         this.runState.errorMessage = last.errorMessage;
       }
+      if (aborted && this.retryAttempt > 0) {
+        // pi's _finishCancelledRetry: an abort ends a retry that was still going.
+        this.deps.emit({ type: "auto_retry_end", success: false, attempt: this.retryAttempt, finalError: "Retry cancelled" });
+        this.retryAttempt = 0;
+      }
       const report: RunReport = {
         sessionId: this.file.id,
         turns: this.runState.turns,
@@ -525,6 +580,30 @@ export class AgentSession implements ModuleSession {
       };
       this.deps.emit({ type: "agent_settled", aborted, report });
     }
+  }
+
+  /** pi's _isRetryableError: transient failures, but not context overflow (compaction handles that). */
+  private isRetryable(message: AssistantMessage): boolean {
+    if (isContextOverflow(message, this.model?.contextWindow ?? 0)) return false;
+    return isRetryableAssistantError(message);
+  }
+
+  /**
+   * pi's _prepareRetry: count the attempt, announce it, hide the failed reply
+   * and wait (abortable). False when the attempts are used up or the wait was aborted.
+   */
+  private async prepareRetry(message: AssistantMessage, retry: IgorSettings["retry"], signal: AbortSignal): Promise<boolean> {
+    this.retryAttempt++;
+    if (this.retryAttempt > retry.maxRetries) {
+      // Keep the completed attempts for the final auto_retry_end.
+      this.retryAttempt--;
+      return false;
+    }
+    const delayMs = Math.min(retry.baseDelayMs * 2 ** (this.retryAttempt - 1), retry.maxAgentDelayMs);
+    this.deps.emit({ type: "auto_retry_start", attempt: this.retryAttempt, maxAttempts: retry.maxRetries, delayMs, errorMessage: message.errorMessage || "Unknown error" });
+    this.hide(message);
+    await (this.deps.sleep ?? sleepFor)(delayMs, signal);
+    return !signal.aborted;
   }
 
   private lastAssistant(): AssistantMessage | null {
@@ -582,7 +661,14 @@ export class AgentSession implements ModuleSession {
       this.deps.emit({ type: "compaction_end", reason, result: { summary: result.summary, tokensBefore: result.tokensBefore }, aborted: false, willRetry });
       return true;
     } catch (error) {
-      this.deps.emit({ type: "compaction_end", reason, aborted: signal.aborted, willRetry: false, errorMessage: (error as Error).message });
+      // pi's wording; an aborted compaction carries no error.
+      const message = error instanceof Error ? error.message : "compaction failed";
+      const errorMessage = signal.aborted
+        ? undefined
+        : reason === "overflow" ? `Context overflow recovery failed: ${message}`
+          : reason === "threshold" ? `Auto-compaction failed: ${message}`
+            : message;
+      this.deps.emit({ type: "compaction_end", reason, aborted: signal.aborted, willRetry: false, ...(errorMessage ? { errorMessage } : {}) });
       return false;
     }
   }
@@ -602,7 +688,8 @@ export class AgentSession implements ModuleSession {
     const message = this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);
     if (this.run) {
       if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
-      (behavior === "steer" ? this.steering : this.followUps).push({ message, text });
+      (behavior === "steer" ? this.steering : this.followUps).push({ message });
+      (behavior === "steer" ? this.shownSteering : this.shownFollowUps).push(contentText((message as { content?: unknown }).content));
       this.queueUpdate();
       return "queued";
     }
@@ -673,6 +760,8 @@ export class AgentSession implements ModuleSession {
   clearQueue() {
     this.steering = [];
     this.followUps = [];
+    this.shownSteering = [];
+    this.shownFollowUps = [];
     this.queueUpdate();
   }
 

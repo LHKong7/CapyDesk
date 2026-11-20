@@ -6,11 +6,13 @@
  * names. Failures are thrown as errors (the loop turns them into error
  * results the model reads), or returned with `isError: true` to keep `details`.
  */
-import type { ImageContent, TextContent, Tool } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent, Tool, Usage } from "@earendil-works/pi-ai";
 
 export interface ToolResult<D = unknown> {
   content: (TextContent | ImageContent)[];
   details?: D;
+  /** Model usage of the tool itself (one that calls a model), recorded on its result message as pi does. */
+  usage?: Usage;
   /** Report a failure without throwing; `details` stay available to the UI. */
   isError?: boolean;
   /** Skip the follow-up model call when every result of the batch sets it. */

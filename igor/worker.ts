@@ -72,8 +72,12 @@ class StdioHost implements HostClient {
     this.pending.get(String(record.id))?.((record.reply ?? { cancelled: true }) as HostReply);
   }
 
+  /** Withdraw every open request (abort, new session, shutdown): the server closes their cards. */
   cancelAll() {
-    for (const done of [...this.pending.values()]) done({ cancelled: true });
+    for (const [id, done] of [...this.pending.entries()]) {
+      out({ type: "host_cancel", id });
+      done({ cancelled: true });
+    }
   }
 }
 

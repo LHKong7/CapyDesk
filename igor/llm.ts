@@ -59,6 +59,12 @@ export function slimEvent(event: AssistantMessageEvent): LlmEvent {
 }
 
 /** An assistant message for a request that failed before or outside the provider's stream. */
+/**
+ * The reply to a request whose run was already aborted: what pi's ModelRuntime
+ * gives (its `signal.throwIfAborted()`), so both engines record the same.
+ */
+export const ABORTED_BEFORE_START = "This operation was aborted";
+
 export function failedMessage(model: Pick<Model<Api>, "api" | "provider" | "id">, errorMessage: string, aborted = false): AssistantMessage {
   return {
     role: "assistant",
@@ -127,7 +133,12 @@ class EventQueue implements LlmStream {
   }
 }
 
-export const GATEWAY_LOST = "Model gateway service is temporarily unavailable (connection lost).";
+/**
+ * The gateway is restarting (or briefly unreachable): worded so pi-ai's
+ * isRetryableAssistantError counts it as transient, and the session retries.
+ */
+const gatewayUnavailable = (detail: string) => `Model gateway service is temporarily unavailable (${detail}).`;
+export const GATEWAY_LOST = gatewayUnavailable("connection lost");
 
 /** The model gateway over its Unix socket. Reconnects on the next request after the gateway restarts. */
 export class SocketGateway implements ModelGateway {
@@ -146,8 +157,10 @@ export class SocketGateway implements ModelGateway {
       const requester = new JsonlRequester((record) => writeJsonl(socket, record), "g");
       let greeted = false;
       socket.once("connect", () => writeJsonl(socket, { type: "hello", token: this.token }));
+      // Before the greeting, failures mean the gateway is (re)starting: its socket is not there
+      // yet, or the server has not re-registered this agent's token. Both pass with a retry.
       socket.on("error", (error) => {
-        if (!greeted) reject(new Error(`Cannot reach the model gateway: ${error.message}`));
+        if (!greeted) reject(new Error(gatewayUnavailable(error.message)));
       });
       readJsonl(socket, (record) => {
         if (!greeted) {
@@ -157,7 +170,7 @@ export class SocketGateway implements ModelGateway {
             this.requester = requester;
             resolve(requester);
           } else {
-            reject(new Error(`The model gateway refused this agent: ${String(record.error ?? "unknown")}`));
+            reject(new Error(gatewayUnavailable(`it refused this agent: ${String(record.error ?? "unknown")}`)));
             socket.destroy();
           }
           return;
@@ -198,7 +211,7 @@ export class SocketGateway implements ModelGateway {
     const queue = new EventQueue();
     const fail = (message: string, aborted = false) => queue.end(failedMessage(model, message, aborted));
     if (signal.aborted) {
-      fail("Request was aborted", true);
+      fail(ABORTED_BEFORE_START, true);
       return queue;
     }
     void this.connect().then((requester) => {
@@ -247,6 +260,10 @@ export class LocalGateway implements ModelGateway {
 
   stream(model: Model<Api>, context: Context, options: LlmOptions, signal: AbortSignal): LlmStream {
     const queue = new EventQueue();
+    if (signal.aborted) {
+      queue.end(failedMessage(model, ABORTED_BEFORE_START, true));
+      return queue;
+    }
     void (async () => {
       try {
         const stream = this.models.streamSimple(model, context, { ...options, signal } as never);

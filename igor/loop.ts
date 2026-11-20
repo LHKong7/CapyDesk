@@ -47,11 +47,12 @@ export interface LoopHooks {
   /** Prune or rewrite the context sent to the model (screenshot pruning). Never throws. */
   transformContext?(messages: AgentMessage[]): AgentMessage[];
   /**
-   * Before every model request, including the first: compaction, and the
-   * system message patch (prompt sections, tool loadout). Returned messages
-   * are appended (with their events) before the request.
+   * Before every turn after the first, ahead of its `turn_start` (pi's
+   * `prepareNextTurn`): compaction, and the system message patch (prompt
+   * sections, tool loadout). Returned messages enter the turn before the
+   * queued ones.
    */
-  beforeRequest?(messages: AgentMessage[], signal: AbortSignal): Promise<AgentMessage[]>;
+  prepareNextTurn?(messages: AgentMessage[], signal: AbortSignal): Promise<AgentMessage[]>;
   /** The permission pipeline; `block` turns the call into an error result with `reason`. */
   beforeToolCall?(call: ToolCallInfo, signal: AbortSignal): Promise<{ block: true; reason: string; terminate?: boolean } | undefined>;
   /** After a tool ran (terminal echo, file records); may replace parts of the result. */
@@ -80,11 +81,26 @@ interface Finalized {
   durationMs?: number;
 }
 
+export interface LoopOptions {
+  /**
+   * Do not poll steering before the first request: the run starts from
+   * steering messages already taken (pi's `continue()` after a reply).
+   */
+  skipInitialSteeringPoll?: boolean;
+}
+
 /**
- * Run the loop from `prompts` (already in `pending` order) over `messages`
- * (the context, mutated in place). Returns the run's new messages.
+ * Run the loop from `prompts` over `messages` (the context, mutated in
+ * place), as pi's runAgentLoop / runAgentLoopContinue (no prompts) do.
+ * Returns the run's new messages.
+ *
+ * The inner loop turns while the model calls tools or steering is queued;
+ * the outer loop takes follow-ups once the agent would stop. An error or
+ * aborted reply ends the run at once. An abort during tool execution does
+ * not: like pi, the loop goes on to its next request, which the aborted
+ * signal turns into an aborted reply.
  */
-export async function runLoop(messages: AgentMessage[], prompts: AgentMessage[], hooks: LoopHooks, signal: AbortSignal): Promise<AgentMessage[]> {
+export async function runLoop(messages: AgentMessage[], prompts: AgentMessage[], hooks: LoopHooks, signal: AbortSignal, options: LoopOptions = {}): Promise<AgentMessage[]> {
   const newMessages: AgentMessage[] = [];
   const emitMessage = async (message: AgentMessage) => {
     await hooks.emit({ type: "message_start", message });
@@ -95,25 +111,33 @@ export async function runLoop(messages: AgentMessage[], prompts: AgentMessage[],
 
   await hooks.emit({ type: "agent_start" });
   await hooks.emit({ type: "turn_start" });
-  let pending = [...prompts, ...hooks.pollSteering()];
-  let first = true;
+  for (const message of prompts) await emitMessage(message);
+  // Steering queued while the run was starting (none when the run starts from steering).
+  let pending = options.skipInitialSteeringPoll ? [] : hooks.pollSteering();
+  let turnCompleted = false;
 
-  outer: while (true) {
+  while (true) {
     let moreToolCalls = true;
     while (moreToolCalls || pending.length > 0) {
-      if (!first) await hooks.emit({ type: "turn_start" });
-      first = false;
-      for (const message of pending) await emitMessage(message);
+      let prepared: AgentMessage[] = [];
+      if (turnCompleted) {
+        prepared = (await hooks.prepareNextTurn?.(messages, signal)) ?? [];
+        // Preparation can take long (compaction): take steering queued meanwhile, but only
+        // when none was taken already, so one-at-a-time mode never delivers two in a turn.
+        if (pending.length === 0) pending = hooks.pollSteering();
+        await hooks.emit({ type: "turn_start" });
+      }
+      for (const message of [...prepared, ...pending]) await emitMessage(message);
       pending = [];
-
-      for (const message of (await hooks.beforeRequest?.(messages, signal)) ?? []) await emitMessage(message);
 
       const reply = await streamReply(messages, hooks, signal);
       newMessages.push(reply);
+      turnCompleted = true;
       if (reply.stopReason === "error" || reply.stopReason === "aborted") {
         await hooks.finishTurn?.(reply, []);
         await hooks.emit({ type: "turn_end", message: reply, toolResults: [] });
-        break outer;
+        await hooks.emit({ type: "agent_end", messages: newMessages });
+        return newMessages;
       }
 
       const calls = reply.content.filter((block): block is ToolCall => block.type === "toolCall");
@@ -133,9 +157,13 @@ export async function runLoop(messages: AgentMessage[], prompts: AgentMessage[],
 
       const decision = await hooks.finishTurn?.(reply, results);
       await hooks.emit({ type: "turn_end", message: reply, toolResults: results });
-      if (decision === "end" || signal.aborted) break outer;
+      if (decision === "end") {
+        await hooks.emit({ type: "agent_end", messages: newMessages });
+        return newMessages;
+      }
       pending = hooks.pollSteering();
     }
+    // The agent would stop here: follow-ups continue it.
     const followUps = hooks.pollFollowUp();
     if (followUps.length === 0) break;
     pending = followUps;
@@ -315,6 +343,7 @@ async function emitResultMessage(finalized: Finalized, hooks: LoopHooks): Promis
     toolName: finalized.toolCall.name,
     content: finalized.result.content ?? [],
     details: finalized.result.details,
+    ...(finalized.result.usage ? { usage: finalized.result.usage } : {}),
     isError: finalized.isError,
     ...(finalized.durationMs === undefined ? {} : { durationMs: finalized.durationMs }),
     timestamp: Date.now(),
