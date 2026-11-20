@@ -118,6 +118,17 @@ test("memory limits scale from a 2 GiB machine and can be overridden", () => {
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "lots" }).maxDesktops, 1, "an invalid value keeps the computed limit");
 });
 
+test("registry: agents that exist when it starts get the model gateway too", async (t) => {
+  const dir = tempState(t);
+  saveProfile(dir, { id: "early", name: "Early", desktop: { mode: "none" }, createdAt: 1 });
+  const registry = new AgentRegistry({ stateDir: dir, limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  for (const id of ["main", "early"]) {
+    const bridge = registry.get(id) as unknown as { gateway?: unknown };
+    assert.equal(bridge.gateway, registry.gateway, `${id} has the gateway`);
+  }
+});
+
 test("profile store: main always exists; profiles share the settings file", (t) => {
   const dir = tempState(t);
   assert.deepEqual(listProfiles(dir).map((p) => p.id), ["main"]);

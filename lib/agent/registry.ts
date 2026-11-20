@@ -181,12 +181,13 @@ export class AgentRegistry implements AgentHub {
     });
     this.activity = new WorkspaceActivity((id) => this.workspaces.recordDir(id));
     this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
+    // Before any bridge: each one is given the gateway (and the media store) when it is added.
+    this.media = new HistoryMedia(this.stateDir);
+    this.gateway = new ModelGateway({ stateDir: this.stateDir, igorDir: piAgentDir(this.stateDir), version: appVersion(), log: this.log });
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
       this.add(this.upgrade(profile));
     }
-    this.media = new HistoryMedia(this.stateDir);
-    this.gateway = new ModelGateway({ stateDir: this.stateDir, igorDir: piAgentDir(this.stateDir), version: appVersion(), log: this.log });
     this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
     this.groups.upgrade();
     for (const group of this.groups.groups()) void this.syncInstances(group, []);
