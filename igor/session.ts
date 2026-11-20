@@ -21,6 +21,7 @@ import type { HostClient, IgorModule, ModuleContext, ModuleFactory, ModuleSessio
 import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from "./prompt";
 import { SessionFile, type SessionEntry } from "./session-file";
 import { readIgorSettings, type IgorSettings } from "./settings";
+import { expandPromptTemplate, loadPromptTemplates, type PromptTemplate } from "./prompt-templates";
 import { expandSkillCommand, loadSkills, type Skill } from "./skills";
 import type { ProcessedImage } from "./tools/images";
 import { createBuiltinTools } from "./tools/index";
@@ -128,6 +129,7 @@ export class AgentSession implements ModuleSession {
   private run: { controller: AbortController; done: Promise<void> } | null = null;
   private entryIds = new WeakMap<object, string>();
   private settingsCache: IgorSettings;
+  private templates: PromptTemplate[] = [];
   private budget: RunBudget | null = null;
   private runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop" as RunStopReason, errorMessage: undefined as string | undefined };
 
@@ -253,6 +255,7 @@ export class AgentSession implements ModuleSession {
   private async refreshSections() {
     const { config } = this;
     this.skills = loadSkills({ igorDir: config.paths.igorDir, dirs: config.skills.dirs, installed: config.skills.installed }).skills;
+    this.templates = loadPromptTemplates(config.paths.igorDir);
     const moduleSections: Record<string, string | null> = {};
     for (const mod of this.modules) {
       try {
@@ -281,7 +284,7 @@ export class AgentSession implements ModuleSession {
 
   private imageLimits(): ImageResizeLimits {
     const resize = (this.model as { inputLimits?: { images?: { resize?: Partial<ImageResizeLimits> } } } | null)?.inputLimits?.images?.resize;
-    return { ...DEFAULT_IMAGE_LIMITS, ...(resize ?? {}) };
+    return { ...DEFAULT_IMAGE_LIMITS, ...(resize ?? {}), autoResize: this.settingsCache.images.autoResize };
   }
 
   private toolContext(signal: AbortSignal, onUpdate: (partial: ToolResult) => void): ToolContext {
@@ -462,8 +465,11 @@ export class AgentSession implements ModuleSession {
     };
   }
 
-  /** Start a run with these messages; resolves when it has settled. */
-  private startRun(prompts: AgentMessage[], budget?: RunBudget): Promise<void> {
+  /**
+   * Start a run with these messages (or with what `prompts` builds once the
+   * run has loaded its skills and templates); resolves when it has settled.
+   */
+  private startRun(prompts: AgentMessage[] | (() => Promise<AgentMessage[]>), budget?: RunBudget): Promise<void> {
     const controller = new AbortController();
     this.budget = budget ?? null;
     this.runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop", errorMessage: undefined };
@@ -474,7 +480,7 @@ export class AgentSession implements ModuleSession {
     return done;
   }
 
-  private async execute(prompts: AgentMessage[], controller: AbortController) {
+  private async execute(input: AgentMessage[] | (() => Promise<AgentMessage[]>), controller: AbortController) {
     const { signal } = controller;
     const settings = this.settings();
     try {
@@ -488,6 +494,7 @@ export class AgentSession implements ModuleSession {
         }
       }
       await this.refreshSections();
+      const prompts = typeof input === "function" ? await input() : input;
       // The system prompt (or its patch) comes before the prompt, as pi orders its starting messages.
       const update = systemUpdate(this.context, this.sections, this.activeTools());
       let next = update ? [update, ...prompts] : prompts;
@@ -679,22 +686,35 @@ export class AgentSession implements ModuleSession {
     return { role: "user", content: [{ type: "text", text }, ...images] as (TextContent | ImageContent)[], timestamp: Date.now() };
   }
 
-  async prompt(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp" | undefined, budget?: RunBudget): Promise<PromptDisposition> {
-    const expanded = expandSkillCommand(text, this.skills.length ? this.skills : loadSkills({
-      igorDir: this.config.paths.igorDir, dirs: this.config.skills.dirs, installed: this.config.skills.installed,
-    }).skills);
+  /**
+   * The user's message, as pi builds it: `/skill:name` expanded, then a
+   * prompt template (`/name args`), then the images fitted, with their notes.
+   */
+  private async userPrompt(text: string, images: ImageContent[] | undefined): Promise<AgentMessage> {
+    const expanded = expandPromptTemplate(expandSkillCommand(text, this.skills), this.templates);
     const normalized = await this.normalizeImages(images ?? []);
     // The images' notes (original size, conversion, left out) follow the prompt, as pi writes them.
-    const message = this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);
+    return this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);
+  }
+
+  async prompt(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp" | undefined, budget?: RunBudget): Promise<PromptDisposition> {
     if (this.run) {
       if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
-      (behavior === "steer" ? this.steering : this.followUps).push({ message });
-      (behavior === "steer" ? this.shownSteering : this.shownFollowUps).push(contentText((message as { content?: unknown }).content));
-      this.queueUpdate();
-      return "queued";
+      const message = await this.userPrompt(text, images);
+      // The run may have ended while the message was being built: then it starts one.
+      if (this.run) {
+        (behavior === "steer" ? this.steering : this.followUps).push({ message });
+        (behavior === "steer" ? this.shownSteering : this.shownFollowUps).push(contentText((message as { content?: unknown }).content));
+        this.queueUpdate();
+        return "queued";
+      }
+      this.requireModel();
+      void this.startRun([message], budget);
+      return "started";
     }
     this.requireModel();
-    void this.startRun([message], budget);
+    // Built when the run starts, with the skills and templates it loads.
+    void this.startRun(() => this.userPrompt(text, images).then((message) => [message]), budget);
     return "started";
   }
 
@@ -704,7 +724,8 @@ export class AgentSession implements ModuleSession {
    * left out and only its note stays.
    */
   private async normalizeImages(images: ImageContent[]): Promise<{ images: ImageContent[]; hints: string[] }> {
-    if (!images.length || !this.deps.normalizeImage || !this.settingsCache.images.autoResize) return { images, hints: [] };
+    // With autoResize off, pi still converts formats providers can't take; the limits say not to resize.
+    if (!images.length || !this.deps.normalizeImage) return { images, hints: [] };
     const limits = this.imageLimits();
     const unchanged = (image: ImageContent): ProcessedImage => ({ ok: true, data: image.data, mimeType: image.mimeType, hints: [] });
     const processed = await Promise.all(images.map((image) => this.deps.normalizeImage!(image, limits).catch(() => unchanged(image))));

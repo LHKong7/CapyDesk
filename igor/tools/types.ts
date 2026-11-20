@@ -55,6 +55,11 @@ export interface ImageResizeLimits {
   /** Maximum base64-encoded size. */
   maxBytes: number;
   jpegQuality: number;
+  /**
+   * Fit images to the limits (settings.json `images.autoResize`, default on).
+   * Off: unsupported formats are still converted to PNG, but nothing is resized (pi's rule).
+   */
+  autoResize?: boolean;
 }
 
 export const DEFAULT_IMAGE_LIMITS: ImageResizeLimits = {

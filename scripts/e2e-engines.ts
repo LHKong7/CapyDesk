@@ -279,6 +279,35 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: "a workspace's own skills and settings are not loaded",
+    async run(h) {
+      const id = await h.createAgent({ name: "Project", desktop: { mode: "none" } });
+      await h.send({ type: "set_approval_mode", agentId: id, mode: "auto" } as ClientMessage);
+      const workspaceId = (h.bridge(id).profile.workspaces as Json).primary as string;
+      const files = path.join(h.stateDir, "workspaces", workspaceId, "files");
+      fs.mkdirSync(path.join(files, ".agents", "skills", "house-style"), { recursive: true });
+      fs.writeFileSync(path.join(files, ".agents", "skills", "house-style", "SKILL.md"), "---\nname: house-style\ndescription: The project's style.\n---\nUse tabs.\n");
+      fs.mkdirSync(path.join(files, ".pi", "prompts"), { recursive: true });
+      fs.writeFileSync(path.join(files, ".pi", "prompts", "ship.md"), "Ship it.");
+      await h.prompt(id, `/skill:house-style ${plan([{ say: "not styled" }])}`);
+      const first = await h.settle(id);
+      await h.prompt(id, "/ship");
+      const snapshot = await h.settle(id);
+      return { asked: first.pendingRequests.length, chat: chat(snapshot) };
+    },
+  },
+  {
+    name: "a prompt template from the Igor directory",
+    async run(h) {
+      fs.mkdirSync(path.join(h.stateDir, "igor", "prompts"), { recursive: true });
+      fs.writeFileSync(path.join(h.stateDir, "igor", "prompts", "plan-say.md"), "PLAN: [{\"say\":\"template said $1\"}]");
+      const id = await h.createAgent({ name: "Templated", desktop: { mode: "none" } });
+      await h.send({ type: "set_approval_mode", agentId: id, mode: "auto" } as ClientMessage);
+      await h.prompt(id, "/plan-say hello");
+      return { chat: chat(await h.settle(id)) };
+    },
+  },
+  {
     name: "steering and a follow-up sent while it works; then abort",
     async run(h) {
       const id = await h.createAgent({ name: "Steered", desktop: { mode: "none" } });
@@ -488,7 +517,7 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
   const results: Record<string, unknown> = {};
   try {
     for (const scenario of SCENARIOS) {
-      if (process.env.ONLY && !scenario.name.includes(process.env.ONLY)) continue;
+      if (process.env.ONLY && !new RegExp(process.env.ONLY).test(scenario.name)) continue;
       const started = Date.now();
       try {
         results[scenario.name] = normalize(await scenario.run(harness), harness);

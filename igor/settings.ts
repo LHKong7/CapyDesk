@@ -52,6 +52,10 @@ function readLenient(file: string): Json {
   }
 }
 
+/**
+ * Igor's settings: `<igorDir>/settings.json`. Like pi as anywhere ran it
+ * (`--no-approve`), a working directory's `.pi/settings.json` is not read.
+ */
 export function readIgorSettings(igorDir: string): IgorSettings {
   const raw = readLenient(path.join(igorDir, "settings.json"));
   const settings: IgorSettings = structuredClone(DEFAULT_SETTINGS);

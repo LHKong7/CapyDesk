@@ -71,6 +71,24 @@ interface Scenario {
   prompt: string;
   /** Called on every event, synchronously. */
   onEvent?(event: Json, driver: Driver): void;
+  /** Files in the agent directory (pi's agentDir, Igor's igorDir), e.g. prompts/x.md. */
+  agentFiles?: Record<string, string>;
+  /** Files in the working directory (a project's own .pi/ or .agents/skills), which both ignore, as anywhere ran pi (--no-approve). */
+  projectFiles?: Record<string, string>;
+}
+
+function writeFiles(base: string, files: Record<string, string> | undefined) {
+  for (const [name, content] of Object.entries(files ?? {})) {
+    fs.mkdirSync(path.dirname(path.join(base, name)), { recursive: true });
+    fs.writeFileSync(path.join(base, name), content);
+  }
+}
+
+/** Each engine's own folders, named the same in both runs' events. */
+function scrub(run: Run, folders: Record<string, string>): Run {
+  let text = JSON.stringify(run);
+  for (const [name, folder] of Object.entries(folders)) text = text.replaceAll(folder, `<${name}>`);
+  return JSON.parse(text) as Run;
 }
 
 const PARAMETERS = { type: "object", properties: { label: { type: "string" } }, additionalProperties: false } as const;
@@ -385,6 +403,31 @@ const SCENARIOS: Scenario[] = [
     prompt: "overflow twice",
   },
   {
+    name: "a prompt template from the agent directory",
+    agentFiles: { "prompts/greet.md": "---\ndescription: Greet someone\n---\nSay hello to $1 and ${2:-everyone}." },
+    replies: () => [reply("Hello.")],
+    prompt: "/greet Ann",
+  },
+  {
+    name: "a steering message is expanded as a template too",
+    agentFiles: { "prompts/greet.md": "Say hello to $1." },
+    tools: [acting("queue", async (driver) => driver.steer("/greet Bob"))],
+    replies: () => [calls(call("queue", "x", "c1")), reply("Greeted.")],
+    prompt: "go",
+  },
+  {
+    name: "a project's own skill (.agents/skills) is not loaded",
+    projectFiles: { ".agents/skills/house-style/SKILL.md": "---\nname: house-style\ndescription: The project's style rules.\n---\nUse tabs. Write tests first." },
+    replies: () => [reply("Following the house style.")],
+    prompt: "/skill:house-style tidy the parser",
+  },
+  {
+    name: "a project's own template (.pi/prompts) is not expanded",
+    projectFiles: { ".pi/prompts/ship.md": "Ship $@ today, then report." },
+    replies: () => [reply("Shipping.")],
+    prompt: '/ship web "api server"',
+  },
+  {
     name: "context overflow: compact, then retry once",
     settings: { compaction: { keepRecentTokens: 1 } },
     tools: [echo()],
@@ -434,6 +477,8 @@ async function runPi(scenario: Scenario): Promise<Run> {
   try {
     const agentDir = path.join(root, "agent");
     fs.mkdirSync(agentDir);
+    writeFiles(agentDir, scenario.agentFiles);
+    writeFiles(root, scenario.projectFiles);
     const faux = fauxProvider({ provider: "faux", models: [FAUX_MODEL(scenario.contextWindow)] });
     const runtime = await ModelRuntime.create({ agentDir } as never);
     runtime.registerNativeProvider(faux.provider);
@@ -458,7 +503,8 @@ async function runPi(scenario: Scenario): Promise<Run> {
         compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, ...settings.compaction },
         ...(settings.steeringMode ? { steeringMode: settings.steeringMode } : {}),
         ...(settings.followUpMode ? { followUpMode: settings.followUpMode } : {}),
-      } as never),
+        // anywhere ran pi with --no-approve: a working directory's own resources are not loaded.
+      } as never, { projectTrusted: false } as never),
       noTools: "builtin",
       customTools: (scenario.tools ?? []).map((spec) => ({
         name: spec.name,
@@ -492,7 +538,7 @@ async function runPi(scenario: Scenario): Promise<Run> {
     }
     const entries = sessionManager.getEntries() as Json[];
     session.dispose?.();
-    return { events, entries };
+    return scrub({ events, entries }, { cwd: root, agent: agentDir });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -506,6 +552,8 @@ async function runIgor(scenario: Scenario): Promise<Run> {
     const work = path.join(root, "work");
     const igorDir = path.join(root, "igor");
     for (const dir of [work, igorDir]) fs.mkdirSync(dir, { recursive: true });
+    writeFiles(igorDir, scenario.agentFiles);
+    writeFiles(work, scenario.projectFiles);
     const settings = scenario.settings ?? {};
     fs.writeFileSync(path.join(igorDir, "settings.json"), JSON.stringify({
       retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, ...settings.retry },
@@ -535,7 +583,7 @@ async function runIgor(scenario: Scenario): Promise<Run> {
       model: { provider: "faux", id: "faux-1" },
       thinking: "off",
       tools: { custom: tools.map((tool) => tool.name) },
-      skills: { dirs: [], installed: false },
+      skills: { dirs: [], installed: true },
       contextFiles: false,
       mcp: {},
       limits: {},
@@ -592,7 +640,7 @@ async function runIgor(scenario: Scenario): Promise<Run> {
     }
     const entries = session.entries().entries as Json[];
     await session.dispose?.();
-    return { events, entries };
+    return scrub({ events, entries }, { cwd: work, agent: igorDir });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

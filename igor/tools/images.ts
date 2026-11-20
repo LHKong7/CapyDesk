@@ -511,6 +511,14 @@ export async function processImage(
     normalized = { bytes: png, mimeType: "image/png", convertedFrom: baseMimeType(mimeType) };
   }
 
+  if (limits.autoResize === false) {
+    // pi: converted when it had to be, otherwise as it came.
+    const hints = normalized.convertedFrom && normalized.convertedFrom !== normalized.mimeType
+      ? [`[Image converted from ${normalized.convertedFrom} to ${normalized.mimeType}.]`]
+      : [];
+    return { ok: true, data: Buffer.from(normalized.bytes).toString("base64"), mimeType: normalized.mimeType, hints };
+  }
+
   const resized = await resizeImage(normalized.bytes, normalized.mimeType, limits, photonLoader);
   if (!resized) return { ok: false, message: "[Image omitted: could not be resized below the inline image size limit.]" };
 
