@@ -1,5 +1,5 @@
 /**
- * Project pi's session events onto the smaller browser protocol.
+ * Project the agent's session events (pi's shapes) onto the smaller browser protocol.
  *
  * pi 1.5.2 RPC already emits delta-only message_update records. The projection
  * also accepts older/SDK records with cumulative snapshots, and avoids sending

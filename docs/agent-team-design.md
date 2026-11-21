@@ -1,5 +1,7 @@
 # 设计说明：Agent Team（群组）
 
+> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 Igor 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
+
 本文设计第二项功能：**用户创建一个群组，把多个 agent 拉进来；群里的内容所有成员共享。** 同时设计群组和单个 agent 都要用到的**工作区管理**：agent 能在哪些文件夹里工作、能做什么、多个 agent 共用时怎样不互相踩。下面“实施阶段”里的各阶段都已实现，实现中和原设计不同或补充的地方写在对应小节里。
 
 它建立在[自定义多 Agent](custom-agents-design.md) 之上：agent 的配置、注册表、多路复用的 `/agent` 连接、审批收件箱、共享桌面的租约、技能库都直接沿用。
@@ -342,7 +344,7 @@ agent 配置里的 `workspaces`（主工作区和附加工作区的 id 及读写
 
 ### T0 验证结果
 
-`scripts/verify-pi-team.ts` 用进程内的脚本模型（不需要 API Key）对已安装的 pi 逐项检查，升级 pi 后重跑即可；bubblewrap 部分需要装有 `bwrap`。pi 1.5.2、Ubuntu 24.04 上的结论：
+`scripts/verify-pi-team.ts`（删除 pi 时一并删除）曾用进程内的脚本模型（不需要 API Key）对已安装的 pi 逐项检查；bubblewrap 部分需要装有 `bwrap`。pi 1.5.2、Ubuntu 24.04 上的结论：
 
 1. **通过**。扩展命令经 RPC `prompt` 发送时返回 `disposition: "handled"`，不留用户消息，空闲时也不开始一轮；agent 工作中发送也立即执行（在这一轮结束前就收到回答）。
 2. **部分不同，已改设计**。`triggerTurn: true` 空闲时立即开始一轮；`deliverAs: "followUp"` 在工作中排到这一轮之后。但 `deliverAs: "nextTurn"` 的消息排在下一条用户消息**之后**交给模型；改为不带 `triggerTurn` 发送：空闲时立即写进会话，排在下一条用户消息之前（见“投递”）。

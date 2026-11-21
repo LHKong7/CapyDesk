@@ -1,0 +1,527 @@
+{
+  "provider": "capture-anthropic",
+  "api": "anthropic-messages",
+  "identity": [
+    {
+      "user-agent": "pi/1.5.2 (<platform>)"
+    },
+    {
+      "user-agent": "pi/1.5.2 (<platform>)"
+    }
+  ],
+  "requests": [
+    {
+      "api": "anthropic-messages",
+      "method": "POST",
+      "path": "/anthropic/v1/messages?beta=true",
+      "headers": {
+        "connection": "keep-alive",
+        "x-stainless-retry-count": "0",
+        "x-stainless-timeout": "300",
+        "x-stainless-lang": "js",
+        "x-stainless-package-version": "0.129.0",
+        "x-stainless-os": "<masked>",
+        "x-stainless-arch": "<masked>",
+        "x-stainless-runtime": "node",
+        "x-stainless-runtime-version": "<masked>",
+        "anthropic-version": "2023-06-01",
+        "x-api-key": "fake-key-capture-anthropic",
+        "accept": "application/json",
+        "anthropic-dangerous-direct-browser-access": "true",
+        "x-session-affinity": "<session>",
+        "content-type": "application/json",
+        "anthropic-beta": "interleaved-thinking-2025-05-14,inline-tools-2026-09-15",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "accept-encoding": "gzip, deflate"
+      },
+      "body": {
+        "model": "capture-model",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "What is in this folder? The picture shows what I expect.\n\n[Image: original 48x24, displayed at 32x16. Multiply coordinates by 1.50 to map to original image.]"
+              },
+              {
+                "type": "image",
+                "source": {
+                  "type": "base64",
+                  "media_type": "image/jpeg",
+                  "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAAQACADAREAAhEBAxEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+y8O9PkrnjXOHDZj5m7ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfMt2Xh3p8lfFxrn8y4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5n//Z"
+                },
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          }
+        ],
+        "max_tokens": 16384,
+        "stream": true,
+        "system": [
+          {
+            "type": "text",
+            "text": "<masked>",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ],
+        "tools": [
+          {
+            "name": "read",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "path",
+                "offset",
+                "limit"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "offset": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "command",
+                "timeout"
+              ],
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "timeout": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "edit",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "path",
+                "edits"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "edits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "oldText",
+                      "newText"
+                    ],
+                    "properties": {
+                      "oldText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      },
+                      "newText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "write",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "path",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "ls",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "<masked>"
+                }
+              },
+              "required": []
+            },
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          },
+          {
+            "name": "__pi_deferred_placeholder__",
+            "description": "<masked>",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            },
+            "defer_loading": true
+          }
+        ],
+        "thinking": {
+          "type": "enabled",
+          "budget_tokens": 8192,
+          "display": "summarized"
+        }
+      }
+    },
+    {
+      "api": "anthropic-messages",
+      "method": "POST",
+      "path": "/anthropic/v1/messages?beta=true",
+      "headers": {
+        "connection": "keep-alive",
+        "x-stainless-retry-count": "0",
+        "x-stainless-timeout": "300",
+        "x-stainless-lang": "js",
+        "x-stainless-package-version": "0.129.0",
+        "x-stainless-os": "<masked>",
+        "x-stainless-arch": "<masked>",
+        "x-stainless-runtime": "node",
+        "x-stainless-runtime-version": "<masked>",
+        "anthropic-version": "2023-06-01",
+        "x-api-key": "fake-key-capture-anthropic",
+        "accept": "application/json",
+        "anthropic-dangerous-direct-browser-access": "true",
+        "x-session-affinity": "<session>",
+        "content-type": "application/json",
+        "anthropic-beta": "interleaved-thinking-2025-05-14,inline-tools-2026-09-15",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "accept-encoding": "gzip, deflate"
+      },
+      "body": {
+        "model": "capture-model",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "What is in this folder? The picture shows what I expect.\n\n[Image: original 48x24, displayed at 32x16. Multiply coordinates by 1.50 to map to original image.]"
+              },
+              {
+                "type": "image",
+                "source": {
+                  "type": "base64",
+                  "media_type": "image/jpeg",
+                  "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAAQACADAREAAhEBAxEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+y8O9PkrnjXOHDZj5m7ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfMt2Xh3p8lfFxrn8y4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5n//Z"
+                }
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "The user wants to see the files; listing them first.",
+                "signature": "c2lnbmF0dXJlLTE="
+              },
+              {
+                "type": "text",
+                "text": "Let me look at the folder."
+              },
+              {
+                "type": "tool_use",
+                "id": "call_capture_1",
+                "name": "ls",
+                "input": {}
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "call_capture_1",
+                "content": "notes.txt",
+                "is_error": false,
+                "cache_control": {
+                  "type": "ephemeral"
+                }
+              }
+            ]
+          }
+        ],
+        "max_tokens": 16384,
+        "stream": true,
+        "system": [
+          {
+            "type": "text",
+            "text": "<masked>",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ],
+        "tools": [
+          {
+            "name": "read",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "path",
+                "offset",
+                "limit"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "offset": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "bash",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "command",
+                "timeout"
+              ],
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "timeout": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "edit",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "path",
+                "edits"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "edits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "oldText",
+                      "newText"
+                    ],
+                    "properties": {
+                      "oldText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      },
+                      "newText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "write",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "strict": true,
+            "input_schema": {
+              "type": "object",
+              "required": [
+                "path",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "name": "ls",
+            "description": "<masked>",
+            "eager_input_streaming": true,
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "<masked>"
+                }
+              },
+              "required": []
+            },
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          },
+          {
+            "name": "__pi_deferred_placeholder__",
+            "description": "<masked>",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            },
+            "defer_loading": true
+          }
+        ],
+        "thinking": {
+          "type": "enabled",
+          "budget_tokens": 8192,
+          "display": "summarized"
+        }
+      }
+    }
+  ]
+}

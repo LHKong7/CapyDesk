@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import {
   agentPaths,
-  buildPiArgs,
+  buildIgorConfig,
   defaultAgentProfile,
   isAgentId,
   terminalTitle,
@@ -18,11 +18,25 @@ import { isKnownDesktopId } from "../lib/desktop/pool";
 import { requestedDesktop } from "../lib/desktop/vnc-proxy";
 
 const STATE = "/srv/anywhere/.anywhere";
-const EXT = "/srv/anywhere/agent/extension.ts";
+const IGOR = `${STATE}/igor`;
 const SKILLS = `${STATE}/skills`;
+const CWD = "/home/user";
 
-function args(profile: AgentProfile, sessionFile?: string) {
-  return buildPiArgs({ extensionPath: EXT, profile, paths: agentPaths(STATE, profile.id), skillsDir: SKILLS, sessionFile });
+/** The configuration Igor gets for this profile, as the bridge builds it. */
+function config(profile: AgentProfile, sessionFile?: string) {
+  return buildIgorConfig({
+    profile,
+    paths: agentPaths(STATE, profile.id),
+    stateDir: STATE,
+    igorDir: IGOR,
+    skillsDir: SKILLS,
+    cwd: CWD,
+    workspaces: [],
+    sandbox: true,
+    sessionFile,
+    gateway: { socket: "/run/gateway.sock", token: "t" },
+    terminalRunner: "/srv/anywhere/igor/terminal-runner.sh",
+  });
 }
 
 test("the default agent keeps every pre-existing location", () => {
@@ -38,10 +52,23 @@ test("the default agent keeps every pre-existing location", () => {
   assert.equal(terminalTitle("main", "anything"), "Agent Terminal");
 });
 
-test("the default agent starts pi with exactly the arguments used before profiles", () => {
-  const profile = defaultAgentProfile();
-  assert.deepEqual(args(profile), ["-e", EXT, "--no-approve", "--continue"]);
-  assert.deepEqual(args(profile, "/s/1.jsonl"), ["-e", EXT, "--no-approve", "--session", "/s/1.jsonl"]);
+test("the default agent continues its sessions where pi kept them, with every default", () => {
+  const main = config(defaultAgentProfile());
+  // pi's layout: <igorDir>/sessions/--<cwd>--, so the conversations pi wrote continue.
+  assert.equal(main.paths.sessionDir, `${IGOR}/sessions/--home-user--`);
+  assert.deepEqual(main.session, { mode: "continue" });
+  assert.deepEqual(config(defaultAgentProfile(), "/s/1.jsonl").session, { mode: "open", file: "/s/1.jsonl" });
+  assert.equal(main.paths.settingsFile, `${STATE}/agent.json`);
+  assert.equal(main.paths.terminalDir, `${STATE}/agent-terminal`);
+  assert.equal(main.paths.tmuxSocket, "anywhere-agent");
+  assert.equal(main.desktop.terminalTitle, "Agent Terminal");
+  assert.equal(main.desktop.mode, "shared");
+  assert.deepEqual(main.boundary, { mode: "off", allowedApps: [], sandbox: false });
+  assert.deepEqual(main.skills, { dirs: [], installed: true });
+  assert.equal(main.contextFiles, true);
+  for (const key of ["instructions", "tools", "thinking"] as const) assert.equal(main[key], undefined, key);
+  assert.deepEqual(main.mcp, {});
+  assert.deepEqual(main.limits, {});
 });
 
 test("other agents get their own settings, sessions, terminal and tmux socket", () => {
@@ -54,9 +81,11 @@ test("other agents get their own settings, sessions, terminal and tmux socket", 
     terminalDir: `${STATE}/agents/researcher/agent-terminal`,
     tmuxSocket: "anywhere-agent-researcher",
   });
-  assert.deepEqual(args({ id: "researcher", name: "研究员" }), [
-    "-e", EXT, "--no-approve", "--session-dir", paths.sessionDir, "--continue",
-  ]);
+  const researcher = config({ id: "researcher", name: "研究员", boundary: "confirm" });
+  assert.equal(researcher.paths.sessionDir, paths.sessionDir);
+  assert.equal(researcher.paths.tmp, `${STATE}/agents/researcher/tmp`);
+  assert.equal(researcher.paths.home, `${STATE}/agents/researcher/home`);
+  assert.deepEqual(researcher.boundary, { mode: "confirm", allowedApps: [], sandbox: true });
   assert.equal(terminalTitle("researcher", "研究员"), "Agent Terminal · 研究员");
   assert.equal(terminalTitle("researcher", "\x1b]0;evil\x07"), "Agent Terminal · ]0;evil");
   assert.equal(terminalTitle("researcher", ""), "Agent Terminal · researcher");
@@ -70,48 +99,38 @@ test("agent ids are safe directory and socket names", () => {
   }
 });
 
-test("instructions are appended or replace pi's base prompt, read from the instructions file", () => {
-  const file = agentPaths(STATE, "dev").instructionsFile;
-  const append = args({ id: "dev", name: "dev", instructions: { mode: "append", text: "Be brief." } });
-  assert.deepEqual(append.slice(3, 5), ["--append-system-prompt", file]);
-  const replace = args({ id: "dev", name: "dev", instructions: { mode: "replace", text: "You are X." } });
-  assert.deepEqual(replace.slice(3, 5), ["--system-prompt", file]);
-  const blank = args({ id: "dev", name: "dev", instructions: { mode: "replace", text: "  \n" } });
-  assert.ok(!blank.includes("--system-prompt") && !blank.includes("--append-system-prompt"));
+test("instructions are appended to or replace the base prompt; blank ones are none", () => {
+  assert.deepEqual(config({ id: "dev", name: "dev", instructions: { mode: "append", text: " Be brief. " } }).instructions, { mode: "append", text: "Be brief." });
+  assert.deepEqual(config({ id: "dev", name: "dev", instructions: { mode: "replace", text: "You are X." } }).instructions, { mode: "replace", text: "You are X." });
+  assert.equal(config({ id: "dev", name: "dev", instructions: { mode: "replace", text: "  \n" } }).instructions, undefined);
 });
 
-test("tool presets map to --tools; full keeps pi's default selection", () => {
-  const tools = (profile: Partial<AgentProfile>) => {
-    const list = args({ id: "dev", name: "dev", ...profile });
-    const index = list.indexOf("--tools");
-    return index === -1 ? null : list[index + 1];
-  };
-  assert.equal(tools({ tools: { preset: "full" } }), null);
-  assert.equal(tools({ tools: { preset: "terminal" } }), "read,bash,edit,write");
-  assert.equal(tools({ tools: { preset: "readonly" } }), "read,grep,find,ls,screenshot");
-  assert.equal(tools({ tools: { custom: ["read", " bash ", "read", "mcp__docs__*"] } }), "read,bash,mcp__docs__*");
-  assert.throws(() => tools({ tools: { custom: [] } }));
-  assert.throws(() => tools({ tools: { custom: ["+write"] } }));
-  assert.throws(() => tools({ tools: { custom: ["read,write"] } }));
+test("tool presets: what Igor gives the model for each (pi's --tools rules)", async () => {
+  const { selectTools } = await import("../igor/session");
+  const all = ["read", "bash", "edit", "write", "grep", "find", "ls", "screenshot", "click", "mcp__docs__search"].map((name) => ({ name }) as never);
+  const names = (profile: Partial<AgentProfile>) => selectTools(all, config({ id: "dev", name: "dev", ...profile }).tools).map((tool) => (tool as { name: string }).name);
+  assert.equal(names({ tools: { preset: "full" } }).length, all.length);
+  assert.deepEqual(names({ tools: { preset: "terminal" } }), ["read", "bash", "edit", "write", "mcp__docs__search"]);
+  assert.deepEqual(names({ tools: { preset: "readonly" } }), ["read", "grep", "find", "ls", "screenshot", "mcp__docs__search"]);
+  assert.deepEqual(names({ tools: { custom: ["read", "mcp__docs__*"] } }), ["read", "mcp__docs__search"]);
 });
 
-test("skills load from the library; discovery is off only when installed skills are excluded", () => {
-  const selected = args({ id: "dev", name: "dev", skills: ["pdf-tools", "web-search", "pdf-tools"], installedSkills: false });
-  assert.deepEqual(selected.slice(3, 8), [
-    "--no-skills", "--skill", `${SKILLS}/pdf-tools`, "--skill", `${SKILLS}/web-search`,
-  ]);
-  const withInstalled = args({ id: "dev", name: "dev", skills: ["pdf-tools"] });
-  assert.ok(!withInstalled.includes("--no-skills"));
-  assert.ok(withInstalled.includes(`${SKILLS}/pdf-tools`));
+test("skills load from the library; installed ones only when not excluded", () => {
+  const selected = config({ id: "dev", name: "dev", skills: ["pdf-tools", "web-search", "pdf-tools"], installedSkills: false });
+  assert.deepEqual(selected.skills, { dirs: [`${SKILLS}/pdf-tools`, `${SKILLS}/web-search`], installed: false });
+  assert.deepEqual(config({ id: "dev", name: "dev", skills: ["pdf-tools"] }).skills, { dirs: [`${SKILLS}/pdf-tools`], installed: true });
   for (const name of ["../x", "PDF", "a--b", "-a", "a".repeat(65)]) {
-    assert.throws(() => args({ id: "dev", name: "dev", skills: [name] }), name);
+    assert.throws(() => config({ id: "dev", name: "dev", skills: [name] }), name);
   }
 });
 
-test("thinking level and context files", () => {
-  const list = args({ id: "dev", name: "dev", thinking: "high", contextFiles: false });
-  assert.deepEqual(list.slice(3, 6), ["--thinking", "high", "--no-context-files"]);
-  assert.throws(() => args({ id: "dev", name: "dev", thinking: "extreme" as never }));
+test("thinking level, context files, MCP servers and the turn limit", () => {
+  const dev = config({ id: "dev", name: "dev", thinking: "high", contextFiles: false, mcp: { servers: ["docs"] }, limits: { maxTurnsPerRun: 30 } });
+  assert.equal(dev.thinking, "high");
+  assert.equal(dev.contextFiles, false);
+  assert.deepEqual(dev.mcp, { servers: ["docs"] });
+  assert.deepEqual(dev.limits, { maxTurnsPerRun: 30 });
+  assert.throws(() => config({ id: "dev", name: "dev", thinking: "extreme" as never }));
 });
 
 test("settings are per file and keep fields they don't manage", () => {

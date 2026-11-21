@@ -1,0 +1,488 @@
+{
+  "provider": "capture-responses",
+  "api": "openai-responses",
+  "identity": [
+    {
+      "user-agent": "pi/1.5.2 (<platform>)"
+    },
+    {
+      "user-agent": "pi/1.5.2 (<platform>)"
+    }
+  ],
+  "requests": [
+    {
+      "api": "openai-responses",
+      "method": "POST",
+      "path": "/responses/v1/responses",
+      "headers": {
+        "connection": "keep-alive",
+        "accept": "application/json",
+        "x-stainless-retry-count": "0",
+        "x-stainless-timeout": "300",
+        "x-stainless-lang": "js",
+        "x-stainless-package-version": "7.19.0",
+        "x-stainless-os": "<masked>",
+        "x-stainless-arch": "<masked>",
+        "x-stainless-runtime": "node",
+        "x-stainless-runtime-version": "<masked>",
+        "authorization": "Bearer fake-key-capture-responses",
+        "session-id": "<session>",
+        "x-client-request-id": "<session>",
+        "content-type": "application/json",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "accept-encoding": "gzip, deflate"
+      },
+      "body": {
+        "model": "capture-model",
+        "input": [
+          {
+            "role": "developer",
+            "content": "<masked>"
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "What is in this folder? The picture shows what I expect.\n\n[Image: original 48x24, displayed at 32x16. Multiply coordinates by 1.50 to map to original image.]"
+              },
+              {
+                "type": "input_image",
+                "detail": "auto",
+                "image_url": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAAQACADAREAAhEBAxEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+y8O9PkrnjXOHDZj5m7ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfMt2Xh3p8lfFxrn8y4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5n//Z"
+              }
+            ]
+          }
+        ],
+        "stream": true,
+        "prompt_cache_key": "<session>",
+        "store": false,
+        "max_output_tokens": 16384,
+        "tools": [
+          {
+            "type": "function",
+            "name": "read",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path",
+                "offset",
+                "limit"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "offset": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "bash",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "command",
+                "timeout"
+              ],
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "timeout": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "edit",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path",
+                "edits"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "edits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "oldText",
+                      "newText"
+                    ],
+                    "properties": {
+                      "oldText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      },
+                      "newText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "write",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "ls",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "<masked>"
+                }
+              }
+            },
+            "strict": false
+          }
+        ],
+        "reasoning": {
+          "effort": "medium",
+          "summary": "auto"
+        },
+        "include": [
+          "reasoning.encrypted_content"
+        ]
+      }
+    },
+    {
+      "api": "openai-responses",
+      "method": "POST",
+      "path": "/responses/v1/responses",
+      "headers": {
+        "connection": "keep-alive",
+        "accept": "application/json",
+        "x-stainless-retry-count": "0",
+        "x-stainless-timeout": "300",
+        "x-stainless-lang": "js",
+        "x-stainless-package-version": "7.19.0",
+        "x-stainless-os": "<masked>",
+        "x-stainless-arch": "<masked>",
+        "x-stainless-runtime": "node",
+        "x-stainless-runtime-version": "<masked>",
+        "authorization": "Bearer fake-key-capture-responses",
+        "session-id": "<session>",
+        "x-client-request-id": "<session>",
+        "content-type": "application/json",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "accept-encoding": "gzip, deflate"
+      },
+      "body": {
+        "model": "capture-model",
+        "input": [
+          {
+            "role": "developer",
+            "content": "<masked>"
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "What is in this folder? The picture shows what I expect.\n\n[Image: original 48x24, displayed at 32x16. Multiply coordinates by 1.50 to map to original image.]"
+              },
+              {
+                "type": "input_image",
+                "detail": "auto",
+                "image_url": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAAQACADAREAAhEBAxEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+y8O9PkrnjXOHDZj5m7ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfMt2Xh3p8lfFxrn8y4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5n//Z"
+              }
+            ]
+          },
+          {
+            "type": "reasoning",
+            "id": "rs_capture_1",
+            "summary": [
+              {
+                "type": "summary_text",
+                "text": "The user wants to see the files; listing them first."
+              }
+            ],
+            "encrypted_content": "c2lnbmF0dXJlLTE="
+          },
+          {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Let me look at the folder.",
+                "annotations": []
+              }
+            ],
+            "status": "completed",
+            "id": "msg_capture_1"
+          },
+          {
+            "type": "function_call",
+            "id": "fc_capture_1",
+            "call_id": "call_capture_1",
+            "name": "ls",
+            "arguments": "{}"
+          },
+          {
+            "type": "function_call_output",
+            "call_id": "call_capture_1",
+            "output": "notes.txt"
+          }
+        ],
+        "stream": true,
+        "prompt_cache_key": "<session>",
+        "store": false,
+        "max_output_tokens": 16384,
+        "tools": [
+          {
+            "type": "function",
+            "name": "read",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path",
+                "offset",
+                "limit"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "offset": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "bash",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "command",
+                "timeout"
+              ],
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "timeout": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "edit",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path",
+                "edits"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "edits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "oldText",
+                      "newText"
+                    ],
+                    "properties": {
+                      "oldText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      },
+                      "newText": {
+                        "type": "string",
+                        "description": "<masked>"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "write",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "path",
+                "content"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "<masked>"
+                }
+              },
+              "additionalProperties": false
+            },
+            "strict": true
+          },
+          {
+            "type": "function",
+            "name": "ls",
+            "description": "<masked>",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "<masked>"
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "<masked>"
+                }
+              }
+            },
+            "strict": false
+          }
+        ],
+        "reasoning": {
+          "effort": "medium",
+          "summary": "auto"
+        },
+        "include": [
+          "reasoning.encrypted_content"
+        ]
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { normalizeProfile, type AgentProfile } from "../lib/agent/agent-config";
 import { parseClientMessage } from "../lib/agent/agent-ws";
 import type { AgentClient } from "../lib/agent/bridge";
-import { instancePaths, memberPaths } from "../lib/agent/profile";
+import { memberPaths } from "../lib/agent/profile";
 import { saveProfile } from "../lib/agent/profile-store";
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
@@ -115,9 +115,7 @@ test("groups: validation, instance ids and member paths", () => {
     terminalDir: "/s/groups/0a1b2c3d/members/agent-a/agent-terminal",
     tmuxSocket: `anywhere-agent-${id}`,
   });
-  assert.deepEqual(instancePaths("/s", id), paths);
   assert.equal(memberPaths("/s", "0a1b2c3d", "main").settingsFile, "/s/agent.json");
-  assert.equal(instancePaths("/s", "agent-a").sessionDir, "/s/agents/agent-a/sessions");
 });
 
 test("the user mentions two members: both answer in parallel; a member's @ triggers another as a group message", async (t) => {
@@ -461,6 +459,40 @@ test("所有成员依次回答: members answer in turn, each with the answers be
   s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: true, text: null });
   await flush();
   assert.equal(s.delivered.length, 3);
+});
+
+test("everyone answers in turn: removing the member who answers, or the next one, lets the rest go on", async (t) => {
+  for (const remove of ["current", "next"] as const) {
+    const s = setup(t);
+    await s.manager.create({ name: "g", members: ["agent-a", "agent-b", "agent-c"], replyMode: "all" }, "0a1b2c3d");
+    s.manager.post("0a1b2c3d", "大家怎么看？");
+    await flush();
+    assert.deepEqual(s.delivered.map((d) => d.agentId), ["agent-a"]);
+    if (remove === "current") {
+      // agent-a is answering when it leaves: agent-b answers next.
+      await s.manager.update("0a1b2c3d", { name: "g", members: ["agent-b", "agent-c"], replyMode: "all" });
+      await flush();
+      assert.deepEqual(s.delivered.map((d) => d.agentId), ["agent-a", "agent-b"], `${remove}: the next member goes on`);
+      s.manager.onSettled("0a1b2c3d", "agent-b", { aborted: false, text: "同意" });
+    } else {
+      // agent-b, next in line, leaves: after agent-a it is agent-c's turn.
+      await s.manager.update("0a1b2c3d", { name: "g", members: ["agent-a", "agent-c"], replyMode: "all" });
+      s.manager.onSettled("0a1b2c3d", "agent-a", { aborted: false, text: "我觉得可以" });
+    }
+    await flush();
+    assert.equal(s.delivered.at(-1)?.agentId, "agent-c", `${remove}: the last member answers too`);
+  }
+});
+
+test("an agent deleted mid-round leaves the line, and its queued requests go with it", async (t) => {
+  const s = setup(t);
+  await s.manager.create({ name: "g", members: ["agent-a", "agent-b", "agent-c"], replyMode: "all" }, "0a1b2c3d");
+  s.manager.post("0a1b2c3d", "大家怎么看？");
+  await flush();
+  await s.manager.agentRemoved("agent-a");
+  await flush();
+  assert.deepEqual(s.delivered.map((d) => d.agentId), ["agent-a", "agent-b"]);
+  assert.deepEqual(s.manager.summaries()[0].backlog ?? {}, {});
 });
 
 test("registry: at the run limit a member waits for a slot; stopping the group cancels the wait", async (t) => {

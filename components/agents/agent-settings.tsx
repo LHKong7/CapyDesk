@@ -18,7 +18,7 @@ import {
   type ThinkingLevel,
   type ToolPreset,
 } from "@/lib/agent/agent-config";
-import type { AgentUsage, SkillSummary } from "@/lib/agent/protocol";
+import type { AgentUsage, McpServerList, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -30,6 +30,43 @@ const TOOL_CHOICES: { value: ToolPreset | "custom"; label: string; description: 
   { value: "readonly", label: "只读", description: "只能查看文件和截图，不能修改任何东西" },
   { value: "custom", label: "自定义", description: "自己挑选这个 agent 能用的工具" },
 ];
+
+const MCP_CHOICES: { value: Draft["mcpMode"]; label: string; description: string }[] = [
+  { value: "all", label: "全部", description: "使用 MCP 设置里所有启用的服务器（默认）" },
+  { value: "none", label: "不使用", description: "这个 agent 不连接任何 MCP 服务器" },
+  { value: "pick", label: "选择", description: "只用下面勾选的服务器" },
+];
+
+/** The servers of Igor's mcp.json, for picking; null while loading. */
+function useMcpServers(list?: () => Promise<McpServerList>) {
+  const [servers, setServers] = useState<{ name: string; enabled: boolean; description?: string }[] | null>(null);
+  useEffect(() => {
+    if (!list) return;
+    let live = true;
+    list().then(
+      (data) => {
+        if (live) setServers(data.servers.filter((server) => server.transport).map(({ name, enabled, description }) => ({ name, enabled, description })));
+      },
+      () => {
+        if (live) setServers([]);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [list]);
+  return servers;
+}
+
+/** Why the draft can't be saved, if it can't. */
+function draftError(draft: Draft): string | null {
+  if (!draft.name.trim()) return "请填写名称。";
+  if (draft.maxTurns.trim()) {
+    const turns = Number(draft.maxTurns);
+    if (!Number.isInteger(turns) || turns < 1 || turns > 10_000) return "每次运行最多轮数需为 1 到 10000 的整数。";
+  }
+  return null;
+}
 
 const THINKING_LABELS: Record<ThinkingLevel, string> = {
   off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高",
@@ -187,6 +224,11 @@ interface Draft {
   boundary: BoundaryMode;
   /** Apps it may open without asking, comma-separated. */
   allowedApps: string;
+  /** MCP servers: every enabled one, none, or the ones in `mcpServers`. */
+  mcpMode: "all" | "none" | "pick";
+  mcpServers: string[];
+  /** Turns per run at most; "" for no limit. */
+  maxTurns: string;
 }
 
 function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
@@ -209,6 +251,9 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     // New agents are kept to their workspaces; existing ones keep what they have.
     boundary: profile.boundary ?? (profile.id ? "off" : "confirm"),
     allowedApps: (profile.allowedApps ?? []).join(", "),
+    mcpMode: !profile.mcp?.servers ? "all" : profile.mcp.servers.length ? "pick" : "none",
+    mcpServers: profile.mcp?.servers ?? [],
+    maxTurns: profile.limits?.maxTurnsPerRun ? String(profile.limits.maxTurnsPerRun) : "",
   };
 }
 
@@ -230,6 +275,8 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     // Always explicit: a new agent without a choice would get "confirm".
     boundary: draft.boundary,
     allowedApps: draft.allowedApps.split(/[,，\s]+/).map((app) => app.trim()).filter(Boolean),
+    mcp: draft.mcpMode === "all" ? undefined : { servers: draft.mcpMode === "none" ? [] : draft.mcpServers },
+    limits: draft.maxTurns.trim() ? { maxTurnsPerRun: Number(draft.maxTurns) } : undefined,
   };
 }
 
@@ -332,7 +379,7 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox }: {
+function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers }: {
   draft: Draft;
   onChange: (draft: Draft) => void;
   /** The skill library to choose from. */
@@ -348,8 +395,12 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
   onOpenWorkspaces?: () => void;
   /** bubblewrap works on the server. */
   sandbox: boolean;
+  /** The MCP servers to pick from; null while loading. */
+  mcpServers: { name: string; enabled: boolean; description?: string }[] | null;
 }) {
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...draft, [key]: value });
+  // Servers picked earlier but since removed from mcp.json stay listed so they can be unticked.
+  const mcpNames = [...new Set([...(mcpServers ?? []).map((server) => server.name), ...draft.mcpServers])];
   const toggle = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((item) => item !== name));
   // Skills selected earlier but since deleted from the library stay listed so they can be removed.
   const skillNames = [...new Set([...skills.map((skill) => skill.name), ...draft.skills])];
@@ -406,7 +457,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           draft.instructionsMode === "replace" ? (
             <span className="flex items-start gap-1.5 text-amber-200">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-              替换会去掉 pi 默认的工作方式说明（怎样使用工具、怎样回答），需要你在这里写清楚。桌面操作说明、工具和审批不受影响。
+              替换会去掉 Igor 默认的工作方式说明（怎样使用工具、怎样回答），需要你在这里写清楚。桌面操作说明、工具和审批不受影响。
             </span>
           ) : (
             "追加在默认的系统提示词之后，用来说明这个 agent 的角色和做事方式。"
@@ -529,8 +580,38 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           checked={draft.installedSkills}
           onChange={(on) => set("installedSkills", on)}
           label="也加载本机已安装的技能"
-          hint="pi 的技能目录和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
+          hint="Igor 目录里的技能（.anywhere/igor/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
         />
+      </Field>
+
+      <Field label="MCP 服务器" hint="使用 Igor 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
+        <Choice value={draft.mcpMode} choices={MCP_CHOICES} onChange={(value) => set("mcpMode", value)} />
+        {draft.mcpMode === "pick" && (
+          mcpServers === null ? (
+            <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">正在读取 MCP 服务器…</p>
+          ) : mcpNames.length === 0 ? (
+            <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">还没有 MCP 服务器。</p>
+          ) : (
+            <div className="space-y-1.5 rounded-lg border border-white/10 p-3">
+              {mcpNames.map((name) => {
+                const server = mcpServers.find((item) => item.name === name);
+                return (
+                  <Check
+                    key={name}
+                    checked={draft.mcpServers.includes(name)}
+                    onChange={(on) => set("mcpServers", toggle(draft.mcpServers, name, on))}
+                    label={<span className="font-mono">{name}</span>}
+                    hint={!server
+                      ? <span className="text-amber-300">已不在 MCP 设置里</span>
+                      : !server.enabled
+                        ? "已停用"
+                        : server.description && <span className="line-clamp-2">{server.description}</span>}
+                  />
+                );
+              })}
+            </div>
+          )
+        )}
       </Field>
 
       <details className="rounded-lg border border-white/10 px-3 py-2">
@@ -555,6 +636,18 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
             onChange={(on) => set("contextFiles", on)}
             label="读取工作区里的 AGENTS.md / CLAUDE.md"
           />
+          <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 Igor 运行时时生效）。">
+            <input
+              type="number"
+              className={`${inputClass} w-32`}
+              value={draft.maxTurns}
+              min={1}
+              max={10_000}
+              step={1}
+              placeholder="不限"
+              onChange={(e) => set("maxTurns", e.target.value)}
+            />
+          </Field>
         </div>
       </details>
     </>
@@ -576,6 +669,7 @@ export function AgentSettingsDialog({
   onDuplicate,
   onDelete,
   ownWorkspace,
+  listMcpServers,
   onClose,
 }: {
   profile: AgentProfile;
@@ -594,9 +688,13 @@ export function AgentSettingsDialog({
   onDelete: (deleteWorkspace: boolean) => void;
   /** The workspace created for this agent, when nothing else uses it: deleting the agent may take it along. */
   ownWorkspace?: string;
+  /** Igor's MCP servers, to pick from (keep the function stable). */
+  listMcpServers?: () => Promise<McpServerList>;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(() => toDraft(profile));
+  const mcpServers = useMcpServers(listMcpServers);
+  const invalid = draftError(draft);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteWorkspace, setDeleteWorkspace] = useState(false);
   const isDefault = profile.id === DEFAULT_AGENT_ID;
@@ -619,7 +717,7 @@ export function AgentSettingsDialog({
           </Button>
           <span className="ml-auto" />
           <Button onClick={onClose}>取消</Button>
-          <Button primary disabled={!draft.name.trim()} onClick={() => onSave(fromDraft(draft, base))}>
+          <Button primary disabled={invalid !== null} onClick={() => onSave(fromDraft(draft, base))}>
             保存
           </Button>
         </>
@@ -635,10 +733,12 @@ export function AgentSettingsDialog({
         legacyCwd={profile.workspaces ? undefined : profile.cwd}
         onOpenWorkspaces={onOpenWorkspaces}
         sandbox={sandbox}
+        mcpServers={mcpServers}
       />
+      {invalid && draft.name.trim() && <p className="text-xs text-amber-300">{invalid}</p>}
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}
       <p className="text-xs leading-relaxed text-zinc-500">
-        修改指令、工具、桌面、工作区、边界、技能或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
+        修改指令、工具、桌面、工作区、边界、技能、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .anywhere/trash/。</span>}
       </p>
@@ -659,6 +759,7 @@ export function CreateAgentDialog({
   workspaces,
   sandbox,
   onCreate,
+  listMcpServers,
   onClose,
 }: {
   skills: SkillSummary[];
@@ -666,11 +767,15 @@ export function CreateAgentDialog({
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
   onCreate: (profile: AgentProfileInput) => void;
+  /** Igor's MCP servers, to pick from (keep the function stable). */
+  listMcpServers?: () => Promise<McpServerList>;
   onClose: () => void;
 }) {
   const [templateId, setTemplateId] = useState(AGENT_TEMPLATES[0].id);
   const template = AGENT_TEMPLATES.find((item) => item.id === templateId) ?? AGENT_TEMPLATES[0];
   const [draft, setDraft] = useState(() => toDraft(template.profile));
+  const mcpServers = useMcpServers(listMcpServers);
+  const invalid = draftError(draft);
 
   const pick = (id: string) => {
     const next = AGENT_TEMPLATES.find((item) => item.id === id);
@@ -687,7 +792,7 @@ export function CreateAgentDialog({
         <>
           <span className="ml-auto" />
           <Button onClick={onClose}>取消</Button>
-          <Button primary disabled={!draft.name.trim()} onClick={() => onCreate(fromDraft(draft, template.profile))}>
+          <Button primary disabled={invalid !== null} onClick={() => onCreate(fromDraft(draft, template.profile))}>
             创建
           </Button>
         </>
@@ -714,7 +819,17 @@ export function CreateAgentDialog({
           ))}
         </div>
       </Field>
-      <ProfileForm draft={draft} onChange={setDraft} skills={skills} maxDesktops={maxDesktops} workspaces={workspaces} sandbox={sandbox} creating />
+      <ProfileForm
+        draft={draft}
+        onChange={setDraft}
+        skills={skills}
+        maxDesktops={maxDesktops}
+        workspaces={workspaces}
+        sandbox={sandbox}
+        mcpServers={mcpServers}
+        creating
+      />
+      {invalid && draft.name.trim() && <p className="text-xs text-amber-300">{invalid}</p>}
     </Modal>
   );
 }

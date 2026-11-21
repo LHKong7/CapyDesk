@@ -32,6 +32,12 @@ const isId = (value: unknown): value is string => typeof value === "string" && i
 /** Agent commands and subscriptions may also address a member instance (`g-<group>-<agent>`). */
 const isTarget = (value: unknown): value is string => isInstanceId(value);
 const isRequestId = (value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 128;
+/** pi-ai's and models.json's provider ids (e.g. "anthropic", "llama.cpp", "qwen-token-plan-cn"). */
+const isProviderId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value);
+/** MCP server names (pi-mcp's rule: letters, digits, `_` and `-`). */
+const isMcpServerName = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+/** An mcp.json entry from the settings page: an object of reasonable size; the model gateway validates it. */
+const MAX_MCP_ENTRY_BYTES = 64 * 1024;
 
 /**
  * Validate the shape of a browser message before it reaches the registry.
@@ -148,6 +154,38 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "load_group_history":
       return isRequestId(data.requestId) && isGroupId(data.groupId) && Number.isInteger(data.before) && (data.before as number) > 0
         ? { type: "load_group_history", requestId: data.requestId as string, groupId: data.groupId, before: data.before as number }
+        : null;
+    case "list_providers":
+      return isRequestId(data.requestId) ? { type: "list_providers", requestId: data.requestId as string } : null;
+    case "provider_login":
+      return isRequestId(data.requestId) && isRequestId(data.loginId) && isProviderId(data.providerId)
+        && (data.authType === "api_key" || data.authType === "oauth")
+        ? { type: "provider_login", requestId: data.requestId as string, loginId: data.loginId as string, providerId: data.providerId, authType: data.authType }
+        : null;
+    case "provider_login_answer":
+      return isRequestId(data.loginId) && isRequestId(data.promptId) && typeof data.value === "string" && data.value.length <= 64 * 1024
+        ? { type: "provider_login_answer", loginId: data.loginId as string, promptId: data.promptId as string, value: data.value }
+        : null;
+    case "provider_login_cancel":
+      return isRequestId(data.loginId) ? { type: "provider_login_cancel", loginId: data.loginId as string } : null;
+    case "provider_logout":
+      return isRequestId(data.requestId) && isProviderId(data.providerId)
+        ? { type: "provider_logout", requestId: data.requestId as string, providerId: data.providerId }
+        : null;
+    case "list_mcp_servers":
+      return isRequestId(data.requestId) ? { type: "list_mcp_servers", requestId: data.requestId as string } : null;
+    case "save_mcp_server":
+      if (!isRequestId(data.requestId) || !isMcpServerName(data.name)) return null;
+      if (data.entry !== null && (!isObject(data.entry) || JSON.stringify(data.entry).length > MAX_MCP_ENTRY_BYTES)) return null;
+      return { type: "save_mcp_server", requestId: data.requestId as string, name: data.name, entry: data.entry as Record<string, unknown> | null };
+    case "mcp_login":
+      return isRequestId(data.requestId) && isRequestId(data.loginId) && isMcpServerName(data.server)
+        ? { type: "mcp_login", requestId: data.requestId as string, loginId: data.loginId as string, server: data.server }
+        : null;
+    case "mcp_logout":
+    case "test_mcp_server":
+      return isRequestId(data.requestId) && isMcpServerName(data.server)
+        ? { type: data.type, requestId: data.requestId as string, server: data.server }
         : null;
     case "watch_desktop":
       return data.desktopId === null || (typeof data.desktopId === "string" && isDesktopId(data.desktopId))

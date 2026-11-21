@@ -1,0 +1,657 @@
+# Igor: technical reference
+
+Igor is anywhere's agent runtime: the program that runs each chat agent, talks to the model, runs tools and keeps the conversation on disk. This document describes how it works as built. The design and the reasoning behind it (why a runtime of our own, what was ported from pi and why, the phases) are in Chinese in [`agent-runtime-design.md`](agent-runtime-design.md). Where the two disagree, the code and this document are current.
+
+Igor is a port of the pi coding agent (`@earendil-works/pi-coding-agent` 1.5.2, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
+- **pi-ai**: the provider layer and message types.
+- **pi-coding-agent**: its `ModelRuntime`, used in the model gateway for credentials, `models.json` and remote catalogs.
+- **pi-mcp**: the MCP client.
+
+The pi agent itself is no longer used anywhere.
+
+## Contents
+
+1. [Processes](#processes)
+2. [Protocol](#protocol)
+3. [The agent loop](#the-agent-loop)
+4. [The session](#the-session)
+5. [System prompt](#system-prompt)
+6. [Tools](#tools)
+7. [Permission pipeline](#permission-pipeline)
+8. [Workspace boundary and sandbox](#workspace-boundary-and-sandbox)
+9. [Agent Terminal](#agent-terminal)
+10. [Modules](#modules)
+11. [MCP](#mcp)
+12. [Model gateway](#model-gateway)
+13. [Session files](#session-files)
+14. [Compaction and screenshot pruning](#compaction-and-screenshot-pruning)
+15. [Skills and prompt templates](#skills-and-prompt-templates)
+16. [Configuration and files](#configuration-and-files)
+17. [Tests](#tests)
+18. [Extending Igor](#extending-igor)
+19. [Troubleshooting](#troubleshooting)
+
+## Processes
+
+```
+ browser ──/agent WebSocket──┐
+                             ▼
+ ┌──────────────── server.ts (one Node process) ─────────────────┐
+ │ AgentRegistry ── AgentBridge (one per agent / group member)   │
+ │      │                 │  stdio JSONL: commands, events,      │
+ │      │                 │  host_request / host_response        │
+ │ ModelGateway (client)  │                                      │
+ └──────┼─────────────────┼──────────────────────────────────────┘
+        │ stdio JSONL     ▼
+        │ (admin)    ┌───────────────────────┐   Unix socket JSONL   ┌──────────────────────┐
+        └──────────▶ │ igor/gateway.ts       │ ◀──────────────────── │ igor/worker.ts       │
+                     │ one per server        │  token per worker     │ one per agent        │
+                     │ pi ModelRuntime, keys │                       │ AgentSession, tools, │
+                     │ OAuth, MCP config     │ ──▶ provider APIs     │ modules, terminal    │
+                     └───────────────────────┘                       └──────────────────────┘
+                                                                        │ tmux, bwrap, xdotool
+                                                                        ▼
+                                                                  Agent Terminal, desktop
+```
+
+- **Worker** (`igor/worker.ts`): one process per agent, and one per group member instance. It holds one `AgentSession`, its modules and its Agent Terminal. It never reads stored credentials.
+- **Model gateway** (`igor/gateway.ts`): one process per server. It holds pi's `ModelRuntime` (`auth.json`, `models.json`, OAuth refresh, catalogs), signs requests with Igor's identity and streams replies back to the workers. It also serves MCP configuration and MCP OAuth tokens.
+- **Server side**:
+  - `lib/agent/igor-process.ts` (`IgorProcess`, on `JsonlProcess` in `agent-process.ts`) starts and talks to a worker.
+  - `lib/agent/model-gateway.ts` (`ModelGateway`) starts and talks to the gateway.
+  - `lib/agent/bridge.ts` connects one worker to the chat.
+  - `lib/agent/registry.ts` owns all of them.
+
+### Which code runs
+
+`lib/agent/igor-entry.ts` picks the entry point:
+
+| Situation | Worker / gateway entry |
+|---|---|
+| `NODE_ENV=production` and `build/igor/*.mjs` exist | the esbuild bundles from `npm run build` (`scripts/build-igor.mjs`, npm packages external) |
+| development (sources present) | `igor/worker.ts` / `igor/gateway.ts` through tsx's loader (by absolute URL, since the worker runs in the agent's working directory) |
+| `ANYWHERE_IGOR_ENTRY` / `ANYWHERE_GATEWAY_ENTRY` set | that file (`.ts` gets the tsx loader) |
+
+A running process keeps the code it started with. After changing `igor/*`, restart the agent; after changing the gateway, restart the server.
+
+### Starting an agent
+
+1. The bridge asks the registry to admit the agent. This checks the memory limits and may stop the least recently active idle agent (`lib/system/memory.ts`).
+2. If the agent has a desktop, the bridge starts it.
+3. The registry makes sure the gateway is running (`ensureStarted`). It then issues the agent a token (`issueToken(agentId, groupId, mcpServers)`): 24 random bytes, registered with the gateway together with the agent's identity and its allowed MCP servers.
+4. `buildIgorConfig` (`lib/agent/profile.ts`) turns the agent's profile, paths, workspaces, desktop and token into an `IgorConfig`.
+5. `IgorProcess.start()` spawns the worker:
+   - It runs in the primary workspace, with the server's environment plus `DISPLAY` for the agent's desktop (no `DISPLAY` without one).
+   - The worker prints `{type:"ready", protocol}`, and the server sends `init` with the configuration.
+6. In `init`, the worker:
+   - checks the protocol version and `chdir`s to `config.cwd`;
+   - builds the boundary rules (`igor/sandbox.ts`), the Agent Terminal and the gateway client (`SocketGateway`);
+   - creates the modules and the `AgentSession`;
+   - opens the session file: `open` a given file (restart), `continue` the newest in `sessionDir`, or `new`.
+
+### Restarts, exits and reconnects
+
+- **Profile change.** A change that needs a restart (`needsRestart`) restarts the worker. This happens right away when idle, or after the current run. Every restart passes the bridge's current session file (`session.mode: "open"`), so the conversation goes on.
+- **Idle stop.** An idle agent is stopped after 10 minutes on machines under 4 GiB, after 30 minutes otherwise. The next message starts it again and it continues the newest session.
+- **Worker exits.** When a worker exits unexpectedly, the bridge revokes its token, closes its open approval cards, releases its desktop turn and shows the error. The next command starts a new worker, which reopens the same session file. A run that was going is over:
+  - its changes still become a version;
+  - in a group, the member's turn ends with a notice ("… 没有完成回答"), and the group goes on with the next member or request.
+
+  A restart during a run ends it the same way.
+- **Deleted while starting.** An agent deleted while its worker starts, or while it waits for a run slot, never starts: the bridge is disposed, checks after every step of the start, and stops what it started.
+- **Gateway exits.** The server starts it again after 1 s, waiting twice as long each time it exits again soon after starting (up to 30 s), and re-registers every token it handed out. A gateway that doesn't come up within a minute is stopped, not kept. A worker's model request that finds the socket gone fails with "Model gateway service is temporarily unavailable (…)". That wording is what pi-ai counts as a transient error, so the session's retry covers a gateway restart. The next request reconnects.
+
+## Protocol
+
+`lib/agent/igor-protocol.ts` (types) and `igor/worker.ts` (handler). JSONL on the worker's stdin and stdout; stderr is a log. Command names and event shapes are pi's RPC mode's where pi had them.
+
+```
+server → Igor   { id, type: <command>, … }
+                { type: "host_response", id, reply }
+Igor → server   { type: "ready", protocol }                       once, at start
+                { type: "response", id, command, success, data | error }
+                { type: <event>, … }                              pi's event shapes, plus Igor's
+                { type: "host_request", id, request }
+                { type: "host_cancel", id }
+```
+
+### Commands
+
+| Command | Fields | Does |
+|---|---|---|
+| `init` | `config: IgorConfig` | First command; replies with `get_state`'s data |
+| `prompt` | `message`, `images?`, `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}`. The answer comes before the run's first event, so the bridge always sends a behavior and counts the agent as working from a "started" |
+| `inject` | `messages: InjectedMessage[]`, `deliver: "context" \| "followUp"`, `budget?` | Custom messages (group messages); see [Injected messages](#injected-messages) |
+| `abort` | | Cancels open host requests, aborts the run and waits until it settles |
+| `clear_queue` | | Drops queued steering and follow-ups |
+| `new_session` | | Aborts, clears the queue, starts a new session file |
+| `set_model` | `provider`, `modelId` | Fails when unknown or without credentials; clamps the thinking level |
+| `set_thinking_level` | `level` | Clamped to what the model supports |
+| `compact` | `customInstructions?` | Aborts a run, then compacts now. Fails with pi's messages ("Nothing to compact (session too small)", "Already compacted", "Compaction cancelled"); `abort` cancels it, and a `prompt` meanwhile is refused |
+| `configure` | `config: IgorConfigPatch` | Changes `model`, `thinking`, `instructions`, `tools`, `skills`, `contextFiles`, `mcp`, `limits`; applies from the next run or turn |
+| `get_state` | | `{sessionFile, sessionId, model, thinkingLevel, isStreaming}` |
+| `get_entries` | `since?` | Session entries after an entry id, and the leaf id |
+| `get_session_stats` | | Token and cost totals of the session file, context usage |
+| `get_last_assistant_text` | | Text of the last assistant reply |
+| `get_available_models` | | Models with credentials, from the gateway |
+
+Closing stdin, `SIGTERM` or `SIGHUP` shuts the worker down: it cancels host requests, aborts, disposes modules and exits.
+
+### Events
+
+pi's: `agent_start`, `agent_end`, `turn_start`, `turn_end`, `message_start`, `message_update` (pi-ai's stream event, without the growing `partial`), `message_end`, `tool_execution_start`, `tool_execution_update`, `tool_execution_end`, `queue_update`, `auto_retry_start`, `auto_retry_end`, `compaction_start`, `compaction_end`.
+
+Igor's own:
+
+| Event | Meaning |
+|---|---|
+| `agent_settled` | `{aborted, report: RunReport}` after every run, once retries, compaction and queued messages are done |
+| `entry_appended` | A custom session entry was written (approval decisions, `REVIEW_ENTRY_TYPE`) |
+| `notice` | `{level, message}` for the chat (a run that could not start, a module's message) |
+| `module_error` | `{mod, error}`: a module hook threw; the run goes on |
+
+`RunReport`:
+- `sessionId`, `turns`;
+- `usage`: every reply in the run, retried and aborted ones included;
+- `lastAssistantText`;
+- `stopReason`: `stop`, `aborted`, `error`, `max_turns` (`limits.maxTurnsPerRun`) or `budget` (the `budget` passed with `prompt`/`inject`, used by group rounds);
+- `errorMessage?`.
+
+### Host requests
+
+A worker asks the server with `host_request` and waits for `host_response`. A `host_cancel` from the worker withdraws one, on an abort, a new session or a shutdown. The server then closes the approval card. Requests:
+
+- `{kind: "permission", toolCallId, toolName, args, reason: "approval" | "boundary" | "app", title, choices}`: shown as an approval card. The reply is `{choice: "allow" | "allow_session" | "deny"}`.
+- `{kind: "server", request: ServerRequest}`: answered by the registry and never shown. `ServerRequest` (`lib/agent/approval-shared.ts`) covers:
+  - the desktop lease (`acquire`, `saw`);
+  - file activity (`file_read`, `files_changed`, `check_write`);
+  - groups (`group_context`, `group_sync`).
+
+`{cancelled: true}` answers a request nobody can answer. A permission request that is cancelled blocks the call. A server request falls back to a safe default (`HostClient.server(request, fallback)`).
+
+### IgorConfig
+
+| Field | Content |
+|---|---|
+| `protocol` | `1` |
+| `agent` | `{id, name, groupId?}` |
+| `gateway` | `{socket, token}`; the token only travels over stdin |
+| `paths` | `stateDir`, `igorDir`, `sessionDir`, `settingsFile` (approval mode), `terminalDir`, `terminalRunner`, `tmuxSocket`, `tmp`, `home` (the sandbox's) |
+| `session` | `{mode: "continue" \| "open" \| "new", file?}` |
+| `cwd`, `workspaces` | The primary workspace, and every workspace with its access |
+| `boundary` | `{mode: off \| confirm \| strict, allowedApps, sandbox}` (`sandbox`: bwrap works and the boundary is on) |
+| `desktop` | `{mode: none \| shared \| dedicated, display?, terminalTitle}` |
+| `model?`, `thinking?` | Override what the session file says |
+| `instructions?` | `{mode: append \| replace, text}` from the profile |
+| `tools?` | `{preset}` or `{custom: [...]}` |
+| `skills` | `{dirs, installed}` |
+| `contextFiles` | Load `AGENTS.md`/`CLAUDE.md` files |
+| `mcp` | `{servers?}`; undefined means every enabled server |
+| `limits` | `{maxTurnsPerRun?}`; no limit by default |
+
+## The agent loop
+
+`igor/loop.ts`, `runLoop(messages, prompts, hooks, signal, options)`. It follows pi-agent-core's `runAgentLoop` structure for structure. The loop knows nothing about approvals, desktops or groups; the session fills its hooks (`LoopHooks`).
+
+```
+agent_start, turn_start, emit prompts
+pending = skipInitialSteeringPoll ? [] : pollSteering()
+outer: loop
+  inner: while (tool calls to answer) or (pending steering)
+    if not the first turn:
+      prepared = prepareNextTurn()          compaction check, system-message patch
+      if pending is empty: pending = pollSteering()
+      turn_start
+    emit prepared + pending; pending = []
+    reply = stream one model reply          message_start / update / end
+    if reply is error or aborted: finishTurn, turn_end, agent_end, return
+    run the reply's tool calls              see below
+    decision = finishTurn(reply, results)   turn limit, budget
+    turn_end
+    if decision == "end": agent_end, return
+    pending = pollSteering()
+  followUps = pollFollowUp()
+  if none: break
+  pending = followUps
+agent_end
+```
+
+- **Steering** messages enter before the next model call. **Follow-ups** enter only when the agent would otherwise stop.
+- `prepareNextTurn` can take long (it may compact), so steering is polled again after it, but only when none was already taken. In `one-at-a-time` mode a turn never receives two steering messages.
+- **Tool calls:**
+  - Each call is first prepared one at a time: look up the tool, `prepareArguments`, validate against the schema (pi-ai's `validateToolArguments`), run the `beforeToolCall` hooks.
+  - The allowed calls then run in parallel, unless one of the batch's tools is `executionMode: "sequential"`, in which case they all run one after another.
+  - In parallel, `tool_execution_end` events follow completion order, while the result messages follow the model's order.
+  - An unknown tool, invalid arguments or a blocked call becomes an error result the model reads.
+- If every result of a batch sets `terminate`, the run stops without the follow-up model call.
+- **Truncated replies.** If a reply stopped with `length`, its tool calls are not run. Each gets the error "the response hit the output token limit … Re-issue the tool call", because its arguments may be cut off.
+- **Aborts.** An aborted reply ends the run. An abort during tool execution does not end it directly, as in pi: unstarted parallel calls end with "Operation aborted", and a sequential batch stops after the current call. The loop then makes its next request, which the aborted signal turns into an aborted reply.
+
+## The session
+
+`igor/session.ts`, `AgentSession`. It holds the context (the messages the model sees), the session file, the model, the thinking level, both queues and the modules. It runs one run at a time.
+
+### A run
+
+`prompt()` while idle starts a run (`startRun` → `execute`):
+
+1. `requireModel()`. Without a usable model the run fails with "没有可用的模型".
+2. A threshold compaction check.
+3. Each module's `beforeRun()`.
+4. `refreshSections()`: reload skills, prompt templates, context files and module sections, and rebuild the system prompt sections ([System prompt](#system-prompt)).
+5. Build the user message. `/skill:name args` expands to the skill, then `/template args` to a prompt template. The images are fitted to the model's limits (`processImage`), and their notes follow the text.
+6. Put a system message first if the sections or the tool loadout changed (`systemUpdate`), then run the loop.
+7. After each loop run, the post-run checks, in pi's order. Each can continue the agent with another loop run:
+   - **Retry.** A transient error reply (pi-ai's `isRetryableAssistantError`, not a context overflow) is hidden from the context and retried after 2, 4, then 8 s, capped at 60 s. `auto_retry_start` comes before each wait, and `auto_retry_end` when a reply succeeds or the attempts run out. An abort during the wait ends the retry with "Retry cancelled".
+   - **Overflow.** A context overflow, or a `length` stop caused by a context-clamped output limit, triggers one compaction followed by one retry. A second overflow ends the run with pi's message.
+   - **Threshold.** Otherwise, compact if the context passed the threshold.
+   - **Queued messages.** Steering first (taken according to its mode; the run continues from them with `skipInitialSteeringPoll`), else follow-ups.
+8. `agent_settled` with the run's report.
+
+### Queues
+
+`prompt()` while a run is going needs `streamingBehavior`:
+- `steer` adds to the steering queue;
+- `followUp` adds to the follow-up queue.
+
+Each queue drains as `settings.json` says: `steeringMode` and `followUpMode` are `one-at-a-time` (the default) or `all`. `queue_update` reports the queued texts for the chat, and a message leaves the list when it starts. `clear_queue` and `new_session` empty both queues.
+
+The user's message is built (skills, templates, images) before it is queued. If the run ended in the meantime, the message starts a new run instead.
+
+### Injected messages
+
+`inject` adds custom messages, as pi's `sendMessage` does; the group feature uses it.
+
+| `deliver` | Idle | Working |
+|---|---|---|
+| `context` | Stored in the session and context at once | Steered in before the next model call |
+| `followUp` | Starts a run | Taken after the current run |
+
+### Limits and budgets
+
+`finishTurn` counts turns.
+- **Turn limit.** With `limits.maxTurnsPerRun`, the run ends with `max_turns` after the turn that reaches the limit, if that turn called tools. The chat says so. Messages still queued stay queued and reach the next run (steering at its first poll, follow-ups at its end), as pi does with messages left after an abort.
+- **Budget.** With a `budget` (`maxTokens`, `maxCost`), the run ends with `budget` once the run's usage reaches it.
+
+Either way the current turn finishes first.
+
+### Other commands
+
+- **`abort`**: aborts the run's controller and waits for it to settle.
+- **`new_session`**: aborts, clears the queue, creates a new session file and reloads (modules get `onSessionStart`).
+- **`set_model` / `set_thinking_level`**: append `model_change` / `thinking_level_change` entries, so the session reopens with them. A new session records both at once.
+- **`compact`**: aborts a run, then compacts with optional instructions. While it runs, `abort` cancels it and a prompt is refused, as in pi.
+
+## System prompt
+
+`igor/prompt.ts`. The system prompt is a set of named sections stored in the conversation's system messages (pi-ai's `SystemMessage` with `sections`, `toolsAdded`, `toolsRemoved`).
+- The first run writes every section.
+- Later runs and turns send only a patch: changed sections, removed ones as `null`, and added or removed tools.
+
+Providers that accept later system messages keep their prompt cache, and pi-ai flattens the messages for the ones that don't.
+
+Sections, in order:
+
+| Section | Source |
+|---|---|
+| `preamble` | `IGOR_PREAMBLE`, or the profile's `replace` instructions, or the Igor directory's `SYSTEM.md` (these drop `tools` and `rules`) |
+| `tools` | Each active tool's `promptSnippet` |
+| `rules` | Each tool's `promptGuidelines`, plus pi's general rules |
+| `addendum` | The profile's `append` instructions, or `APPEND_SYSTEM.md` |
+| `project_context` | Context files: the Igor directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off. For a managed workspace (inside the state directory) the search stops below the state directory, so the folders around it (e.g. the anywhere checkout) are not read |
+| `skills` | Each skill's name, description and location (when `read` or `bash` is active) |
+| `cwd` | The working directory |
+| `mcp_servers` | MCP module: connected servers and how to reach their tools |
+| `anywhere_group` | Group module: the group's context from the server (`group_context`), member instances only |
+| `anywhere_workspaces` | Workspaces module: the workspaces and boundary (`igor/workspace-guide.ts`); left out for the plain home setup |
+| `anywhere_desktop` | Desktop module: the desktop guide, or the no-desktop guide |
+
+Every section except the preamble is wrapped in `<name>…</name>`. As in pi run with `--no-approve` (how anywhere ran it), a workspace's own `.pi/` settings, prompts and `.agents/skills` are not read.
+
+## Tools
+
+`igor/tools/types.ts`. A `ToolDef` declares its schema and runs itself. It also declares how the permission pipeline treats it, so the pipeline needs no list of tool names:
+
+- `access`: `read`, `write`, `exec`, `gui` or `observe`, used by the boundary and the change records.
+- `approval`:
+  - `never`: never asked;
+  - `user`: asked in "我来审批", passes in "智能体自审" (coordinates mean nothing to a reviewer);
+  - `review`: asked in "我来审批", checked by the reviewer model in "智能体自审".
+- `paths(args)`: which paths a call reads or writes.
+- `executionMode: "sequential"`: forces its batch to run one call at a time.
+- `promptSnippet` and `promptGuidelines`: its lines in the system prompt.
+
+A tool throws to fail, or returns `isError: true` to keep its `details`. It streams partial output with `ctx.onUpdate`. `ToolContext` gives:
+- `cwd`, `signal`;
+- `env`: `IGOR_SESSION_ID`, `IGOR_SESSION_FILE`, `IGOR_PROVIDER`, `IGOR_MODEL`, `IGOR_REASONING_LEVEL`, and `DISPLAY`;
+- the agent's `tmpDir`;
+- the terminal backend;
+- whether the model takes images, and its image limits.
+
+### Built-in tools
+
+pi's tools (`igor/tools/`), in pi's order:
+
+| Tool | Access / approval | Notes |
+|---|---|---|
+| `read` | read / never | Text with line offset/limit (2000 lines or 50 KB per call); images returned as images when the model takes them |
+| `bash` | exec / review | Runs in the Agent Terminal; output streamed; the last 2000 lines or 50 KB returned, the full output saved to a file in `tmp`; optional timeout in seconds |
+| `edit` | write / review | Text replacements (exact, then pi's fuzzy matching; several per call), with a diff in `details`; line endings and BOM kept; edits of one file queued |
+| `write` | write / review | Creates or overwrites a file, making parent directories |
+| `grep` | read / never | ripgrep, or a built-in fallback; 100 matches, lines cut at 500 characters, `.gitignore` respected |
+| `find` | read / never | fd, or a built-in fallback; 1000 results |
+| `ls` | read / never | 500 entries, dotfiles included |
+
+### Desktop tools
+
+`igor/modules/desktop.ts` over `igor/x11.ts` (xdotool and ImageMagick). Not present for `desktop.mode: "none"`.
+
+| Tool | Access / approval |
+|---|---|
+| `screenshot`, `wait` | observe / never |
+| `click`, `press_keys`, `drag` | gui / user |
+| `scroll`, `move_mouse` | gui / never |
+| `type_text`, `open_app` | gui / review |
+
+- **Keys.** `press_keys` refuses a key that is an xdotool command name (`exec`, `type`, `sleep`, `get…`, `window…`, …): xdotool chains commands, so `a exec sh x` would run `sh x`.
+- **Screenshots** are scaled to fit 1280×800 (`lib/agent/coords.ts`). The model gives coordinates in screenshot pixels, which are mapped back to the desktop.
+- **After an action**, the tool waits 600 ms and returns a fresh screenshot unless asked not to.
+- **Shared desktop.** Every action first asks for the agent's turn (`acquire`). It is refused (`stale`) when someone else used the desktop since this agent's last screenshot.
+
+### Choosing tools
+
+`selectTools` follows pi's `--tools` rules:
+- no selection, or the `full` preset, gives everything;
+- `terminal` is `read`, `bash`, `edit`, `write`;
+- `readonly` is `read`, `grep`, `find`, `ls`, `screenshot`;
+- `custom` is a list with `*` patterns.
+
+MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always stays. The set is computed before every request, so MCP tools that appear later are declared with a system message patch.
+
+## Permission pipeline
+
+`igor/modules/permission.ts`, in `beforeToolCall`, first among the modules. For every call:
+
+1. **Workspace boundary** (every approval mode; `lib/workspace/boundary.ts`):
+   - `bash` is checked with `checkCommand`, `open_app` with `checkOpenApp`, file tools with `checkFileTool` on the real path.
+   - An app on the profile's `allowedApps` opens without a card only when the command is plain (no shell syntax), a program given by path is the one PATH finds, and every file it is asked to open (`/…`, `~/…`, `./…`, `file://…`) is in the agent's workspaces.
+   - The result is `allow`, `deny` (blocked, recorded as "越界", noted in the Agent Terminal) or `ask`. `ask` shows a card with allow/deny, and for `open_app` also "本次会话都允许".
+   - A path that can't be resolved is refused unless the boundary is off.
+2. **Write guard:**
+   - Before `write`, `check_write` asks the server whether someone else changed the file since this agent last read it.
+   - If so, the call is refused: "<名称> 在你上次读取之后改过这个文件，请先重新读取". This holds after an out-of-bounds write the user allowed too; the user's answer only stands in for the approval mode.
+3. **Approval mode**, read from the agent's settings file on every call, so a change in the chat applies to the next call:
+   - `approval: "never"` tools pass.
+   - `auto` lets everything pass.
+   - `user` asks with a card ("允许 Agent 执行这个操作吗？"), unless the tool was allowed for the session.
+   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. If the review fails, or the action is longer than the reviewer reads (4000 characters of JSON), the user is asked (fail closed).
+
+Every decision is appended to the session as a `REVIEW_ENTRY_TYPE` custom entry. The chat draws badges from these, live and from history. A cancelled request (abort, new session) blocks the call with "The approval request was cancelled". "Allow for this session" is per tool name, and resets with a new session.
+
+## Workspace boundary and sandbox
+
+`igor/sandbox.ts` builds both from the configuration.
+
+**Rules** (`BoundaryRules`): the boundary mode, the workspaces as real paths with their access, the state directory (always refused), the home directory, the agent's skill folders (read-only, readable whatever the boundary) and its own `tmp` (writable, though it lies in the state directory). File tools are judged by the deepest zone that contains the real path.
+- `confirm` asks before writes outside writable workspaces.
+- `strict` refuses those writes, and refuses reads outside too.
+
+**Sandbox.** With a boundary and working bubblewrap, shell commands and stdio MCP servers run under `bwrap` (`sandboxArgs` in `lib/workspace/sandbox.ts`):
+- the system read-only;
+- the agent's `tmp` as `/tmp`;
+- the state directory hidden, and in `strict` the home directory too (`HOME` is the agent's sandbox `home`);
+- the workspaces mounted back with their access, shallow to deep.
+
+The terminal runner stays outside the sandbox and wraps only the command. Without bwrap, `strict` asks before every command. `npm run desktop:doctor` reports whether bwrap works.
+
+**What the file tools check themselves.** The permission module checks a call before it runs; under a boundary the tools also get two checks in their context:
+- `checkPath`: `read`, `write` and `edit` check the real path again right before they open the file. A path that became a symlink into the state directory while the call waited (an approval card) is refused.
+- `hidden`: `grep` and `find` leave results in the state directory out, for a workspace that contains it.
+
+**/tmp.** In the sandbox, commands see the agent's `tmp` as `/tmp`, and long outputs are saved there under that name. A file tool given a `/tmp/…` path that exists only in the agent's `tmp` opens it there; other `/tmp` paths keep meaning the real `/tmp`.
+
+**Known limits** (deliberate for now):
+- The sandbox shares the host's network, so a command can reach the anywhere server on 127.0.0.1 and the X display.
+- Processes a command starts in the background outlive it; they are not in a PID namespace of their own.
+- Credential variables in the server's environment reach the agents' commands (by choice: they are not stripped).
+
+## Agent Terminal
+
+`igor/terminal.ts` with `igor/terminal-runner.sh`; the backend of the `bash` tool.
+
+- **tmux session.** Commands run in a tmux session (socket `paths.tmuxSocket`, `anywhere-agent` for `main`). It is shown as the "Agent Terminal" window on the agent's desktop, so the user watches each command run. Agents without a desktop get no window.
+- **Jobs.** Each command is a job file in `terminalDir`, handed to the runner through a FIFO.
+  - The job runs in a session (process group) of its own, its output going to `<job>.out`, which `tail` shows in the window. A command is done when its shell exits, whatever it leaves in the background (`npm run dev &`).
+  - The runner then writes the exit code and, for writable workspaces other than home, the files changed, created or deleted (`<job>.changed`: `find -newer` plus a before/after listing, so `mv` and `tar x` count; at most 200, skipping `.git`, `node_modules` and the like). The worker reports them with `files_changed`.
+  - A working directory that no longer exists refuses the command ("Working directory does not exist", pi's message); nothing runs elsewhere.
+  - `DISPLAY` is set for agents with a desktop and unset for the others (the tmux server keeps the environment it started with).
+- **Desktop turn.** Before opening its window on a shared desktop, the terminal asks for the desktop turn. The wait ends with the command's abort, and notes (`[read] file` lines) wait at most 3 s.
+- **Stale sessions.** A session whose runner serves another job directory (another state directory using the same socket name) is replaced.
+- **Timeouts and aborts.** A timeout throws `timeout:<seconds>`, and an abort throws `aborted`. Both send SIGINT to the job's process group (its id is in `<job>.pid`), then SIGKILL after 5 s; Ctrl+C in the window interrupts the job the same way.
+- **A dead runner.** While a command runs, the terminal checks every second that its tmux session is alive. If the runner died (an agent ran `tmux kill-server`), the command fails at once and the next one gets a new session.
+
+## Modules
+
+`igor/modules/`. Modules are what anywhere's pi extension used to do, compiled in. `worker.ts` loads them in this order:
+
+| Module | Does |
+|---|---|
+| `permission` | The permission pipeline above |
+| `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
+| `mcp` | MCP servers, their tools, `tool_search`, the resource tools, the `mcp_servers` section |
+| `group` | The `anywhere_group` section (member instances only) |
+| `workspaces` | The `anywhere_workspaces` section |
+| `desktop` | The desktop tools and the `anywhere_desktop` section |
+
+A module (`IgorModule`, `igor/modules/types.ts`) may implement these hooks:
+- `tools()`: asked before every request;
+- `promptSections()`: asked when a run starts;
+- `beforeRun()`;
+- `beforeToolCall()`: the first block wins; a throw blocks the call;
+- `afterToolCall()`: overrides merge in order;
+- `onSessionStart()`, `onEvent()`, `dispose()`.
+
+Its `ModuleContext` gives:
+- the configuration;
+- `host` (permission and server requests);
+- `session`: the messages, `appendCustomEntry`, `complete` (one model call outside the conversation), `notify`;
+- `gateway` requests other than model calls.
+
+A hook that throws is reported as `module_error` and the run continues, except in `beforeToolCall`, where the throw blocks the call.
+
+## MCP
+
+`igor/modules/mcp.ts` (adapted from pi's MCP extension), `igor/mcp-config.ts`, `igor/mcp-search.ts`, `igor/mcp-http.ts`, and the gateway's `igor/gateway/mcp.ts`.
+
+- **Configuration.** Servers are configured in the Igor directory's `mcp.json` (pi-mcp's `mcpServers` shape plus pi's `exposure`, `toolExposure`, `approval`, `toolApproval`). The worker never reads the file: it asks the gateway (`mcp.config`), which validates it, resolves `${VAR}` and `!command` values, and returns only the servers the agent's token allows (`profile.mcp.servers`).
+- **Exposure:**
+  - `direct` tools are declared like built-in tools.
+  - `deferred` tools, and pi's default `codemode` (Igor has no code mode), become available once `tool_search` finds them. They then stay declared for the rest of the session, also after a restart.
+  - `hidden` tools are never offered.
+- **Connections:**
+  - HTTP servers, and stdio servers with `direct` tools, connect when the module starts. The first run waits up to 10 s for servers whose tools are declared.
+  - A stdio server whose tools are all deferred starts when first needed.
+  - A stdio server unused for 10 minutes is stopped, and the next call starts it again.
+  - stdio servers run in the agent's sandbox, in the primary workspace, with the workspaces as MCP roots.
+- **Approval.** MCP tools have `approval: "review"` unless configured otherwise, so they go through the same pipeline. Tool names are `mcp__<server>__<tool>`.
+- **OAuth.** HTTP servers that sign in get access tokens from the gateway (`mcp.authorize`). Refresh tokens stay in the gateway.
+- **Restarts.** Changing a server's configuration restarts the agents that use it (`mcpChanged` in the registry).
+
+## Model gateway
+
+`igor/gateway.ts` (process), `lib/agent/model-gateway.ts` (server's client), `igor/llm.ts` (worker's client).
+
+- **Compatibility.** The gateway runs pi's `ModelRuntime` with pi-ai's providers, `auth.json`, `models.json`, OAuth refresh and the remote catalogs, so every vendor pi supports works the same way. A llama.cpp provider is added (`igor/gateway/llama/`).
+- **Identity.** Requests carry Igor's own identity: user agent `Igor/<version> (<platform>; node/<version>; <arch>)`, and no pi attribution headers.
+- **Request options.** Options come from `settings.json` with pi's defaults: transport, timeouts, provider retries, thinking budgets. A caller may set `reasoning`, `sessionId`, `maxTokens`, `temperature`, `cacheRetention`, `toolChoice`.
+- **Worker socket** (`<stateDir>/run/gateway.sock`, JSONL; requests other than model calls time out after a minute):
+  - Each connection first says hello with its token; unknown tokens are refused.
+  - Then `models.list`, `models.get`, `llm.stream` (events without pi-ai's growing `partial`, then the final message), `llm.complete`, `llm.cancel`, `mcp.config`, `mcp.authorize`.
+  - Every finished reply's usage goes to the server as a `usage` record, tagged with the agent and group.
+- **Server admin (stdio):** `register_token`/`revoke_token`, `providers.list`, `auth.login`/`auth.answer`/`auth.cancel`/`auth.logout` (the settings page's sign-in flows), `mcp.*`, `credentials_changed`, `catalog.refresh`.
+- **Credentials.** Keys stay in the gateway: `lib/agent/settings.ts` writes `auth.json` (mode 600), and only the gateway reads it. Keys starting with `!` are rejected, because `ModelRuntime` would run them as a command. A saved key or custom model refreshes every agent's model list without a restart (`credentialsSaved`).
+- **`IGOR_OFFLINE`** is passed on as pi's `PI_OFFLINE` (no catalog fetches).
+
+## Session files
+
+`igor/session-file.ts`. This is pi's version 3 format, so sessions pi wrote continue under Igor, and `lib/agent/history-store.ts` reads both.
+
+- **Format.** An append-only JSONL tree. The first line is `{type: "session", version: 3, id, timestamp, cwd}`. Each entry is `{type, id, parentId, timestamp, …}`, a child of the current leaf.
+- **Entry types:** `message`, `custom_message` (injected messages), `custom` (app records such as approvals; never in the model's context), `model_change`, `thinking_level_change`, `compaction`, `context_edit` (hide or replace an entry's content, used for failed retries), `branch_summary`, `label`, `session_info`, `usage`.
+- **Writes.** The file is created only once the session holds a user or assistant message. Each later entry is one synchronous append, so it is on disk before any event reports it.
+- **Damage.** A partial last line (a write cut short by a kill or a full disk) is skipped. Opening adds the missing newline, as pi does, and after a failed append the next entry starts a line of its own, so nothing after the damage is lost.
+- **Size.** Files are read in 1 MiB chunks, so a session past V8's longest string (about 512 MiB) still opens.
+- **Location.** `<sessionDir>/<timestamp>_<id>.jsonl`. For `main` this is `<igorDir>/sessions/--<cwd with dashes>--/`, where pi kept it; other agents use `agents/<id>/sessions/`, and group members `groups/<id>/members/<agent>/sessions/`. `continue` opens the newest file, passing over files that aren't sessions. `open` (a restart) reopens the file; a session that never reached the disk (new, no message yet), or an empty file, begins again at that path with its id, so a restart never falls back to an older conversation.
+- **Projection.** `projection()` rebuilds the context from the active branch: messages, context edits applied, compaction summaries in place of older entries, and the current model and thinking level.
+- **Images.** `releaseImages()` replaces image data that left the context with a marker, so large base64 strings don't stay in memory. The file keeps them.
+
+## Compaction and screenshot pruning
+
+**Compaction** (`igor/compaction.ts`, pi's prompts, constants and algorithms):
+
+- **When.** The context is compacted when its projected size passes the model's window minus `reserveTokens` (16384). The check runs before a run and between turns (`prepareNextTurn`); an overflow also triggers it.
+- **What.** The newest ~`keepRecentTokens` (20000) stay as they are. The older part is summarized by the model into a structured checkpoint, with tool results shortened and images left out.
+- **Storage.** The result is a `compaction` entry with the summary, the first kept entry, `tokensBefore` and the system message in effect, and the context is rebuilt from it.
+- **Failures** use pi's wording: "Auto-compaction failed: …" or "Context overflow recovery failed: …".
+- **Settings.** `settings.json` `compaction.enabled` turns it off.
+
+**Screenshot pruning** (`igor/pruning.ts`) changes only what is sent, never the file.
+- Only the newest tool-result images are sent; older ones become a line of text.
+- With K = 3, nothing is pruned below 6 results with images. From then on the oldest multiples of 3 are pruned, so between 3 and 5 stay, and the request prefix (and the provider's cache) changes only every few screenshots.
+- `releasePrunedScreenshots` also drops the pruned base64 from memory.
+
+`settings.json` `images.blockImages` replaces every image with a note.
+
+## Skills and prompt templates
+
+**Skills** (`igor/skills.ts`, pi's discovery, validation and format):
+- **Sources.** Skills load from the profile's library skills (`<stateDir>/skills/<name>/`, passed as `skills.dirs`) and, unless `installedSkills` is off, from the Igor directory's `skills/` and `~/.agents/skills`.
+- **Format.** A skill is a directory with `SKILL.md`: YAML frontmatter with `name` and `description`, then the body.
+- **Use.** The system prompt lists each skill's name, description and file location, and the model reads the file when a task matches. `/skill:name args` in a message expands to the skill's body; if the file can't be read, a notice says so and the message is sent as written (pi's behavior).
+- **`disable-model-invocation`** leaves a skill out of the prompt but keeps the command.
+
+**Prompt templates** (`igor/prompt-templates.ts`, pi's): `<igorDir>/prompts/*.md` with optional frontmatter (`description`, `argument-hint`). A message `/name args` expands the template. Arguments are split as a shell does with quotes, and placed with `$1`, `$@`, `$ARGUMENTS`, `${N:-default}` and `${@:N:L}`.
+
+## Configuration and files
+
+### The Igor directory
+
+The Igor directory is `<stateDir>/igor/` (`igorDir()` in `lib/agent/settings.ts`; `ANYWHERE_IGOR_DIR` or the older `ANYWHERE_PI_AGENT_DIR` override). The first start after the switch moved `<stateDir>/pi/` here and left a `pi → igor` link (`migrateIgorDir`).
+
+| File | Read by | Content |
+|---|---|---|
+| `auth.json` | gateway | Credentials (mode 600) |
+| `models.json` | gateway | Custom providers and models (pi's format, `docs/models-configuration.md` in pi's package) |
+| `settings.json` | worker, gateway | The keys below |
+| `mcp.json` | gateway | MCP servers |
+| `AGENTS.md` | worker | Global context file |
+| `SYSTEM.md`, `APPEND_SYSTEM.md` | worker | Replace / extend the system prompt (a profile's instructions take precedence) |
+| `skills/` | worker | Installed skills |
+| `prompts/` | worker | Prompt templates |
+| `sessions/` | worker | `main`'s sessions |
+| `device-id` | gateway | Installation id for sign-in flows that need one |
+
+`settings.json` keys Igor honors (pi's names and defaults; read again on use, so edits apply without a restart):
+
+| Key | Default |
+|---|---|
+| `compaction.enabled`, `.reserveTokens`, `.keepRecentTokens` | `true`, `16384`, `20000` |
+| `retry.enabled`, `.maxRetries`, `.baseDelayMs`, `.maxAgentDelayMs` (session) | `true`, `3`, `2000`, `60000` |
+| `retry.provider.maxRetries`, `.timeoutMs`, `.maxRetryDelayMs` (provider SDK) | SDK default, idle timeout, `60000` |
+| `steeringMode`, `followUpMode` | `one-at-a-time` |
+| `images.autoResize`, `images.blockImages` | `true`, `false` |
+| `transport` | `auto` |
+| `httpIdleTimeoutMs` (0: none), `websocketConnectTimeoutMs`, `thinkingBudgets` | pi's |
+
+### Per agent
+
+Per-agent locations come from `agentPaths` and `memberPaths` in `lib/agent/profile.ts`. `main` keeps the original locations, which `scripts/test-agent-profile.ts` pins:
+
+| | `main` | other agents | group members |
+|---|---|---|---|
+| Settings (approval mode, profile) | `agent.json` | `agents/<id>/agent.json` | the agent's |
+| Sessions | `igor/sessions/--<cwd>--/` | `agents/<id>/sessions/` | `groups/<g>/members/<id>/sessions/` |
+| Agent Terminal jobs | `agent-terminal/` | `agents/<id>/agent-terminal/` | under the member directory |
+| tmux socket | `anywhere-agent` | `anywhere-agent-<id>` | `anywhere-agent-g-<g>-<id>` |
+| Instructions, sandbox `tmp/` and `home/` | `agents/main/` | `agents/<id>/` | `groups/<g>/members/<id>/` |
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `ANYWHERE_IGOR_DIR` (`ANYWHERE_PI_AGENT_DIR`) | The Igor directory |
+| `ANYWHERE_IGOR_ENTRY`, `ANYWHERE_GATEWAY_ENTRY` | Run another worker or gateway file |
+| `ANYWHERE_AGENT_CWD` | The home workspace (default: the home directory) |
+| `IGOR_OFFLINE` | No remote catalog fetches (pi's `PI_OFFLINE`) |
+| `IGOR_NO_RG=1`, `IGOR_NO_FD=1` | `grep`/`find` use their built-in fallbacks instead of rg/fd |
+| `LLAMA_BASE_URL` | The llama.cpp provider's server |
+
+Commands the agent runs see `IGOR_SESSION_ID`, `IGOR_SESSION_FILE`, `IGOR_PROVIDER`, `IGOR_MODEL`, `IGOR_REASONING_LEVEL` and `DISPLAY`.
+
+## Tests
+
+Tests use `node:test` through tsx. `npm run test:igor` runs `scripts/test-igor-*.ts` and `igor/*.test.ts`.
+
+| File | Covers |
+|---|---|
+| `igor/pi-parity.test.ts` | 40 scenarios run on pi's own `AgentSession` (built in-process with its SDK, `--no-approve`) and on Igor's, against pi-ai's faux provider. They must give the same events and session entries, and the same outcomes for commands sent between runs (`after`). Covers both loops, both queues and their modes, aborts at every stage, retries, automatic and manual compaction, templates, project resources ignored |
+| `igor/session.test.ts` | The session on its own: persistence, tool runs, steering, retries, turn limits, budgets, inject, approvals, continuing a session, screenshot pruning and image release |
+| `igor/prompt-templates.test.ts`, `igor/images.test.ts` | Ported code against pi's compiled files (imported by path) |
+| `scripts/test-igor-tools.ts` | The built-in tools, including rg/fd against their fallbacks |
+| `scripts/test-igor-compaction.ts` | Token estimates, where the cut falls, split turns, repeated compaction, failures |
+| `scripts/test-igor-gateway.ts` | The gateway: providers from `ModelRuntime`, streaming over the socket, unknown tokens, reconnecting after a restart |
+| `scripts/test-igor-mcp.ts` | MCP: configuration and values, OAuth files, exposure and `tool_search`, results, resources, the sandbox, real stdio and HTTP servers |
+| `scripts/test-igor-process.ts` | Worker and gateway as real processes: gateway death and reconnect, restart, a crash mid-tool, aborts with pending permissions and in flight |
+| `igor/session-file.test.ts` | Session files under damage and growth (partial lines, long lines, reopening a session that never reached the disk); context files around the state directory; unreadable skills |
+| `igor/jsonl.test.ts` | Line splitting across chunks and in linear time; requests that time out |
+| `scripts/test-igor-terminal.ts` | Agent Terminal: stale sessions, abortable waits, background children, aborts by process group, a dead runner, a missing folder, moved files, `DISPLAY` |
+| `scripts/test-igor-requests.ts` | The HTTP requests sent to each vendor API, against requests recorded from pi (`scripts/fixtures/igor-requests/`) |
+| `scripts/test-igor-conformance.ts` | Events, session entries and history for `PLAN:` scenarios, against pi's (`scripts/fixtures/igor-conformance/`) |
+| `scripts/e2e-app.ts` (`npm run test:app`) | 18 scenarios through the registry, bridges, desktop and bwrap, against pi's results (`scripts/fixtures/igor-app/pi.json`); needs the Ubuntu packages, about a minute |
+
+Two files in `npm run test:agents` cover Igor from the server's side: `scripts/test-agent-lifecycle.ts` (a real registry with a stand-in worker, `scripts/fixtures/fake-igor-worker.mjs`: deleting while starting, stopping a group while a member starts, a crash mid-run, saving a key while a member waits, a second message right after the first) and `scripts/test-agent-boundary-tools.ts` (the ways around the boundary and the approval modes that review found).
+
+The last three in the table compare with results recorded from pi 1.5.2 before it was removed. They can't be re-recorded: after an intended change, check the difference and update the fixture by hand. A change to `igor/loop.ts` or `igor/session.ts` should keep `pi-parity` green.
+
+For manual runs, `npm run mock:llm -- --install` adds a scripted OpenAI-compatible model.
+- The prompt `演示` tours every tool.
+- `PLAN: [{"tool":"bash","args":{"command":"ls"}}, {"say":"done"}]` replays exact steps.
+
+## Extending Igor
+
+**A built-in tool.**
+1. Write `igor/tools/<name>.ts` returning a `ToolDef` with `access`, `approval`, `paths` (if it touches files) and `promptSnippet`.
+2. Add it to `createBuiltinTools`.
+3. Add its display to `lib/agent/tool-meta.ts`.
+4. The boundary checks file tools through `paths()`. Check `checkFileTool` covers the new tool's arguments.
+
+**A module.**
+1. Write a `ModuleFactory` in `igor/modules/`.
+2. Add it to the list in `worker.ts`. The order matters: `beforeToolCall` hooks run in it, and prompt sections follow it.
+3. Section names must match `[a-z][a-z0-9_-]*`.
+
+**A protocol command.**
+1. Add the type in `lib/agent/igor-protocol.ts` and a case in `worker.ts` `handle()`.
+2. Add the caller in `lib/agent/bridge.ts`.
+3. If the browser sends it, add it to `ClientMessage` in `lib/agent/protocol.ts` and to `parseClientMessage` in `agent-ws.ts`.
+
+**A server request.**
+1. Add it to `ServerRequest` / `ServerReply` in `lib/agent/approval-shared.ts` (dependency-free).
+2. Answer it in the registry's `serverRequest`.
+3. Call it with `host.server(request, fallback, signal)`, so it degrades when no server answers.
+
+Rules:
+- `igor/` is an ES module package and must not import Next or React. Shared code goes in dependency-free `lib/agent/*` or `lib/workspace/*` modules.
+- The model's prompts are in English; user-facing text is in Chinese.
+
+## Troubleshooting
+
+| Symptom | Where to look |
+|---|---|
+| "模型网关不可用" / "Model gateway service is temporarily unavailable" | The gateway's stderr in the server log; it restarts itself after 1 s and workers retry |
+| "没有可用的模型" | No model selected, or its provider has no credentials (settings page, `auth.json`, `models.json`) |
+| A change to `igor/*` doesn't show | The running worker keeps its code: restart the agent (the server for the gateway or `bridge.ts`) |
+| Commands don't run in the sandbox | `npm run desktop:doctor` (bwrap), and whether the agent's boundary is `off` |
+| An approval card stays open | The worker cancels its requests on abort, new session and exit; check the bridge log for a worker that exited |
+| The desktop turn never comes | Someone took over the desktop (`take_over`); hand it back, or abort the run |
+| `[igor] …` lines in the server log | The worker's stderr: uncaught errors, module errors, failed hides |

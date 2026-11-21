@@ -1,6 +1,6 @@
 /**
- * Agent configuration shared by the browser, the server and the pi
- * extension: the profile type, validation and the built-in templates.
+ * Agent configuration shared by the browser, the server and Igor: the
+ * profile type, validation and the built-in templates.
  * Client-safe: imports only other client-safe modules.
  */
 import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type BoundaryMode } from "../workspace/workspace-config";
@@ -24,7 +24,7 @@ export const TOOL_PRESETS = ["full", "terminal", "readonly"] as const;
 export type ToolPreset = (typeof TOOL_PRESETS)[number];
 
 /**
- * Which tools an agent gets. `full` passes no `--tools` flag: pi's default
+ * Which tools an agent gets. `full`: every tool, as pi's default
  * tools plus every extension tool, which is what the default agent has always had.
  */
 export type ToolSelection = { preset: ToolPreset } | { custom: string[] };
@@ -36,7 +36,7 @@ export const AGENT_COLORS = [
 
 /** pi's built-in tools an agent can be given (pi enables read, bash, edit and write by default). */
 export const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
-/** Tools registered by anywhere's pi extension (agent/tools.ts); only agents with a desktop have them. */
+/** Igor's desktop tools (igor/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
 ] as const;
@@ -49,13 +49,13 @@ export interface AgentProfile {
   name: string;
   description?: string;
   avatar?: { emoji?: string; color?: string };
-  /** Text added to (`append`) or replacing pi's base instructions (`replace`). */
+  /** Text added to (`append`) or replacing Igor's base instructions (`replace`). */
   instructions?: { mode: "append" | "replace"; text: string };
   thinking?: ThinkingLevel;
   tools?: ToolSelection;
   /** Skill names from the skill library (`<stateDir>/skills/<name>`). */
   skills?: string[];
-  /** Also load skills pi discovers on its own (its agent directory, ~/.agents/skills, …). Default true. */
+  /** Also load the installed skills (the Igor directory's skills/, ~/.agents/skills). Default true. */
   installedSkills?: boolean;
   /** Load AGENTS.md / CLAUDE.md from the working directory. Default true. */
   contextFiles?: boolean;
@@ -73,6 +73,10 @@ export interface AgentProfile {
   allowedApps?: string[];
   /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
+  /** Limits for one run; unset means none (Igor only). */
+  limits?: { maxTurnsPerRun?: number };
+  /** The MCP servers (names in Igor's mcp.json) the agent uses; unset: every enabled one, empty: none (Igor only). */
+  mcp?: { servers?: string[] };
   createdAt?: number;
 }
 
@@ -131,7 +135,7 @@ function line(value: unknown, max: number, field: string, required = false): str
 export function validateToolNames(names: unknown): string[] {
   if (!Array.isArray(names) || names.length > 64) throw new Error("工具列表无效。");
   const list = [...new Set(names.map((name) => (typeof name === "string" ? name.trim() : "")).filter(Boolean))];
-  // An empty allowlist would be read as "no flag"; never hand pi an empty --tools.
+  // An empty allowlist would be read as "no flag"; an agent would get no tools at all.
   if (!list.length) throw new Error("请至少选择一个工具。");
   for (const name of list) {
     if (!TOOL_NAME.test(name) || name.startsWith("+") || name.startsWith("-")) {
@@ -238,15 +242,38 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     profile.desktop = { mode: input.desktop.mode as DesktopMode };
   }
 
+  if (input.limits !== undefined && input.limits !== null) {
+    if (!isObject(input.limits)) throw new Error("运行限制无效。");
+    const turns = input.limits.maxTurnsPerRun;
+    if (turns !== undefined && turns !== null && turns !== "") {
+      if (!Number.isInteger(turns) || (turns as number) < 1 || (turns as number) > 10_000) throw new Error("每次运行的轮数上限需为 1 到 10000 的整数。");
+      profile.limits = { maxTurnsPerRun: turns as number };
+    }
+  }
+
+  if (input.mcp !== undefined && input.mcp !== null) {
+    if (!isObject(input.mcp)) throw new Error("MCP 设置无效。");
+    const servers = input.mcp.servers;
+    if (servers !== undefined && servers !== null) {
+      if (!Array.isArray(servers) || servers.length > 64) throw new Error("MCP 服务器列表无效。");
+      const names = [...new Set(servers)];
+      for (const name of names) {
+        if (typeof name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Error(`MCP 服务器名“${String(name)}”无效。`);
+      }
+      profile.mcp = { servers: names as string[] };
+    }
+  }
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
 
-/** Whether going from `before` to `after` changes how pi is started. */
+/** Whether going from `before` to `after` changes how the agent process is started. */
 export function needsRestart(before: AgentProfile, after: AgentProfile): boolean {
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
+    p.limits ?? null, p.mcp ?? null,
   ]);
   return launch(before) !== launch(after);
 }

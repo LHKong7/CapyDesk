@@ -1,0 +1,394 @@
+{
+  "provider": "capture-google",
+  "api": "google-generative-ai",
+  "identity": [
+    {
+      "user-agent": "pi/1.5.2 (<platform>)"
+    },
+    {
+      "user-agent": "pi/1.5.2 (<platform>)"
+    }
+  ],
+  "requests": [
+    {
+      "api": "google-generative-ai",
+      "method": "POST",
+      "path": "/google/v1beta/models/capture-model:streamGenerateContent?alt=sse",
+      "headers": {
+        "connection": "keep-alive",
+        "x-goog-api-client": "google-genai-sdk/2.21.0 gl-node/<masked>",
+        "content-type": "application/json",
+        "x-goog-api-key": "fake-key-capture-google",
+        "accept": "*/*",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "accept-encoding": "gzip, deflate"
+      },
+      "body": {
+        "contents": [
+          {
+            "parts": [
+              {
+                "text": "What is in this folder? The picture shows what I expect.\n\n[Image: original 48x24, displayed at 32x16. Multiply coordinates by 1.50 to map to original image.]"
+              },
+              {
+                "inlineData": {
+                  "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAAQACADAREAAhEBAxEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+y8O9PkrnjXOHDZj5m7ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfMt2Xh3p8lfFxrn8y4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5n//Z",
+                  "mimeType": "image/jpeg"
+                }
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "<masked>"
+            }
+          ],
+          "role": "user"
+        },
+        "tools": [
+          {
+            "functionDeclarations": [
+              {
+                "name": "read",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "path"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "offset": {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    "limit": {
+                      "type": "number",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "bash",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "command"
+                  ],
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "edit",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "edits"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "edits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "oldText",
+                          "newText"
+                        ],
+                        "properties": {
+                          "oldText": {
+                            "type": "string",
+                            "description": "<masked>"
+                          },
+                          "newText": {
+                            "type": "string",
+                            "description": "<masked>"
+                          }
+                        }
+                      },
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "write",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "content": {
+                      "type": "string",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "ls",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "limit": {
+                      "type": "number",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "generationConfig": {
+          "maxOutputTokens": 16384,
+          "thinkingConfig": {
+            "includeThoughts": true,
+            "thinkingBudget": -1
+          }
+        }
+      }
+    },
+    {
+      "api": "google-generative-ai",
+      "method": "POST",
+      "path": "/google/v1beta/models/capture-model:streamGenerateContent?alt=sse",
+      "headers": {
+        "connection": "keep-alive",
+        "x-goog-api-client": "google-genai-sdk/2.21.0 gl-node/<masked>",
+        "content-type": "application/json",
+        "x-goog-api-key": "fake-key-capture-google",
+        "accept": "*/*",
+        "accept-language": "*",
+        "sec-fetch-mode": "cors",
+        "accept-encoding": "gzip, deflate"
+      },
+      "body": {
+        "contents": [
+          {
+            "parts": [
+              {
+                "text": "What is in this folder? The picture shows what I expect.\n\n[Image: original 48x24, displayed at 32x16. Multiply coordinates by 1.50 to map to original image.]"
+              },
+              {
+                "inlineData": {
+                  "data": "/9j/4AAQSkZJRgABAgAAAQABAAD/wAARCAAQACADAREAAhEBAxEB/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDw+y8O9PkrnjXOHDZj5m7ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfMt2Xh3p8lfFxrn8y4bMfM3bLw70+SumNc9/DZj5m9ZeHenyV0xrnv4bMfM3bLw70+SumNc9/DZj5n//Z",
+                  "mimeType": "image/jpeg"
+                }
+              }
+            ],
+            "role": "user"
+          },
+          {
+            "parts": [
+              {
+                "text": "The user wants to see the files; listing them first.",
+                "thought": true,
+                "thoughtSignature": "c2lnbmF0dXJlLTE="
+              },
+              {
+                "text": "Let me look at the folder."
+              },
+              {
+                "functionCall": {
+                  "args": {},
+                  "name": "ls"
+                }
+              }
+            ],
+            "role": "model"
+          },
+          {
+            "parts": [
+              {
+                "functionResponse": {
+                  "name": "ls",
+                  "response": {
+                    "output": "notes.txt"
+                  }
+                }
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "<masked>"
+            }
+          ],
+          "role": "user"
+        },
+        "tools": [
+          {
+            "functionDeclarations": [
+              {
+                "name": "read",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "path"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "offset": {
+                      "type": "number",
+                      "description": "<masked>"
+                    },
+                    "limit": {
+                      "type": "number",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "bash",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "command"
+                  ],
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "edit",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "edits"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "edits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "oldText",
+                          "newText"
+                        ],
+                        "properties": {
+                          "oldText": {
+                            "type": "string",
+                            "description": "<masked>"
+                          },
+                          "newText": {
+                            "type": "string",
+                            "description": "<masked>"
+                          }
+                        }
+                      },
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "write",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "content": {
+                      "type": "string",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              },
+              {
+                "name": "ls",
+                "description": "<masked>",
+                "parametersJsonSchema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<masked>"
+                    },
+                    "limit": {
+                      "type": "number",
+                      "description": "<masked>"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "generationConfig": {
+          "maxOutputTokens": 16384,
+          "thinkingConfig": {
+            "includeThoughts": true,
+            "thinkingBudget": -1
+          }
+        }
+      }
+    }
+  ]
+}

@@ -71,6 +71,7 @@ try {
   // Next 16.4 supports route generation before a full external TypeScript check.
   // Separate processes release compiler memory before Turbopack is loaded.
   if (
+    (await run("Bundle Igor", [fileURLToPath(new URL("./build-igor.mjs", import.meta.url))])) &&
     (await run("Generate route types", [next, "typegen"])) &&
     (await run("Check TypeScript", [tsc, "--noEmit"]))
   ) {

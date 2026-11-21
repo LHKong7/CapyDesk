@@ -12,14 +12,26 @@ import os from "node:os";
 
 const MiB = 1024 * 1024;
 
-export const MEMORY_BUDGET = {
-  /** Operating system, the Next server and the default desktop. */
-  base: 1024 * MiB,
-  /** One pi Node process; grows with the session. */
-  agent: 300 * MiB,
+export interface MemoryBudget {
+  /** Operating system, the Next server and the default desktop (and Igor's model gateway). */
+  base: number;
+  /** One agent process. */
+  agent: number;
   /** An Openbox desktop with a browser. */
-  desktop: 512 * MiB,
+  desktop: number;
   /** Kept free on top of a new process's budget. */
+  margin: number;
+}
+
+/**
+ * The budgets (docs/agent-runtime-design.md, "实测内存"): an idle Igor process
+ * measured about 60 MB, and it keeps only the images the model still sees;
+ * the one model gateway, about 125 MB, counts in `base`.
+ */
+export const MEMORY_BUDGET: MemoryBudget = {
+  base: 1152 * MiB,
+  agent: 160 * MiB,
+  desktop: 512 * MiB,
   margin: 256 * MiB,
 };
 

@@ -1,6 +1,6 @@
 /**
  * Messages exchanged between the browser and the agent bridge over the
- * `/agent` WebSocket. Client-safe: type-only imports from pi.
+ * `/agent` WebSocket. Client-safe: type-only imports from pi-ai.
  */
 import type {
   ImageContent,
@@ -13,6 +13,7 @@ import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-confi
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-config";
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
+import type { LoginEvent, LoginPrompt } from "./igor-protocol";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -78,15 +79,14 @@ export interface ReviewRecord {
   reason?: string;
 }
 
-/** A pending question from the agent (approval prompt or generic dialog). */
+/** A pending question from the agent: an approval card (Igor's `permission` request). */
 export interface UIRequest {
   id: string;
-  method: "select" | "confirm" | "input" | "editor";
+  method: "select";
   title: string;
   message?: string;
   options?: string[];
-  placeholder?: string;
-  /** Present when this is a tool approval prompt from the anywhere extension. */
+  /** The tool call it asks about. */
   approval?: {
     toolCallId: string;
     toolName: string;
@@ -116,9 +116,9 @@ export interface AgentMeta {
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
   /** The agent's configuration. */
   profile?: AgentProfile;
-  /** Profile changes that take effect when the current run ends (pi restarts then). */
+  /** Profile changes that take effect when the current run ends (Igor restarts then). */
   pendingRestart?: boolean;
-  /** Tokens and cost of the current conversation (pi's session stats), updated after each run. */
+  /** Tokens and cost of the current conversation (Igor's `get_session_stats`), updated after each run. */
   usage?: AgentUsage;
   /** The latest run's changes, recorded as version snapshots ("撤销这一轮的修改"). */
   lastRun?: { at: number; changes: { workspaceId: string; workspaceName: string; commit: string; files: string[] }[] };
@@ -155,7 +155,7 @@ export interface AgentSummary {
   /** How it uses a desktop; `id` is the desktop it works on ("main" when shared, its own id when dedicated). */
   desktop: { mode: DesktopMode; id?: string };
   usage?: AgentUsage;
-  /** pi is running (or starting) and holding memory. */
+  /** The agent process is running (or starting) and holding memory. */
   running: boolean;
   pendingRestart: boolean;
   userControl: boolean;
@@ -287,7 +287,105 @@ export type ClientMessage =
   /** A .zip with one skill or a single SKILL.md, base64-encoded. */
   | { type: "upload_skill"; requestId: string; filename: string; data: string }
   | WorkspaceRequest
-  | GroupClientMessage;
+  | GroupClientMessage
+  | ProviderClientMessage
+  | McpClientMessage;
+
+/**
+ * Model providers, through the model gateway (pi's ModelRuntime). Requests
+ * with a requestId get a `reply`; a login's prompts and notices go to the tab
+ * that started it.
+ */
+export type ProviderClientMessage =
+  /** Reply `{ providers: ProviderInfo[] }`. */
+  | { type: "list_providers"; requestId: string }
+  /** Run the provider's own setup (`api_key`) or sign-in (`oauth`) flow; the reply comes when it is done. */
+  | { type: "provider_login"; requestId: string; loginId: string; providerId: string; authType: "api_key" | "oauth" }
+  | { type: "provider_login_answer"; loginId: string; promptId: string; value: string }
+  | { type: "provider_login_cancel"; loginId: string }
+  /** Remove the stored credential. Reply `{ providers }`. */
+  | { type: "provider_logout"; requestId: string; providerId: string };
+
+/**
+ * MCP servers in Igor's mcp.json, through the model gateway. Every request gets
+ * a `reply`. A sign-in's prompts and notices use the provider login messages
+ * (`provider_login_prompt`, …, answered with `provider_login_answer` and
+ * cancelled with `provider_login_cancel`): logins share one loginId space.
+ */
+export type McpClientMessage =
+  /** Reply `McpServerList`. */
+  | { type: "list_mcp_servers"; requestId: string }
+  /**
+   * Add or replace (`entry`) or remove (null) a server; other content of mcp.json
+   * is kept. Values shown masked (`MCP_MASKED_VALUE`) keep what is stored. Reply `McpServerList`.
+   */
+  | { type: "save_mcp_server"; requestId: string; name: string; entry: Record<string, unknown> | null }
+  /** OAuth sign-in to an HTTP server; the reply (`McpServerList`) comes when it is done. */
+  | { type: "mcp_login"; requestId: string; loginId: string; server: string }
+  /** Delete the stored OAuth credentials. Reply `McpServerList & { removed: boolean }`. */
+  | { type: "mcp_logout"; requestId: string; server: string }
+  /** Connect once and list the tools. Reply `McpTestResult`. */
+  | { type: "test_mcp_server"; requestId: string; server: string };
+
+/**
+ * How an MCP server's tools reach the model (pi's `exposure`): `direct` like
+ * built-in tools, `deferred` after `tool_search` finds them, `hidden` never.
+ * pi's default `codemode` has no code mode in Igor and works as `deferred`.
+ */
+export type McpExposure = "direct" | "deferred" | "codemode" | "hidden";
+/** Whether calls of an MCP tool go through the approval mode (`review`, the default) or never ask. */
+export type McpApproval = "never" | "review";
+
+/** Stored values the settings page does not get back (secrets in env, headers, oauth.clientSecret). */
+export const MCP_MASKED_VALUE = "••••••";
+
+/** An entry of Igor's mcp.json, as the settings page lists it (the model gateway's `mcp.list`). */
+export interface McpServerInfo {
+  name: string;
+  /** null: the entry is invalid (see `error`). */
+  transport: "stdio" | "http" | null;
+  enabled: boolean;
+  /** As configured; pi's default is `codemode`. */
+  exposure: McpExposure;
+  toolExposure?: Record<string, McpExposure>;
+  approval: McpApproval;
+  toolApproval?: Record<string, McpApproval>;
+  description?: string;
+  /** The command line, or the URL. */
+  summary: string;
+  /** The entry as written, with secret values masked; edit it and send it back with save_mcp_server. */
+  entry: Record<string, unknown>;
+  /** An HTTP server that signs in with OAuth (no Authorization header, no `auth.provider`). */
+  oauth: boolean;
+  /** OAuth credentials are stored for it. */
+  signedIn: boolean;
+  /** Uses the credentials of this model provider (`auth.provider`). */
+  authProvider?: string;
+  /** Why the entry is invalid. */
+  error?: string;
+}
+
+export interface McpServerList {
+  servers: McpServerInfo[];
+  /** Problems with the file itself (not valid JSON, …). */
+  errors: string[];
+  /** Where mcp.json is. */
+  path: string;
+}
+
+/** One connection attempt to a server from the settings page (`pi mcp list` for one server). */
+export interface McpTestResult {
+  ok: boolean;
+  tools: { name: string; description?: string; exposure: McpExposure; approval: McpApproval }[];
+  resources: boolean;
+  /** The first line of the server's instructions. */
+  instructions?: string;
+  error?: string;
+  /** It needs an OAuth sign-in. */
+  signIn?: boolean;
+  /** A stdio server was tested in a throwaway sandbox (false without bubblewrap, and for HTTP servers). */
+  sandboxed: boolean;
+}
 
 /** Agent Team groups. Requests with a requestId get a `reply`. */
 export type GroupClientMessage =
@@ -384,6 +482,12 @@ export type ServerMessage =
   | { type: "group_snapshot"; groupId: string; messages: GroupMessage[]; hasEarlier: boolean }
   /** A new message in the group this tab opened. */
   | { type: "group_message"; groupId: string; message: GroupMessage }
+  /** A provider login asks something (answer with provider_login_answer). */
+  | { type: "provider_login_prompt"; loginId: string; promptId: string; prompt: LoginPrompt }
+  /** A provider login's question is no longer needed (answered another way). */
+  | { type: "provider_login_prompt_closed"; loginId: string; promptId: string }
+  /** A provider login tells the user something (a link to open, a device code, progress). */
+  | { type: "provider_login_event"; loginId: string; event: LoginEvent }
   /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
   | { type: "reply"; requestId: string; error?: string; data?: unknown };
 

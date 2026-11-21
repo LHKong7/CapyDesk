@@ -1,5 +1,5 @@
 /**
- * Pure reducer that turns pi's streamed session events into a transcript.
+ * Pure reducer that turns the agent's streamed session events (pi's event shapes) into a transcript.
  * The bridge and the browser run the same code, so a browser that connects
  * mid-run receives the bridge's state and continues from there with the
  * live events.

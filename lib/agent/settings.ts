@@ -29,11 +29,44 @@ export function agentSettingsPath(stateDir = resolveStateDir()): string {
   return agentPaths(stateDir, DEFAULT_AGENT_ID).settingsFile;
 }
 
-/** pi's config directory (auth.json, models.json, sessions). Project-local by default. */
-export function piAgentDir(stateDir = resolveStateDir()): string {
-  return path.resolve(
-    /*turbopackIgnore: true*/ process.env.ANYWHERE_PI_AGENT_DIR ?? path.join(stateDir, "pi"),
-  );
+/**
+ * The Igor directory (docs/agent-runtime-design.md, "Igor 目录"): auth.json,
+ * models.json, settings.json, AGENTS.md, skills/, mcp.json and main's
+ * sessions. Project-local by default; ANYWHERE_IGOR_DIR (or the older
+ * ANYWHERE_PI_AGENT_DIR) moves it.
+ */
+export function igorDir(stateDir = resolveStateDir()): string {
+  const configured = process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR;
+  return path.resolve(/*turbopackIgnore: true*/ configured ?? path.join(stateDir, "igor"));
+}
+
+
+/**
+ * The first start after the switch to Igor: `<stateDir>/pi/` becomes
+ * `<stateDir>/igor/` (one rename, sessions included), and a `pi → igor`
+ * link stays so an older version still finds its files. Nothing happens
+ * when the directory is configured, already moved, or never existed.
+ * Returns whether it moved.
+ */
+export function migrateIgorDir(stateDir = resolveStateDir()): boolean {
+  if (process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR) return false;
+  const oldDir = path.join(stateDir, "pi");
+  const newDir = path.join(stateDir, "igor");
+  if (fs.existsSync(newDir)) return false;
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(oldDir);
+  } catch {
+    return false;
+  }
+  if (!stat.isDirectory()) return false;
+  fs.renameSync(oldDir, newDir);
+  try {
+    fs.symlinkSync("igor", oldDir, "dir");
+  } catch {
+    // The link only helps going back to an older version.
+  }
+  return true;
 }
 
 function readSettingsObject(file: string): Record<string, unknown> {
@@ -122,7 +155,7 @@ function writePrivateJson(file: string, value: JsonObject) {
 function literalApiKey(key: string) {
   const trimmed = key.trim();
   if (!trimmed) throw new Error("API Key 为空。");
-  // pi evaluates command prefixes and environment interpolation in auth.json.
+  // pi's ModelRuntime (in the model gateway) evaluates command prefixes and environment interpolation in auth.json.
   if (trimmed.startsWith("!")) throw new Error("API Key 不能以 ! 开头。");
   if ([...trimmed].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
     throw new Error("API Key 不能包含换行或控制字符。");
@@ -132,12 +165,12 @@ function literalApiKey(key: string) {
 
 /**
  * Store an API key in pi's auth.json (mode 0600). pi reads it on startup, so
- * the bridge restarts pi afterwards.
+ * the model gateway rereads it when told (`credentialsChanged`).
  */
 export function saveApiKey(provider: string, key: string, stateDir = resolveStateDir()) {
   validateProvider(provider);
   const literal = literalApiKey(key);
-  const file = path.join(piAgentDir(stateDir), "auth.json");
+  const file = path.join(igorDir(stateDir), "auth.json");
   const auth = readJsonObject(file);
   const previous = isObject(auth[provider]) && auth[provider].type === "api_key" ? auth[provider] : {};
   auth[provider] = { ...previous, type: "api_key", key: literal };
@@ -186,7 +219,7 @@ function normalizeCustomConfig(input: CustomProviderConfig): CustomProviderConfi
 /** Public configuration only: never return keys, headers, or arbitrary model fields to the browser. */
 export function readCustomProviders(stateDir = resolveStateDir()): CustomProviderConfig[] {
   try {
-    const dir = piAgentDir(stateDir);
+    const dir = igorDir(stateDir);
     const config = readJsonObject(path.join(dir, "models.json"));
     const auth = readJsonObject(path.join(dir, "auth.json"));
     if (!isObject(config.providers)) return [];
@@ -220,7 +253,7 @@ export function readCustomProviders(stateDir = resolveStateDir()): CustomProvide
     }
     return result;
   } catch {
-    return []; // pi reports invalid configuration; do not expose file contents in the UI.
+    return []; // the model gateway reports invalid configuration; do not expose file contents in the UI.
   }
 }
 
@@ -228,7 +261,7 @@ export function readCustomProviders(stateDir = resolveStateDir()): CustomProvide
 export function saveCustomProvider(input: CustomProviderInput, stateDir = resolveStateDir()): CustomProviderConfig {
   const { key, ...publicInput } = input;
   const config = normalizeCustomConfig(publicInput);
-  const dir = piAgentDir(stateDir);
+  const dir = igorDir(stateDir);
   const modelsFile = path.join(dir, "models.json");
   const authFile = path.join(dir, "auth.json");
   const models = readJsonObject(modelsFile);
@@ -272,7 +305,7 @@ export function saveCustomProvider(input: CustomProviderInput, stateDir = resolv
   if (!entry.baseUrl) entry.baseUrl = config.baseUrl;
   if (!entry.api) entry.api = config.api;
   entry.models = [...entries.filter((item) => item.id !== config.modelId), model];
-  // pi applies modelOverrides last. Keep UI-managed fields consistent with the effective model.
+  // pi's ModelRuntime applies modelOverrides last. Keep UI-managed fields consistent with the effective model.
   const overrides = isObject(entry.modelOverrides) ? entry.modelOverrides : {};
   const override = overrides[config.modelId];
   if (isObject(override)) {

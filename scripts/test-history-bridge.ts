@@ -6,22 +6,22 @@ import test, { type TestContext } from "node:test";
 
 import { AgentBridge, type AgentClient } from "../lib/agent/bridge";
 import { SessionHistory } from "../lib/agent/history-store";
-import type { PiProcess } from "../lib/agent/pi-process";
+import type { AgentProcess } from "../lib/agent/agent-process";
 import type { AgentMeta, HistoryPage, ServerMessage, TranscriptState } from "../lib/agent/protocol";
 
 type Json = Record<string, unknown>;
 interface Internals {
-  pi: PiProcess | null;
-  starting: Promise<PiProcess> | null;
+  agentProcess: AgentProcess | null;
+  starting: Promise<AgentProcess> | null;
   history: SessionHistory | null;
   clients: Set<AgentClient>;
   transcript: TranscriptState;
   meta: AgentMeta;
-  ensureStarted(): Promise<PiProcess>;
-  latestHistoryPage(pi: PiProcess, history: SessionHistory): Promise<HistoryPage>;
-  refreshFromPi(pi: PiProcess): Promise<void>;
+  ensureStarted(): Promise<AgentProcess>;
+  latestHistoryPage(agent: AgentProcess, history: SessionHistory): Promise<HistoryPage>;
+  refreshFromAgent(agent: AgentProcess): Promise<void>;
   refreshSettledHistory(): Promise<void>;
-  onPiEvent(event: Json): void;
+  onAgentEvent(event: Json): void;
 }
 
 function deferred<T>() {
@@ -34,8 +34,8 @@ function page(text: string): HistoryPage {
   return { messages: [{ id: text, role: "assistant", content: text }], reviews: {}, olderCursor: null };
 }
 
-function fakePi(send: (command: Json) => Promise<unknown>): PiProcess {
-  return { alive: true, send } as unknown as PiProcess;
+function fakePi(send: (command: Json) => Promise<unknown>): AgentProcess {
+  return { alive: true, send } as unknown as AgentProcess;
 }
 
 function client() {
@@ -72,35 +72,35 @@ test("latest history uses only a durable since cursor and the RPC's actual branc
   const file = await sessionFile(directory, "current");
   const history = new SessionHistory(file, "current");
   const requests: Json[] = [];
-  const pi = fakePi(async (command) => {
+  const agent = fakePi(async (command) => {
     requests.push(command);
     return { entries: [], leafId: null };
   });
-  assert.deepEqual(await internal.latestHistoryPage(pi, history), { messages: [], reviews: {}, olderCursor: null });
+  assert.deepEqual(await internal.latestHistoryPage(agent, history), { messages: [], reviews: {}, olderCursor: null });
   assert.deepEqual(requests, [{ type: "get_entries", since: "current-tail" }]);
 });
 
 test("new sessions with only in-memory setup metadata do not read a nonexistent file", async (t) => {
   const { internal, directory } = await setup(t);
   const history = new SessionHistory(path.join(directory, "not-created.jsonl"), "new");
-  const pi = fakePi(async (command) => {
+  const agent = fakePi(async (command) => {
     assert.deepEqual(command, { type: "get_entries" });
     return { entries: [{ type: "model_change", id: "setup", parentId: null }], leafId: "setup" };
   });
-  assert.deepEqual(await internal.latestHistoryPage(pi, history), { messages: [], reviews: {}, olderCursor: null });
+  assert.deepEqual(await internal.latestHistoryPage(agent, history), { messages: [], reviews: {}, olderCursor: null });
 });
 
 test("settled refresh never overwrites newer live events", async (t) => {
   const { internal } = await setup(t);
   const result = deferred<HistoryPage>();
-  internal.pi = fakePi(async () => ({}));
+  internal.agentProcess = fakePi(async () => ({}));
   internal.history = { epoch: "one" } as unknown as SessionHistory;
   internal.latestHistoryPage = () => result.promise;
   const observer = client();
   internal.clients.add(observer.client);
   const pending = internal.refreshSettledHistory();
-  internal.onPiEvent({ type: "agent_start" });
-  internal.onPiEvent({ type: "message_start", message: { role: "assistant", content: "live" } });
+  internal.onAgentEvent({ type: "agent_start" });
+  internal.onAgentEvent({ type: "message_start", message: { role: "assistant", content: "live" } });
   result.resolve(page("stale"));
   await pending;
   assert.equal(internal.transcript.messages[0].content, "live");
@@ -111,7 +111,7 @@ test("history requests are directed and limited per client, without changing the
   const { bridge, internal } = await setup(t);
   const first = deferred<HistoryPage>();
   let reads = 0;
-  internal.pi = fakePi(async () => ({}));
+  internal.agentProcess = fakePi(async () => ({}));
   internal.history = { epoch: "one", page: () => ++reads === 1 ? first.promise : Promise.resolve(page("other")) } as unknown as SessionHistory;
   const a = client();
   const b = client();
@@ -135,7 +135,7 @@ test("history requests are directed and limited per client, without changing the
 test("a history request finishing after a session switch returns only a directed error", async (t) => {
   const { bridge, internal } = await setup(t);
   const result = deferred<HistoryPage>();
-  internal.pi = fakePi(async () => ({}));
+  internal.agentProcess = fakePi(async () => ({}));
   internal.history = { epoch: "one", page: () => result.promise } as unknown as SessionHistory;
   const a = client();
   const b = client();
@@ -153,7 +153,7 @@ test("history I/O failures keep absolute session paths out of browser responses"
   const logs: string[] = [];
   const { bridge, internal } = await setup(t, (message) => logs.push(message));
   const privatePath = "/private/test-session/user/session.jsonl";
-  internal.pi = fakePi(async () => ({}));
+  internal.agentProcess = fakePi(async () => ({}));
   internal.history = { epoch: "one", page: async () => {
     throw new Error(`EACCES: permission denied, open '${privatePath}'`);
   } } as unknown as SessionHistory;
@@ -174,24 +174,24 @@ test("startup refresh cannot overwrite a prompt that starts while history is bei
   const file = await sessionFile(directory, "startup");
   const entered = deferred<void>();
   const entries = deferred<{ entries: Json[]; leafId: string }>();
-  const pi = fakePi(async (command) => {
+  const agent = fakePi(async (command) => {
     if (command.type === "get_state") return { sessionFile: file, sessionId: "startup" };
     if (command.type === "get_available_models") return { models: [] };
     if (command.type === "get_entries") { entered.resolve(); return entries.promise; }
     throw new Error(`Unexpected ${command.type}`);
   });
-  internal.pi = pi;
-  const pending = internal.refreshFromPi(pi);
+  internal.agentProcess = agent;
+  const pending = internal.refreshFromAgent(agent);
   await entered.promise;
-  internal.onPiEvent({ type: "agent_start" });
-  internal.onPiEvent({ type: "message_start", message: { role: "assistant", content: "new live answer" } });
+  internal.onAgentEvent({ type: "agent_start" });
+  internal.onAgentEvent({ type: "message_start", message: { role: "assistant", content: "new live answer" } });
   entries.resolve({ entries: [], leafId: "startup-tail" });
   await pending;
   assert.equal(internal.transcript.messages.at(-1)?.content, "new live answer");
   assert.notEqual(internal.transcript.openIndex, null);
 });
 
-test("a superseded pi refresh cannot install its old session under the new history epoch", async (t) => {
+test("a superseded agent refresh cannot install its old session under the new history epoch", async (t) => {
   const { internal, directory } = await setup(t);
   const oldFile = await sessionFile(directory, "old");
   const newFile = await sessionFile(directory, "new");
@@ -203,15 +203,15 @@ test("a superseded pi refresh cannot install its old session under the new histo
     entered.resolve();
     return oldEntries.promise;
   });
-  internal.pi = oldPi;
-  const oldRefresh = internal.refreshFromPi(oldPi);
+  internal.agentProcess = oldPi;
+  const oldRefresh = internal.refreshFromAgent(oldPi);
   await entered.promise;
   const newPi = fakePi(async (command) => command.type === "get_state"
     ? { sessionFile: newFile, sessionId: "new" }
     : command.type === "get_available_models" ? { models: [] }
     : { entries: [], leafId: "new-tail" });
-  internal.pi = newPi;
-  await internal.refreshFromPi(newPi);
+  internal.agentProcess = newPi;
+  await internal.refreshFromAgent(newPi);
   const newEpoch = internal.meta.history?.epoch;
   oldEntries.resolve({ entries: [], leafId: "old-tail" });
   await oldRefresh;
@@ -222,15 +222,15 @@ test("a superseded pi refresh cannot install its old session under the new histo
 
 test("ensureStarted waits for in-flight initialization even after the child is alive", async (t) => {
   const { internal } = await setup(t);
-  const startup = deferred<PiProcess>();
-  const pi = fakePi(async () => ({}));
-  internal.pi = pi;
+  const startup = deferred<AgentProcess>();
+  const agent = fakePi(async () => ({}));
+  internal.agentProcess = agent;
   internal.starting = startup.promise;
   let resolved = false;
   const pending = internal.ensureStarted().then(() => { resolved = true; });
   await new Promise<void>((done) => setImmediate(done));
   assert.equal(resolved, false);
-  startup.resolve(pi);
+  startup.resolve(agent);
   await pending;
   assert.equal(resolved, true);
 });

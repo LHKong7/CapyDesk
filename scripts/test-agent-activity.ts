@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { AgentTerminal } from "../agent/terminal";
+import { AgentTerminal } from "../igor/terminal";
 import type { AgentClient } from "../lib/agent/bridge";
 import { saveProfile } from "../lib/agent/profile-store";
 import type { ServerMessage } from "../lib/agent/protocol";
@@ -115,7 +115,7 @@ test("the Agent Terminal reports the files a command changed in the watched fold
   const socket = `anywhere-test-${process.pid}-w`;
   t.after(() => spawnSync("tmux", ["-L", socket, "kill-server"]));
   const changed: string[][] = [];
-  const terminal = new AgentTerminal(path.join(dir, "jobs"), path.join(import.meta.dirname, "..", "agent", "terminal-runner.sh"), {
+  const terminal = new AgentTerminal(path.join(dir, "jobs"), path.join(import.meta.dirname, "..", "igor", "terminal-runner.sh"), {
     socket, window: false, watch: [work], onChanged: (files) => changed.push(files),
   });
   await new Promise((resolve) => setTimeout(resolve, 20));

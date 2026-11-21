@@ -104,14 +104,25 @@ test("profiles: only launch settings need a restart", () => {
 });
 
 test("memory limits scale from a 2 GiB machine and can be overridden", () => {
-  assert.deepEqual(memoryLimits(2 * GiB, {}), { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 });
-  assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 10, maxDesktops: 4 });
+  assert.deepEqual(memoryLimits(2 * GiB, {}), { total: 2 * GiB, maxRunningAgents: 5, maxDesktops: 1 });
+  assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 5 });
   assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 16, maxDesktops: 8 });
   assert.equal(memoryLimits(0.5 * GiB, {}).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_RUNNING_AGENTS: "5" }).maxRunningAgents, 5);
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "2" }).maxDesktops, 2);
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "lots" }).maxDesktops, 0);
+  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "lots" }).maxDesktops, 1, "an invalid value keeps the computed limit");
+});
+
+test("registry: agents that exist when it starts get the model gateway too", async (t) => {
+  const dir = tempState(t);
+  saveProfile(dir, { id: "early", name: "Early", desktop: { mode: "none" }, createdAt: 1 });
+  const registry = new AgentRegistry({ stateDir: dir, limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  for (const id of ["main", "early"]) {
+    const bridge = registry.get(id) as unknown as { gateway?: unknown };
+    assert.equal(bridge.gateway, registry.gateway, `${id} has the gateway`);
+  }
 });
 
 test("profile store: main always exists; profiles share the settings file", (t) => {

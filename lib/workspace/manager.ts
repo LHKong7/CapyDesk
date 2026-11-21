@@ -419,7 +419,7 @@ export class WorkspaceManager {
   }
 
   /**
-   * The workspaces one agent works with when pi starts: the primary one
+   * The workspaces one agent works with when its process starts: the primary one
    * (its working directory, writable) and the extra ones. Missing ones are
    * skipped; without a usable primary workspace the agent works in home.
    */

@@ -1,16 +1,16 @@
 /**
- * AgentBridge — owns one agent's pi process and fans its state out to every
+ * AgentBridge — owns one agent's Igor process and fans its state out to every
  * connected browser tab.
  *
- *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ pi --mode rpc (+ agent/extension.ts)
+ *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ Igor (igor/worker.ts) ⇄ model gateway
  *
- * The bridge keeps a transcript built from pi's events (the same reducer the
- * browser uses), so a tab that connects mid-run gets a consistent snapshot.
+ * The bridge keeps a transcript built from the agent's events (the same
+ * reducer the browser uses), so a tab that connects mid-run gets a consistent
+ * snapshot.
  *
  * Each bridge runs the agent described by its profile (lib/agent/profile.ts);
  * without one it runs the default agent with anywhere's original file layout.
  */
-import fs from "node:fs";
 import os from "node:os";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -20,23 +20,23 @@ import { randomUUID } from "node:crypto";
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
 import {
-  APPROVAL_TITLE_PREFIX,
-  GROUP_SYNC_COMMAND,
   REVIEW_ENTRY_TYPE,
-  SERVER_TITLE_PREFIX,
   type ServerReply,
   type ServerRequest,
 } from "./approval-shared";
-import { PiProcess } from "./pi-process";
+import type { AgentProcess } from "./agent-process";
+import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
+import type { HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./igor-protocol";
+import { IgorProcess } from "./igor-process";
+import type { ModelGateway } from "./model-gateway";
+import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
 import { agentColor, desktopMode, needsRestart } from "./agent-config";
 import {
-  agentEnv,
   agentPaths,
-  buildPiArgs,
+  buildIgorConfig,
   defaultAgentProfile,
-  instructionsText,
   skillsDir,
   type AgentPaths,
   type AgentProfile,
@@ -57,7 +57,7 @@ import type {
   UIRequest,
 } from "./protocol";
 import {
-  piAgentDir,
+  igorDir,
   readAgentSettings,
   readCustomProviders,
   saveApiKey,
@@ -68,6 +68,7 @@ import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
+import { AdmitCancelled } from "../system/memory";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -83,20 +84,21 @@ interface BridgeOptions {
   log?: (message: string) => void;
   /** The agent to run; defaults to the default agent ("main"). */
   profile?: AgentProfile;
-  /** Called before pi starts; throws when the machine can't run another agent now. */
+  /** Called before the agent process starts; throws when the machine can't run another agent now. */
   admit?: () => Promise<void> | void;
   /** Called whenever the agent's summary may have changed. */
   onChange?: () => void;
   /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
   stateDir?: string;
-  /** Answers the extension's requests: the shared desktop (its turn, screenshots, launches) and its group. */
-  onServerRequest?: (request: ServerRequest) => Promise<ServerReply>;
-  /** The agent stopped working (its run ended, or pi stopped): it gives up its desktop turn. */
+  /** Answers the agent's requests to the server: the shared desktop (its turn, screenshots, launches) and its group. */
+  /** A server request from the agent; `signal` aborts when the agent withdraws it (host_cancel). */
+  onServerRequest?: (request: ServerRequest, signal?: AbortSignal) => Promise<ServerReply>;
+  /** The agent stopped working (its run ended, or its process stopped): it gives up its desktop turn. */
   onRunEnded?: () => void;
   /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
   prepareDesktop?: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   /**
-   * The workspaces the agent works with; the primary one is pi's working
+   * The workspaces the agent works with; the primary one is the agent's working
    * directory. Without it the agent works in `profile.cwd`, ANYWHERE_AGENT_CWD
    * or the home directory.
    */
@@ -106,12 +108,16 @@ interface BridgeOptions {
   /** For a member instance: the group it works in and the agent it is. */
   group?: BridgeGroup;
   /**
-   * The agent finished working (pi settled), with its last answer and what
+   * The agent finished working (its run settled), with its last answer and what
    * the run used (null when unknown); for group replies and round budgets.
    */
-  onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null }) => void;
+  onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null; error?: string }) => void;
   /** The agent started working (a run began). */
   onRunStarted?: () => void;
+  /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
+  onCredentialsSaved?: () => void | Promise<void>;
+  /** Igor's model gateway (needed when the agent runs on Igor). */
+  gateway?: ModelGateway;
 }
 
 export interface BridgeGroup {
@@ -119,9 +125,6 @@ export interface BridgeGroup {
   name: string;
   agentId: string;
 }
-
-/** The group sync command sent as an RPC prompt; pi runs extension commands at once, even mid-run. */
-const GROUP_SYNC_PROMPT = `/${GROUP_SYNC_COMMAND}`;
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
 const STEP_ARG_CHARS = 200;
@@ -138,13 +141,25 @@ export class AgentBridge {
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
   private readonly onSettled?: BridgeOptions["onSettled"];
   private readonly onRunStarted?: () => void;
+  private readonly onCredentialsSaved?: () => void | Promise<void>;
+  private readonly gateway?: ModelGateway;
+  /** This agent's token at the model gateway (Igor), revoked when the process ends. */
+  private gatewayToken: string | null = null;
   private _group: BridgeGroup | undefined;
   /** The session's totals when last read: a run's usage is the difference. */
   private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
-  private pi: PiProcess | null = null;
-  private starting: Promise<PiProcess> | null = null;
+  private agentProcess: AgentProcess | null = null;
+  private starting: Promise<AgentProcess> | null = null;
+  /** Deleted (or the server stopping): no start may finish. */
+  private disposed = false;
+  /** Runs settled so far: a prompt's "started" counts only if its run hasn't already settled. */
+  private settledRuns = 0;
+  /** Server requests being answered, by request id, so the agent can withdraw one. */
+  private readonly serverRequests = new Map<string, AbortController>();
+  /** Open permission requests: the option labels shown and the choices they stand for. */
+  private permissionOptions = new Map<string, { labels: string[]; choices: PermissionChoice[] }>();
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
@@ -166,6 +181,8 @@ export class AgentBridge {
     this._group = options.group;
     this.onSettled = options.onSettled;
     this.onRunStarted = options.onRunStarted;
+    this.onCredentialsSaved = options.onCredentialsSaved;
+    this.gateway = options.gateway;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -195,7 +212,7 @@ export class AgentBridge {
   addClient(client: AgentClient): () => void {
     this.clients.add(client);
     client.send({ type: "snapshot", snapshot: this.snapshot() });
-    // Start pi in the background so the model list is ready for the UI.
+    // Start the agent process in the background so the model list is ready for the UI.
     this.ensureStarted().catch(() => {
       /* reported through meta.status/error */
     });
@@ -235,9 +252,9 @@ export class AgentBridge {
     return this._group?.agentId ?? this._profile.id;
   }
 
-  /** pi is running or starting (and holding memory). */
+  /** The agent process is running or starting (and holding memory). */
   get processAlive(): boolean {
-    return Boolean(this.pi?.alive || this.starting);
+    return Boolean(this.agentProcess?.alive || this.starting);
   }
 
   get status() {
@@ -300,7 +317,7 @@ export class AgentBridge {
   }
 
   /**
-   * Apply an edited profile. Changes to how pi starts restart it right away
+   * Apply an edited profile. Changes to how the agent starts restart it right away
    * when idle (keeping the conversation), or once the current run ends.
    */
   async updateProfile(profile: AgentProfile) {
@@ -312,7 +329,7 @@ export class AgentBridge {
   }
 
   /**
-   * Restart pi so it picks up changed settings or skills, keeping the
+   * Restart the agent process so it picks up changed settings or skills, keeping the
    * conversation: right away when idle, otherwise once the current run ends.
    */
   async requestRestart() {
@@ -320,19 +337,43 @@ export class AgentBridge {
     if (this.meta.status === "running" || this.hasPendingRequests) {
       this.setMeta({ pendingRestart: true });
     } else {
-      await this.restartPi();
+      await this.restartAgent();
     }
   }
 
-  /** Stop pi to free memory if the agent is idle. The conversation resumes on the next message. */
+  /**
+   * Stored credentials changed (a provider login, a saved key): pick up the
+   * new model list; a stopped agent gets it when it starts.
+   */
+  async credentialsChanged() {
+    // Igor asks the gateway for models on every request: refresh the list, no restart needed.
+    // A start in progress (perhaps waiting for a run slot) is not waited for: it refreshes once up.
+    if (this.starting) {
+      void this.starting.then((agent) => this.refreshModels(agent)).catch(() => {});
+      return;
+    }
+    const agent = this.agentProcess;
+    if (agent?.alive) await this.refreshModels(agent);
+  }
+
+  private async refreshModels(agent: AgentProcess) {
+    const { models } = await agent.send<{ models: Json[] }>({ type: "get_available_models" });
+    if (this.agentProcess !== agent) return;
+    const modelRefs = (models ?? []).map(toModelRef);
+    this.setMeta({ models: modelRefs, configuredProviders: [...new Set(modelRefs.map((m) => m.provider))] });
+    if (!this.meta.model) await this.applySavedModel(agent);
+  }
+
+  /** Stop the agent process to free memory if the agent is idle. The conversation resumes on the next message. */
   async stopIfIdle(): Promise<boolean> {
-    if (!this.pi || this.starting || this.meta.status !== "idle" || this.hasPendingRequests) return false;
-    const pi = this.pi;
-    this.pi = null;
-    await pi.stop();
+    if (!this.agentProcess || this.starting || this.meta.status !== "idle" || this.hasPendingRequests) return false;
+    const agent = this.agentProcess;
+    this.agentProcess = null;
+    await agent.stop();
+    this.revokeToken();
     this.onRunEnded?.();
     this.setMeta({ status: "stopped" });
-    this.log(`pi agent ${this.id} stopped to free memory`);
+    this.log(`agent ${this.id} stopped to free memory`);
     return true;
   }
 
@@ -357,90 +398,97 @@ export class AgentBridge {
   }
 
   // -------------------------------------------------------------------------
-  // pi process lifecycle
+  // Agent process lifecycle
   // -------------------------------------------------------------------------
 
-  private ensureStarted(): Promise<PiProcess> {
+  private ensureStarted(): Promise<AgentProcess> {
+    if (this.disposed) return Promise.reject(new AdmitCancelled("这个 agent 已不存在。"));
     if (this.starting) return this.starting;
-    if (this.pi?.alive) return Promise.resolve(this.pi);
+    if (this.agentProcess?.alive) return Promise.resolve(this.agentProcess);
     if (!this.starting) {
-      this.starting = this.startPi().finally(() => {
+      this.starting = this.startAgent().finally(() => {
         this.starting = null;
       });
     }
     return this.starting;
   }
 
-  private async startPi(): Promise<PiProcess> {
+  private async startAgent(): Promise<AgentProcess> {
     this.setMeta({ status: "starting", error: undefined, pendingRestart: undefined });
+    // The agent may be deleted (shutdown) while it starts: then nothing more starts.
+    const stillWanted = () => {
+      if (this.disposed) throw new AdmitCancelled("这个 agent 已不存在。");
+    };
     try {
       await this.admit?.();
+      stillWanted();
       const { stateDir, paths, profile } = this;
       // The desktop the agent works on (shared or its own) must be up first.
       const desktop = await this.prepareDesktop(profile);
+      stillWanted();
       const display = desktop?.state?.display;
       if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
-      this.writeInstructions();
-      // Reopen the conversation after a restart; otherwise continue the latest one.
-      const args = buildPiArgs({
-        extensionPath: path.join(process.cwd(), "agent", "extension.ts"),
-        profile,
-        paths,
-        skillsDir: skillsDir(stateDir),
-        sessionFile: this.sessionFile,
-      });
-
       const workspaces = this.launchWorkspaces?.(profile);
       const primary = workspaces?.find((workspace) => workspace.primary);
+      const cwd = primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir();
       const boundary = profile.boundary ?? "off";
-      // Sandboxed commands get their own /tmp and (strict) home next to the agent's other files.
-      const sandboxBase = path.dirname(paths.instructionsFile);
-      if (boundary !== "off") {
-        for (const dir of ["tmp", "home"]) fs.mkdirSync(path.join(sandboxBase, dir), { recursive: true, mode: 0o700 });
-      }
-      const pi = new PiProcess({
-        cwd: primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir(),
-        args,
-        env: {
-          // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
-          ...withUtf8Locale({ ...process.env }),
-          NODE_ENV: undefined,
-          // No DISPLAY at all without a desktop, not even one inherited from the server.
-          DISPLAY: display === undefined ? undefined : `:${display}`,
-          PI_CODING_AGENT_DIR: piAgentDir(stateDir),
-          ANYWHERE_STATE_DIR: stateDir,
-          ...agentEnv(profile, paths, this._group),
-          ...(workspaces ? { ANYWHERE_AGENT_WORKSPACES: JSON.stringify(workspaces) } : {}),
-          ANYWHERE_AGENT_BOUNDARY: boundary,
-          ANYWHERE_AGENT_ALLOWED_APPS: (profile.allowedApps ?? []).join(","),
-          ANYWHERE_AGENT_SANDBOX: boundary !== "off" && sandboxAvailable() ? "1" : "0",
-          ANYWHERE_AGENT_TMP: path.join(sandboxBase, "tmp"),
-          ANYWHERE_AGENT_HOME: path.join(sandboxBase, "home"),
-        },
-      });
-      pi.on("event", (event) => { if (this.pi === pi) this.onPiEvent(event); });
-      pi.on("ui_request", (request) => { if (this.pi === pi) this.onUIRequest(request); });
-      pi.on("exit", (exit) => this.onPiExit(pi, exit.stderr, exit.code));
-      pi.start();
-      this.pi = pi;
+      const baseEnv = {
+        // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
+        ...withUtf8Locale({ ...process.env }),
+        NODE_ENV: undefined,
+        // No DISPLAY at all without a desktop, not even one inherited from the server.
+        DISPLAY: display === undefined ? undefined : `:${display}`,
+      };
 
-      await this.refreshFromPi(pi);
-      await this.applySavedModel(pi);
+      if (!this.gateway) throw new Error("模型网关不可用。");
+      this.revokeToken();
+      const token = await this.gateway.issueToken(profile.id, this._group?.id, profile.mcp?.servers);
+      this.gatewayToken = token;
+      stillWanted();
+      const agent: AgentProcess = new IgorProcess({
+        cwd,
+        env: baseEnv,
+        config: buildIgorConfig({
+          profile,
+          paths,
+          stateDir,
+          igorDir: igorDir(stateDir),
+          skillsDir: skillsDir(stateDir),
+          cwd,
+          workspaces: workspaces ?? [],
+          sandbox: boundary !== "off" && sandboxAvailable(),
+          display,
+          group: this._group,
+          sessionFile: this.sessionFile,
+          gateway: { socket: this.gateway.socket, token },
+          terminalRunner: path.join(process.cwd(), "igor", "terminal-runner.sh"),
+        }),
+      });
+      agent.on("event", (event) => { if (this.agentProcess === agent) this.onAgentEvent(event); });
+      agent.on("host_request", (record) => { if (this.agentProcess === agent) this.onHostRequest(record); });
+      agent.on("exit", (exit) => this.onAgentExit(agent, exit.stderr, exit.code));
+      this.agentProcess = agent;
+      await agent.start();
+      stillWanted();
+
+      await this.refreshFromAgent(agent);
+      await this.applySavedModel(agent);
       void this.refreshUsage();
       this.setMeta({ status: "idle" });
-      this.log(`pi agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
-      return pi;
+      this.log(`agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
+      return agent;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const failed = this.pi;
-      // Detach first so onPiExit doesn't replace this error with "exited unexpectedly".
-      this.pi = null;
+      const failed = this.agentProcess;
+      // Detach first so onAgentExit doesn't replace this error with "exited unexpectedly".
+      this.agentProcess = null;
       const stderr = failed?.getStderr();
       // Waiting for a run slot was cancelled (its group was stopped): not an error.
       const cancelled = err instanceof Error && err.name === "AdmitCancelled";
       this.setMeta(cancelled ? { status: "stopped", error: undefined } : { status: "error", error: stderr ? `${message}\n${stderr}` : message });
       await failed?.stop();
+      this.revokeToken();
       throw err;
     }
   }
@@ -448,14 +496,14 @@ export class AgentBridge {
   /**
    * Tokens and cost of the current conversation, for the agent list. Returns
    * what was used since the last read (one run, when read as it settles):
-   * pi's totals cover the whole session, so a new session counts from zero.
+   * the agent's totals cover the whole session, so a new session counts from zero.
    */
   private async refreshUsage(): Promise<RunUsage | null> {
-    const pi = this.pi;
-    if (!pi) return null;
+    const agent = this.agentProcess;
+    if (!agent) return null;
     try {
-      const stats = await pi.send<Json>({ type: "get_session_stats" });
-      if (this.pi !== pi) return null;
+      const stats = await agent.send<Json>({ type: "get_session_stats" });
+      if (this.agentProcess !== agent) return null;
       const total = (stats.tokens as Json | undefined)?.total;
       const percent = (stats.contextUsage as Json | undefined)?.percent;
       const tokens = typeof total === "number" ? total : 0;
@@ -473,56 +521,65 @@ export class AgentBridge {
     }
   }
 
-  /**
-   * pi reads `--system-prompt`/`--append-system-prompt` paths that don't exist
-   * as literal text, so the file must be in place before pi starts.
-   */
-  private writeInstructions() {
-    const text = instructionsText(this.profile);
-    if (!text) return;
-    const file = this.paths.instructionsFile;
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(`${file}.tmp`, `${text}\n`, { mode: 0o600 });
-    fs.renameSync(`${file}.tmp`, file);
+  /** Give up this agent's gateway token (its Igor process ended). */
+  private revokeToken() {
+    if (this.gatewayToken) this.gateway?.revokeToken(this.gatewayToken);
+    this.gatewayToken = null;
   }
 
-  private onPiExit(pi: PiProcess, stderr: string, code: number | null) {
-    if (this.pi !== pi) return; // An intentional restart.
-    this.pi = null;
-    this.onRunEnded?.();
-    this.log(`pi agent exited (code ${code})`);
+  private onAgentExit(agent: AgentProcess, stderr: string, code: number | null) {
+    if (this.agentProcess !== agent) return; // An intentional restart.
+    this.agentProcess = null;
+    this.revokeToken();
+    const running = this.meta.status === "running";
+    this.log(`agent ${this.id} exited (code ${code})`);
     this.setMeta({
       status: "error",
       error: `Agent 进程意外退出。${stderr ? `\n${stderr}` : ""}`,
       pendingRequests: [],
     });
+    // Last: a group may start this member's next request right away.
+    this.endInterruptedRun(running, "Agent 进程意外退出");
   }
 
-  private async restartPi() {
+  /**
+   * The process went away during a run (it exited, or was restarted or
+   * stopped): the run is over, though no `agent_settled` will say so. Its
+   * changes become a version, and a group hears that no answer is coming.
+   */
+  private endInterruptedRun(running: boolean, error: string) {
+    this.onRunEnded?.();
+    if (running) this.onSettled?.({ aborted: true, text: null, usage: null, error });
+  }
+
+  private async restartAgent() {
     while (this.starting) await this.starting;
+    const old = this.agentProcess;
+    const running = Boolean(old) && this.meta.status === "running";
+    this.agentProcess = null;
     // Mark the whole restart busy, including the time spent stopping the old process.
     this.setMeta({ status: "starting", error: undefined });
-    const old = this.pi;
-    this.pi = null;
     this.starting = (async () => {
       await old?.stop();
-      return this.startPi();
+      return this.startAgent();
     })().finally(() => { this.starting = null; });
+    // After the restart holds `starting`, so a group's next request waits for it instead of starting another process.
+    if (old) this.endInterruptedRun(running, "Agent 被重新启动");
     await this.starting;
   }
 
-  /** Pull state, models and messages from pi and push a fresh snapshot. */
-  private async refreshFromPi(pi: PiProcess) {
+  /** Pull state, models and messages from agent and push a fresh snapshot. */
+  private async refreshFromAgent(agent: AgentProcess) {
     const refresh = ++this.refreshRevision;
     const revision = this.eventRevision;
-    const state = await pi.send<Json>({ type: "get_state" }, 30_000);
-    const { models } = await pi.send<{ models: Json[] }>({ type: "get_available_models" });
+    const state = await agent.send<Json>({ type: "get_state" }, 30_000);
+    const { models } = await agent.send<{ models: Json[] }>({ type: "get_available_models" });
 
     const sessionFile = typeof state.sessionFile === "string" ? state.sessionFile : undefined;
     const sessionId = typeof state.sessionId === "string" ? state.sessionId : undefined;
     const history = sessionFile && sessionId ? new SessionHistory(sessionFile, sessionId) : null;
-    const page = history ? await this.latestHistoryPage(pi, history) : emptyHistoryPage();
-    if (this.pi !== pi || this.refreshRevision !== refresh) return;
+    const page = history ? await this.latestHistoryPage(agent, history) : emptyHistoryPage();
+    if (this.agentProcess !== agent || this.refreshRevision !== refresh) return;
     this.sessionFile = sessionFile;
     this.history = history;
     const modelRefs = (models ?? []).map(toModelRef);
@@ -548,11 +605,11 @@ export class AgentBridge {
     return { ...page, messages: page.messages.map((message) => this.media.projectMessage(message)) };
   }
 
-  private async latestHistoryPage(pi: PiProcess, history: SessionHistory): Promise<HistoryPage> {
+  private async latestHistoryPage(agent: AgentProcess, history: SessionHistory): Promise<HistoryPage> {
     const since = await history.lastEntryId();
     // A durable cursor avoids serializing all prior messages/images just to
     // discover the current branch. This RPC is also a persistence barrier.
-    const result = await pi.send<{ entries: Json[]; leafId: string | null }>({
+    const result = await agent.send<{ entries: Json[]; leafId: string | null }>({
       type: "get_entries", ...(since ? { since } : {}),
     });
     if (!since && !result.entries.some((entry) => entry.type === "message" || entry.type === "custom_message")) {
@@ -562,15 +619,15 @@ export class AgentBridge {
   }
 
   private async refreshSettledHistory() {
-    const pi = this.pi;
+    const agent = this.agentProcess;
     const history = this.history;
     const revision = this.eventRevision;
-    if (!pi || !history || this.starting || this.meta.status !== "idle") return;
+    if (!agent || !history || this.starting || this.meta.status !== "idle") return;
     try {
-      const page = await this.latestHistoryPage(pi, history);
+      const page = await this.latestHistoryPage(agent, history);
       // A new prompt/session can start while disk I/O is pending. Never replace
       // its live deltas with a snapshot from an earlier revision.
-      if (this.pi !== pi || this.history !== history || revision !== this.eventRevision || this.meta.status !== "idle") return;
+      if (this.agentProcess !== agent || this.history !== history || revision !== this.eventRevision || this.meta.status !== "idle") return;
       this.transcript = transcriptFromMessages(page.messages);
       this.meta = { ...this.meta, reviews: page.reviews, history: { epoch: history.epoch, hasEarlier: Boolean(page.olderCursor) } };
       this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
@@ -594,13 +651,13 @@ export class AgentBridge {
     if (entries.length !== Object.keys(this.meta.reviews).length) this.setMeta({ reviews: Object.fromEntries(entries) });
   }
 
-  private async applySavedModel(pi: PiProcess) {
+  private async applySavedModel(agent: AgentProcess) {
     const saved = readAgentSettings(this.paths.settingsFile).model;
     if (!saved) return;
     if (this.meta.model?.provider === saved.provider && this.meta.model.id === saved.id) return;
     if (!this.meta.models.some((m) => m.provider === saved.provider && m.id === saved.id)) return;
     try {
-      const model = await pi.send<Json>({
+      const model = await agent.send<Json>({
         type: "set_model",
         provider: saved.provider,
         modelId: saved.id,
@@ -613,10 +670,10 @@ export class AgentBridge {
   }
 
   // -------------------------------------------------------------------------
-  // Events from pi
+  // Events from agent
   // -------------------------------------------------------------------------
 
-  private onPiEvent(event: Json) {
+  private onAgentEvent(event: Json) {
     this.eventRevision++;
     this.lastActiveAt = Date.now();
     const type = event.type as string;
@@ -645,6 +702,7 @@ export class AgentBridge {
         }
         break;
       case "agent_settled":
+        this.settledRuns++;
         this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
         break;
       case "queue_update":
@@ -660,9 +718,19 @@ export class AgentBridge {
         if (review) this.setMeta({ reviews: { ...this.meta.reviews, [review.toolCallId]: review } });
         break;
       }
-      case "extension_error":
-        this.notify("error", `扩展出错（${event.event}）：${event.error}`);
+      case "module_error":
+        this.notify("error", `Igor 模块出错（${event.mod}）：${event.error}`);
         break;
+      case "host_request_cancelled":
+        this.dropRequest(String(event.id));
+        // A server request it no longer waits for (e.g. a desktop turn a note gave up on).
+        this.serverRequests.get(String(event.id))?.abort();
+        break;
+      case "notice": {
+        const level = event.level === "error" || event.level === "warning" ? event.level : "info";
+        this.notify(level, String(event.message ?? ""));
+        break;
+      }
       case "auto_retry_start":
         this.notify("warning", `模型请求失败，正在重试：${event.errorMessage}`);
         break;
@@ -673,9 +741,13 @@ export class AgentBridge {
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
       this.onRunEnded?.();
+      if ((event.report as RunReport | undefined)?.stopReason === "max_turns") {
+        const limit = this.profile.limits?.maxTurnsPerRun;
+        this.notify("warning", `已达到每次运行最多 ${limit ?? ""} 轮的上限，Agent 先停下了。发一句“继续”可以让它接着做。`);
+      }
       this.reportSettled(Boolean(event.aborted));
       if (this.meta.pendingRestart) {
-        this.restartPi().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
+        this.restartAgent().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
       } else {
         void this.refreshSettledHistory();
       }
@@ -703,103 +775,141 @@ export class AgentBridge {
    * run used. Both asked right away, before any later prompt can start a new run.
    */
   private reportSettled(aborted: boolean) {
-    const { onSettled, pi } = this;
+    const { onSettled, agentProcess: agent } = this;
     const usage = this.refreshUsage();
-    if (!onSettled || !pi) return;
-    const text = pi.send<{ text?: string | null }>({ type: "get_last_assistant_text" })
+    if (!onSettled || !agent) return;
+    const text = agent.send<{ text?: string | null }>({ type: "get_last_assistant_text" })
       .then((data) => (typeof data?.text === "string" ? data.text : null))
       .catch(() => lastAssistantText(this.transcript.messages));
     void Promise.all([text, usage]).then(([text, usage]) => onSettled({ aborted, text, usage }));
   }
 
   /**
-   * Group delivery: the extension pulls the group messages waiting for this
-   * member into its session (as context, or asking it to answer), then the
-   * user's own message follows as a real prompt, after any current work.
+   * Group delivery: the group messages waiting for this member go into its
+   * session (as context, or asking it to answer: `inject`), then the user's
+   * own message follows as a real prompt, after any current work.
    */
-  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }) {
+  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget, current: () => boolean = () => true) {
     this.lastActiveAt = Date.now();
-    const pi = await this.ensureStarted();
-    await pi.send({ type: "prompt", message: GROUP_SYNC_PROMPT });
-    if (prompt) await this.handle({ type: "prompt", text: prompt.text, images: prompt.images, behavior: "followUp" });
+    const agent = await this.ensureStarted();
+    // The group may have been stopped (or this member removed) while it started: nothing to deliver then.
+    if (!current()) return;
+    const reply = (await this.onServerRequest?.({ op: "group_sync" })) as GroupReply | undefined;
+    if (!current()) return;
+    if (reply?.ok && "content" in reply && reply.content) {
+      await agent.send({
+        type: "inject",
+        messages: [{ customType: GROUP_MESSAGE_TYPE, content: reply.content, display: true, details: reply.details }],
+        deliver: reply.trigger ? "followUp" : "context",
+        ...(budget ? { budget } : {}),
+      });
+    }
+    if (prompt) await this.sendPrompt(prompt.text, prompt.images, "followUp", budget);
+  }
+
+  /**
+   * A user prompt: steered into or queued after current work (`behavior`).
+   * A budget (a group round's remainder) only reaches Igor; agent has none.
+   */
+  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", budget?: RunBudget) {
+    const text = rawText.trim();
+    if (!text && !images?.length) return;
+    const agent = await this.ensureStarted();
+    if (this.meta.userControl) {
+      this.interruptedByTakeOver = false;
+      this.setMeta({ userControl: false });
+    }
+    const settled = this.settledRuns;
+    // Always say how to queue it: the agent may already be working before this side has heard
+    // (agent_start comes after compaction and setup); Igor ignores it when idle.
+    const reply = await agent.send<{ disposition?: string }>({
+      type: "prompt",
+      message: text,
+      images,
+      streamingBehavior: behavior,
+      ...(budget ? { budget } : {}),
+    });
+    // A run started: working from now on, not from its first event (unless it already settled).
+    if (reply?.disposition === "started" && this.agentProcess === agent && !this.starting
+      && this.settledRuns === settled && this.meta.status !== "running") {
+      this.setMeta({ status: "running" });
+      this.onRunStarted?.();
+    }
   }
 
   /** Stop the current work and drop queued messages (the group was stopped). */
   async stopWork() {
     this.cancelPendingRequests();
-    const pi = this.pi;
-    if (!pi?.alive) return;
-    await pi.send({ type: "clear_queue" }).catch(() => {});
-    if (this.meta.status === "running") await pi.send({ type: "abort" }).catch(() => {});
+    const agent = this.agentProcess;
+    if (!agent?.alive) return;
+    await agent.send({ type: "clear_queue" }).catch(() => {});
+    if (this.meta.status === "running") await agent.send({ type: "abort" }).catch(() => {});
   }
 
-  private onUIRequest(request: Json) {
-    const id = String(request.id);
-    const method = request.method as string;
-    const rawTitle = String(request.title ?? "");
-    if (method === "input" && rawTitle.startsWith(SERVER_TITLE_PREFIX)) {
-      void this.answerServerRequest(id, rawTitle.slice(SERVER_TITLE_PREFIX.length));
+  /** A request from the agent: a permission card, or a question for the registry. */
+  private onHostRequest({ id, request }: HostRequestRecord) {
+    if (request.kind === "server") {
+      void this.answerServerRequest(id, request.request);
       return;
     }
-
-    if (method === "notify") {
-      const level = request.notifyType === "error" || request.notifyType === "warning"
-        ? request.notifyType
-        : "info";
-      this.notify(level, String(request.message ?? ""));
-      return;
-    }
-    if (!["select", "confirm", "input", "editor"].includes(method)) return; // TUI-only widgets.
-
-    const title = String(request.title ?? "");
-    const ui: UIRequest = {
-      id,
-      method: method as UIRequest["method"],
-      title,
-      message: typeof request.message === "string" ? request.message : undefined,
-      options: Array.isArray(request.options) ? request.options.map(String) : undefined,
-      placeholder: typeof request.placeholder === "string" ? request.placeholder : undefined,
-    };
-    if (title.startsWith(APPROVAL_TITLE_PREFIX)) {
-      try {
-        const info = JSON.parse(title.slice(APPROVAL_TITLE_PREFIX.length));
-        ui.title = String(info.title ?? "Approve this action?");
-        ui.approval = {
-          toolCallId: String(info.toolCallId),
-          toolName: String(info.toolName),
-          args: this.transcript.tools[info.toolCallId]?.args ?? info.args ?? {},
-        };
-      } catch {
-        /* show as a plain dialog */
-      }
-    }
-    this.setMeta({ pendingRequests: [...this.meta.pendingRequests, ui] });
-
-    if (typeof request.timeout === "number") {
-      // pi resolves timed-out dialogs itself; just drop ours.
-      setTimeout(() => this.dropRequest(id), request.timeout);
+    if (request.kind === "permission") {
+      // The session grant covers the whole tool, so name the tool, not this call ("点击", not "双击").
+      const { label } = describeTool(request.toolName);
+      const labels = request.choices.map((choice) =>
+        choice === "allow" ? "允许" : choice === "deny" ? "拒绝" : `本次会话都允许「${label}」`);
+      this.permissionOptions.set(id, { labels, choices: request.choices });
+      const ui: UIRequest = {
+        id,
+        method: "select",
+        title: request.title,
+        options: labels,
+        approval: {
+          toolCallId: request.toolCallId,
+          toolName: request.toolName,
+          args: this.transcript.tools[request.toolCallId]?.args ?? request.args ?? {},
+        },
+      };
+      this.setMeta({ pendingRequests: [...this.meta.pendingRequests, ui] });
     }
   }
 
-  /** The extension's request to the server: answered by the registry, never shown to the user. */
-  private async answerServerRequest(id: string, json: string) {
-    const pi = this.pi;
+  /** The agent's request to the server: answered by the registry, never shown to the user. */
+  private async answerServerRequest(id: string, request: ServerRequest) {
+    const agent = this.agentProcess;
+    const withdrawn = new AbortController();
+    this.serverRequests.set(id, withdrawn);
     let reply: ServerReply;
     try {
-      const request = JSON.parse(json) as ServerRequest;
-      reply = this.onServerRequest ? await this.onServerRequest(request) : { ok: true };
+      reply = this.onServerRequest ? await this.onServerRequest(request, withdrawn.signal) : { ok: true };
     } catch (error) {
       reply = { ok: false, error: (error as Error).message };
+    } finally {
+      this.serverRequests.delete(id);
     }
-    if (this.pi !== pi) return; // pi restarted meanwhile; nobody is waiting for this answer
+    if (withdrawn.signal.aborted) return; // the agent stopped waiting for it
+    if (this.agentProcess !== agent) return; // the agent restarted meanwhile; nobody is waiting for this answer
     try {
-      pi?.respondUI({ id, value: JSON.stringify(reply) });
+      agent?.respondHost(id, { server: reply });
     } catch {
-      /* pi already gone */
+      /* already gone */
+    }
+  }
+
+  /** Answer an open request from the browser's response. */
+  private answerRequest(message: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean }) {
+    const permission = this.permissionOptions.get(message.id);
+    this.permissionOptions.delete(message.id);
+    if (message.cancelled) {
+      this.agentProcess?.respondHost(message.id, { cancelled: true });
+    } else {
+      // Every card is a permission request; an answer that is none of its choices dismisses it.
+      const index = !permission || message.value === undefined ? -1 : permission.labels.indexOf(message.value);
+      this.agentProcess?.respondHost(message.id, index === -1 ? { cancelled: true } : { choice: permission!.choices[index] });
     }
   }
 
   private dropRequest(id: string) {
+    this.permissionOptions.delete(id);
     if (!this.meta.pendingRequests.some((r) => r.id === id)) return;
     this.setMeta({ pendingRequests: this.meta.pendingRequests.filter((r) => r.id !== id) });
   }
@@ -808,11 +918,12 @@ export class AgentBridge {
   private cancelPendingRequests() {
     for (const request of this.meta.pendingRequests) {
       try {
-        this.pi?.respondUI({ id: request.id, cancelled: true });
+        this.agentProcess?.respondHost(request.id, { cancelled: true });
       } catch {
-        /* pi already gone */
+        /* already gone */
       }
     }
+    this.permissionOptions.clear();
     if (this.meta.pendingRequests.length) this.setMeta({ pendingRequests: [] });
   }
 
@@ -826,16 +937,16 @@ export class AgentBridge {
       case "load_history": {
         if (!client) throw new Error("历史分页需要聊天连接。");
         const history = this.history;
-        const pi = this.pi;
+        const agent = this.agentProcess;
         const fail = (error: string) => client.send({ type: "history_error", requestId: message.requestId, epoch: message.epoch, message: error });
-        if (!history || !pi || history.epoch !== message.epoch) return fail("聊天已切换，请重新打开历史记录。");
+        if (!history || !agent || history.epoch !== message.epoch) return fail("聊天已切换，请重新打开历史记录。");
         if (this.historyRequests.has(client)) return fail("历史记录正在加载，请稍后重试。");
         this.historyRequests.add(client);
         try {
           const page = message.cursor
             ? this.projectPage(await history.page({ cursor: message.cursor }))
-            : await this.latestHistoryPage(pi, history);
-          if (this.history !== history || this.pi !== pi) return fail("聊天已切换，请重新打开历史记录。");
+            : await this.latestHistoryPage(agent, history);
+          if (this.history !== history || this.agentProcess !== agent) return fail("聊天已切换，请重新打开历史记录。");
           client.send({ type: "history_page", requestId: message.requestId, epoch: history.epoch, page });
         } catch (error) {
           this.log(`could not load history page: ${error instanceof Error ? error.message : String(error)}`);
@@ -845,49 +956,35 @@ export class AgentBridge {
         }
         return;
       }
-      case "prompt": {
-        const text = message.text.trim();
-        if (!text && !message.images?.length) return;
-        const pi = await this.ensureStarted();
-        if (this.meta.userControl) {
-          this.interruptedByTakeOver = false;
-          this.setMeta({ userControl: false });
-        }
-        const busy = this.meta.status === "running";
-        await pi.send({
-          type: "prompt",
-          message: text,
-          images: message.images,
-          streamingBehavior: busy ? (message.behavior ?? "steer") : undefined,
-        });
+      case "prompt":
+        await this.sendPrompt(message.text, message.images, message.behavior ?? "steer");
         return;
-      }
       case "abort": {
         this.cancelPendingRequests();
-        await this.pi?.send({ type: "abort" });
+        await this.agentProcess?.send({ type: "abort" });
         return;
       }
       case "restart": {
         this.cancelPendingRequests();
-        await this.restartPi();
+        await this.restartAgent();
         return;
       }
       case "new_session": {
-        let pi = await this.ensureStarted();
-        while (this.starting) pi = await this.starting;
+        let agent = await this.ensureStarted();
+        while (this.starting) agent = await this.starting;
         const wasRunning = this.meta.status === "running";
         this.setMeta({ status: "starting" });
         this.starting = (async () => {
           this.cancelPendingRequests();
-          if (wasRunning) await pi.send({ type: "abort" });
-          await pi.send({ type: "new_session" });
+          if (wasRunning) await agent.send({ type: "abort" });
+          await agent.send({ type: "new_session" });
           this.setMeta({ lastRun: undefined });
-          await this.refreshFromPi(pi);
-          // A new session starts on pi's default model; keep the selected model.
-          await this.applySavedModel(pi);
+          await this.refreshFromAgent(agent);
+          // A new session starts on agent's default model; keep the selected model.
+          await this.applySavedModel(agent);
           void this.refreshUsage();
           this.setMeta({ status: "idle" });
-          return pi;
+          return agent;
         })().catch((error) => {
           this.setMeta({ status: "error", error: (error as Error).message });
           throw error;
@@ -896,8 +993,8 @@ export class AgentBridge {
         return;
       }
       case "set_model": {
-        const pi = await this.ensureStarted();
-        const model = await pi.send<Json>({
+        const agent = await this.ensureStarted();
+        const model = await agent.send<Json>({
           type: "set_model",
           provider: message.provider,
           modelId: message.id,
@@ -916,8 +1013,9 @@ export class AgentBridge {
           throw new Error("请先等待 Agent 空闲再修改 API Key。");
         }
         saveApiKey(message.provider, message.key);
-        this.notify("info", `已保存 ${message.provider} 的 API Key，正在重启 Agent…`);
-        await this.restartPi();
+        // The gateway reads the new key; every agent's model list is refreshed, no restart.
+        await this.onCredentialsSaved?.();
+        this.notify("info", `已保存 ${message.provider} 的 API Key。`);
         return;
       }
       case "set_custom_provider": {
@@ -927,13 +1025,15 @@ export class AgentBridge {
         const config = saveCustomProvider(message.config);
         writeAgentSettings({ model: { provider: config.provider, id: config.modelId } }, this.paths.settingsFile);
         this.setMeta({ customProviders: readCustomProviders() });
-        this.notify("info", `已保存 ${config.provider} 的模型配置，正在重启 Agent…`);
-        await this.restartPi();
+        await this.onCredentialsSaved?.();
+        // Switch to the saved model now; a stopped agent starts on it.
+        if (this.agentProcess?.alive && !this.starting) await this.applySavedModel(this.agentProcess);
+        this.notify("info", `已保存 ${config.provider} 的模型配置。`);
         return;
       }
       case "ui_response": {
         if (!this.meta.pendingRequests.some((r) => r.id === message.id)) return;
-        this.pi?.respondUI(message);
+        this.answerRequest(message);
         this.dropRequest(message.id);
         return;
       }
@@ -944,7 +1044,7 @@ export class AgentBridge {
         this.setMeta({ userControl: true });
         if (wasRunning) {
           this.cancelPendingRequests();
-          await this.pi?.send({ type: "abort" });
+          await this.agentProcess?.send({ type: "abort" });
         }
         return;
       }
@@ -965,18 +1065,19 @@ export class AgentBridge {
   }
 
   /**
-   * Begin an empty conversation without starting pi for it (a group's
-   * "新话题"): pi stops, `clear` takes the old session files out of the
+   * Begin an empty conversation without starting agent for it (a group's
+   * "新话题"): agent stops, `clear` takes the old session files out of the
    * session directory, and the next start begins a new session (also after
-   * a server restart, since pi continues the latest one it finds).
+   * a server restart, since agent continues the latest one it finds).
    */
   async startOver(clear: () => void) {
     while (this.starting) await this.starting.catch(() => {});
     this.cancelPendingRequests();
-    const pi = this.pi;
-    this.pi = null;
-    if (pi) {
-      await pi.stop();
+    const agent = this.agentProcess;
+    this.agentProcess = null;
+    if (agent) {
+      await agent.stop();
+      this.revokeToken();
       this.onRunEnded?.();
     }
     clear();
@@ -1002,11 +1103,16 @@ export class AgentBridge {
     this.onChange?.();
   }
 
+  /** The agent is deleted or the server stops: its process ends, and no start finishes after this. */
   async shutdown() {
+    this.disposed = true;
     this.cancelPendingRequests();
-    const pi = this.pi;
-    this.pi = null;
-    await pi?.stop();
+    // A start in progress sees `disposed` at its next step and stops what it started.
+    await this.starting?.catch(() => {});
+    const agent = this.agentProcess;
+    this.agentProcess = null;
+    await agent?.stop();
+    this.revokeToken();
   }
 }
 
@@ -1041,7 +1147,7 @@ function toModelRef(model: Json): ModelRef {
 }
 
 /**
- * The session's model, if it can actually be used. Without credentials pi
+ * The session's model, if it can actually be used. Without credentials agent
  * reports a placeholder ({ provider: "unknown" }); treat any model that is not
  * among the available (credentialed) ones as none, so the UI asks for a key.
  */
@@ -1057,7 +1163,7 @@ function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
   return data && typeof data.toolCallId === "string" ? data : null;
 }
 
-/** Text of the last assistant message (what pi's get_last_assistant_text returns). */
+/** Text of the last assistant message (what agent's get_last_assistant_text returns). */
 function lastAssistantText(messages: ChatMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role !== "assistant") continue;

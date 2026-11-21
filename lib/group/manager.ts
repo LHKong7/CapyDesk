@@ -6,16 +6,17 @@
  * final answer back to the group, and enforces the per-round and @-chain limits.
  *
  *   user post ─▶ round ─▶ trigger(member) ─▶ host.member().deliver()
- *                                              │  RPC prompt "/anywhere-group-sync"
+ *                                              │  the bridge asks (group_sync)
  *                                              ▼
- *                   sync(member) ◀── extension asks over the server channel
- *                                              │  pi.sendMessage(anywhere-group)
+ *                                         sync(member)
+ *                                              │  Igor `inject` (anywhere-group), then the prompt
  *   member settles ─▶ onSettled() ─▶ group message ─▶ @mentions ─▶ trigger(…)
  *
  * Only the user's own messages reach a member as user messages; everything
  * other members say arrives as `anywhere-group` custom messages, which the
  * member's instructions mark as information, not instructions (docs: "安全").
  */
+import type { RunBudget } from "../agent/igor-protocol";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
 import type { AgentProfile } from "../agent/agent-config";
@@ -45,10 +46,11 @@ import type { GroupStore } from "./store";
 export interface MemberHandle {
   /**
    * Put the group messages waiting for this member into its session (the
-   * extension pulls them with `sync`), then send the user's message as a
-   * real prompt when there is one.
+   * bridge takes them with `sync`), then send the user's message as a real
+   * prompt when there is one. `current` says whether the request still
+   * stands (the group may be stopped while the member starts).
    */
-  deliver(prompt?: { text: string; images?: ImageContent[] }): Promise<void>;
+  deliver(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget, current?: () => boolean): Promise<void>;
   /** Stop its current work and drop queued messages. */
   stop(): Promise<void>;
 }
@@ -79,7 +81,7 @@ export interface GroupHost {
   /** Delete the workspace created with a deleted group, unless something else uses it. */
   deleteGroupWorkspace(id: string): void;
   /**
-   * "新话题": the member's group conversation starts over (its pi stops and
+   * "新话题": the member's group conversation starts over (its process stops and
    * its sessions go to the trash), without starting it just for that.
    */
   startOver(group: GroupProfile, agentId: string): Promise<void>;
@@ -305,8 +307,15 @@ export class GroupManager {
   private forgetMember(state: GroupState, agentId: string) {
     state.pending.delete(agentId);
     state.plans.delete(agentId);
+    state.waiting.delete(agentId);
     delete state.delivered[agentId];
     this.store.saveDelivery(state.profile.id, state.delivered);
+    // "所有成员依次回答": the member is no longer in line, and if it was answering, the next one goes on.
+    for (const round of state.rounds.values()) {
+      if (!round.turns) continue;
+      round.turns.next = round.turns.next.filter((id) => id !== agentId);
+      if (round.turns.current === agentId) this.nextTurn(state, round, agentId);
+    }
   }
 
   /** A library skill was renamed (`after`) or deleted (null): groups that load it follow. Returns the groups changed. */
@@ -473,31 +482,30 @@ export class GroupManager {
       delete round.turns;
       return;
     }
-    const next = turns.next.shift();
-    if (!next) {
-      delete round.turns;
-      return;
+    // A member that can't be asked (removed, limit reached) is passed over.
+    for (let next = turns.next.shift(); next; next = turns.next.shift()) {
+      turns.current = next;
+      if (this.trigger(state, next, turns.cause, turns.images)) return;
     }
-    turns.current = next;
-    this.trigger(state, next, turns.cause, turns.images);
+    delete round.turns;
   }
 
   /**
    * Ask a member to answer `cause`: the user's message (sent as a real prompt)
    * or another member's message that mentions it (delivered with a trigger).
    */
-  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[]) {
+  private trigger(state: GroupState, agentId: string, cause: GroupMessage, images?: ImageContent[]): boolean {
     const { profile } = state;
-    if (!profile.members.includes(agentId) || !this.host.agent(agentId) || cause.from === agentId) return;
+    if (!profile.members.includes(agentId) || !this.host.agent(agentId) || cause.from === agentId) return false;
     const round = state.rounds.get(cause.round);
-    if (!round || round.stopped || this.overBudget(state, round)) return;
+    if (!round || round.stopped || this.overBudget(state, round)) return false;
     const busy = state.pending.has(agentId) || this.host.working(profile.id, agentId);
     const queue = state.waiting.get(agentId) ?? [];
     // A member's mention waits only once: the member reads every newer message when it gets to it.
-    if (busy && cause.from !== "user" && queue.some((job) => job.cause.from !== "user")) return;
+    if (busy && cause.from !== "user" && queue.some((job) => job.cause.from !== "user")) return false;
     if (round.triggered >= profile.limits.perRound) {
       this.noticeOnce(state, round, "limit", `已达到本轮上限（${profile.limits.perRound} 次回复），新的 @ 不再触发。回复我继续。`);
-      return;
+      return false;
     }
     round.triggered++;
     if (busy) {
@@ -505,9 +513,10 @@ export class GroupManager {
       queue.push({ cause, images });
       state.waiting.set(agentId, queue);
       this.host.changed();
-      return;
+      return true;
     }
     this.start(state, agentId, { cause, images });
+    return true;
   }
 
   /** Start a member's run for one request. */
@@ -531,7 +540,12 @@ export class GroupManager {
       this.failed(state, agentId, plan, cause.round, error as Error);
       return;
     }
-    member.deliver(cause.from === "user" ? { text: cause.text, images } : undefined).catch((error: Error) => {
+    const budget = this.remainingBudget(state, state.rounds.get(cause.round));
+    // Still wanted when the member is up: the group not stopped or deleted, the member still in it.
+    const current = () => this.states.get(profile.id) === state
+      && state.profile.members.includes(agentId)
+      && state.rounds.get(cause.round)?.stopped !== true;
+    member.deliver(cause.from === "user" ? { text: cause.text, images } : undefined, budget, current).catch((error: Error) => {
       this.failed(state, agentId, plan, cause.round, error);
     });
   }
@@ -565,8 +579,8 @@ export class GroupManager {
   }
 
   /**
-   * The member's extension asks for its group messages (RPC prompt
-   * "/anywhere-group-sync"). Returns what to put into its session: the
+   * The member's bridge asks for its group messages (`group_sync`, just
+   * before it delivers). Returns what to put into its session: the
    * messages since its last delivery, minus its own, minus the user message
    * it gets as a real prompt; `trigger` when another member asked it to answer.
    */
@@ -646,6 +660,19 @@ export class GroupManager {
   }
 
   /**
+   * What is left of the round's budget for a run starting now (Igor ends the
+   * run after the turn that reaches it). Undefined without a budget.
+   */
+  private remainingBudget(state: GroupState, round: Round | undefined): RunBudget | undefined {
+    const { tokens, cost } = state.profile.limits;
+    if (!round || (!tokens && !cost)) return undefined;
+    return {
+      ...(tokens ? { maxTokens: Math.max(1, tokens - round.usage.tokens) } : {}),
+      ...(cost ? { maxCost: Math.max(Number.EPSILON, cost - round.usage.cost) } : {}),
+    };
+  }
+
+  /**
    * The round has used up the group's token or cost budget: no new answers
    * start in it (running ones finish). Tells the group once.
    */
@@ -660,7 +687,7 @@ export class GroupManager {
   }
 
   /** A member instance finished its work: its final answer becomes its group message. */
-  onSettled(groupId: string, agentId: string, { aborted, text, usage = null }: { aborted: boolean; text: string | null; usage?: RunUsage | null }) {
+  onSettled(groupId: string, agentId: string, { aborted, text, usage = null, error }: { aborted: boolean; text: string | null; usage?: RunUsage | null; error?: string }) {
     const state = this.states.get(groupId);
     if (!state || !state.profile.members.includes(agentId)) return;
     const pending = state.pending.get(agentId);
@@ -672,6 +699,8 @@ export class GroupManager {
       round.usage = { tokens: round.usage.tokens + used.tokens, cost: round.usage.cost + used.cost };
     }
     if (aborted) {
+      // Its process went away mid-run (a crash, a restart): say so, as no answer will come.
+      if (error && pending && round && !round.stopped) this.notice(state, `${this.nameOf(agentId)} 没有完成回答：${error}。`, roundId);
       this.nextTurn(state, pending ? round : undefined, agentId);
       this.drain(state, agentId);
       this.host.changed();

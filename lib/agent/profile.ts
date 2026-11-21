@@ -1,15 +1,18 @@
 /**
- * How an agent profile becomes a pi process: per-agent file locations and
- * the pi command-line arguments.
+ * How an agent profile becomes an Igor process: per-agent file locations and
+ * Igor's configuration (sent with `init`).
  *
- * Imported by both the server (lib/agent/bridge.ts) and the pi extension
- * (agent/extension.ts), so it must stay free of Next/React imports.
- * The profile type and its validation live in the client-safe agent-config.ts.
+ * Imported by the server (lib/agent/bridge.ts, the registry) and by Igor, so
+ * it must stay free of Next/React imports. The profile type and its
+ * validation live in the client-safe agent-config.ts.
  *
  * The default agent ("main") keeps every location anywhere used before
  * multiple agents existed, so existing state needs no migration.
  */
 import path from "node:path";
+
+import type { IgorConfig } from "./igor-protocol";
+import type { LaunchWorkspace } from "../workspace/workspace-config";
 
 import {
   DEFAULT_AGENT_ID,
@@ -17,10 +20,7 @@ import {
   isAgentId,
   isSkillName,
   THINKING_LEVELS,
-  validateToolNames,
   type AgentProfile,
-  type ToolPreset,
-  type ToolSelection,
 } from "./agent-config";
 
 export {
@@ -38,18 +38,13 @@ export {
 /** The title the Agent Terminal window has always had for the default agent. */
 export const DEFAULT_TERMINAL_TITLE = "Agent Terminal";
 
-const PRESET_TOOLS: Record<Exclude<ToolPreset, "full">, string[]> = {
-  terminal: ["read", "bash", "edit", "write"],
-  readonly: ["read", "grep", "find", "ls", "screenshot"],
-};
-
 export interface AgentPaths {
   id: string;
-  /** Approval mode, model and profile; the extension reads the approval mode on every tool call (ANYWHERE_AGENT_SETTINGS). */
+  /** Approval mode, model and profile; Igor's permission module rereads the approval mode on every tool call. */
   settingsFile: string;
-  /** pi's `--session-dir`; undefined keeps pi's default location in the shared agent directory. */
+  /** The agent's session directory; undefined: the default agent's, in the Igor directory (pi's layout). */
   sessionDir?: string;
-  /** Written before pi starts when the profile has instructions. */
+  /** Its directory holds the agent's sandbox tmp/ and home/. */
   instructionsFile: string;
   /** Job files and FIFO of the Agent Terminal. */
   terminalDir: string;
@@ -100,12 +95,6 @@ export function memberPaths(stateDir: string, groupId: string, agentId: string):
   };
 }
 
-/** Paths of an agent or a member instance (`g-<group>-<agent>`), e.g. for the extension. */
-export function instancePaths(stateDir: string, id: string): AgentPaths {
-  const member = /^g-([0-9a-f]{8})-(.+)$/.exec(id);
-  return member && isAgentId(member[2]) ? memberPaths(stateDir, member[1], member[2]) : agentPaths(stateDir, id);
-}
-
 /** `<stateDir>/agents/<id>`: everything of one agent except the default agent's original files. */
 export function agentDir(stateDir: string, id: string): string {
   if (!isAgentId(id)) throw new Error(`Invalid agent id "${id}".`);
@@ -123,70 +112,86 @@ export function terminalTitle(id: string, name?: string): string {
   return `${DEFAULT_TERMINAL_TITLE} · ${label.slice(0, 40) || id}`;
 }
 
-/** The text pi should receive from `instructionsFile`, or null when no instructions are set. */
+/** The profile's instructions, or null when none are set. */
 export function instructionsText(profile: AgentProfile): string | null {
   const text = profile.instructions?.text.trim();
   return text ? text : null;
 }
 
-function toolList(tools: ToolSelection | undefined): string[] | null {
-  if (!tools) return null;
-  if ("custom" in tools) return validateToolNames(tools.custom);
-  return tools.preset === "full" ? null : PRESET_TOOLS[tools.preset];
+/**
+ * The directory a working directory's sessions are kept in when the agent has
+ * no session directory of its own (the default agent): pi's layout, so the
+ * sessions pi wrote continue.
+ */
+export function defaultSessionDir(agentDir: string, cwd: string): string {
+  const resolved = path.resolve(cwd);
+  const safe = `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+  return path.join(path.resolve(agentDir), "sessions", safe);
 }
 
-export interface PiLaunch {
-  extensionPath: string;
+export interface IgorLaunch {
   profile: AgentProfile;
   paths: AgentPaths;
+  stateDir: string;
+  /** Igor's directory: auth.json, models.json, settings.json, AGENTS.md, skills/, mcp.json, sessions/. */
+  igorDir: string;
   skillsDir: string;
+  /** The working directory (the primary workspace). */
+  cwd: string;
+  workspaces: LaunchWorkspace[];
+  /** Shell commands can run in bubblewrap here. */
+  sandbox: boolean;
+  /** The X display number, when the agent has a desktop. */
+  display?: number;
+  group?: { id: string; name: string };
   /** Reopen this session (after a restart); otherwise continue the latest one. */
   sessionFile?: string;
+  gateway: { socket: string; token: string };
+  terminalRunner: string;
 }
 
-/**
- * Arguments after `pi --mode rpc`. For the default profile this is exactly
- * what anywhere passed before agents were configurable. When the profile has
- * instructions, the caller writes them to `paths.instructionsFile` first:
- * pi reads a missing path as literal prompt text.
- */
-export function buildPiArgs({ extensionPath, profile, paths, skillsDir, sessionFile }: PiLaunch): string[] {
-  const args = ["-e", extensionPath, "--no-approve"];
-
-  if (instructionsText(profile)) {
-    args.push(profile.instructions!.mode === "replace" ? "--system-prompt" : "--append-system-prompt", paths.instructionsFile);
-  }
-  if (profile.thinking) {
-    if (!THINKING_LEVELS.includes(profile.thinking)) throw new Error(`Invalid thinking level "${profile.thinking}".`);
-    args.push("--thinking", profile.thinking);
-  }
-  const tools = toolList(profile.tools);
-  if (tools) args.push("--tools", tools.join(","));
-
-  const skills = profile.skills ?? [];
+/** An agent profile as Igor's configuration (sent with `init`). */
+export function buildIgorConfig(launch: IgorLaunch): IgorConfig {
+  const { profile, paths } = launch;
+  const boundary = profile.boundary ?? "off";
+  const sandboxBase = path.dirname(paths.instructionsFile);
+  const skills = [...new Set(profile.skills ?? [])];
   for (const name of skills) {
     if (!isSkillName(name)) throw new Error(`Invalid skill name "${name}".`);
   }
-  // --no-skills turns off discovery only; explicit --skill paths still load.
-  if (profile.installedSkills === false) args.push("--no-skills");
-  for (const name of new Set(skills)) args.push("--skill", path.join(skillsDir, name));
-
-  if (profile.contextFiles === false) args.push("--no-context-files");
-
-  if (paths.sessionDir) args.push("--session-dir", paths.sessionDir);
-  if (sessionFile) args.push("--session", sessionFile);
-  else args.push("--continue");
-  return args;
-}
-
-/** Environment the pi extension reads to know which agent it serves. */
-export function agentEnv(profile: AgentProfile, paths: AgentPaths, group?: { id: string; name: string }) {
+  if (profile.thinking && !THINKING_LEVELS.includes(profile.thinking)) throw new Error(`Invalid thinking level "${profile.thinking}".`);
+  const displayName = launch.group ? `${profile.name} · ${launch.group.name}` : profile.name;
+  const instructions = instructionsText(profile);
   return {
-    ANYWHERE_AGENT_ID: profile.id,
-    // A member instance's terminal says which group it works for.
-    ANYWHERE_AGENT_NAME: group ? `${profile.name} · ${group.name}` : profile.name,
-    ANYWHERE_AGENT_SETTINGS: paths.settingsFile,
-    ANYWHERE_AGENT_DESKTOP: desktopMode(profile),
-    ...(group ? { ANYWHERE_GROUP_ID: group.id } : {}),
+    protocol: 1,
+    agent: { id: profile.id, name: displayName, ...(launch.group ? { groupId: launch.group.id } : {}) },
+    gateway: launch.gateway,
+    paths: {
+      stateDir: launch.stateDir,
+      igorDir: launch.igorDir,
+      sessionDir: paths.sessionDir ?? defaultSessionDir(launch.igorDir, launch.cwd),
+      settingsFile: paths.settingsFile,
+      terminalDir: paths.terminalDir,
+      terminalRunner: launch.terminalRunner,
+      tmuxSocket: paths.tmuxSocket,
+      tmp: path.join(sandboxBase, "tmp"),
+      home: path.join(sandboxBase, "home"),
+    },
+    session: launch.sessionFile ? { mode: "open", file: launch.sessionFile } : { mode: "continue" },
+    cwd: launch.cwd,
+    workspaces: launch.workspaces,
+    boundary: { mode: boundary, allowedApps: profile.allowedApps ?? [], sandbox: boundary !== "off" && launch.sandbox },
+    desktop: {
+      mode: desktopMode(profile),
+      ...(launch.display === undefined ? {} : { display: `:${launch.display}` }),
+      terminalTitle: terminalTitle(profile.id, displayName),
+    },
+    ...(profile.thinking ? { thinking: profile.thinking } : {}),
+    ...(instructions ? { instructions: { mode: profile.instructions!.mode, text: instructions } } : {}),
+    ...(profile.tools ? { tools: profile.tools } : {}),
+    skills: { dirs: skills.map((name) => path.join(launch.skillsDir, name)), installed: profile.installedSkills !== false },
+    contextFiles: profile.contextFiles !== false,
+    mcp: profile.mcp?.servers ? { servers: profile.mcp.servers } : {},
+    limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
   };
 }

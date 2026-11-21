@@ -1,13 +1,11 @@
 "use client";
 
 import { MessageCircleQuestion } from "lucide-react";
-import { useState } from "react";
-
 import type { UIRequest } from "@/lib/agent/protocol";
 
 export type DialogResponse = { value?: string; confirmed?: boolean; cancelled?: boolean };
 
-/** A question from the agent (pi extension dialog) answered inline in the chat. */
+/** A question from the agent with a choice of answers (an approval card), answered inline in the chat. */
 export function DialogCard({
   request,
   onRespond,
@@ -15,8 +13,6 @@ export function DialogCard({
   request: UIRequest;
   onRespond: (response: DialogResponse) => void;
 }) {
-  const [value, setValue] = useState("");
-
   return (
     <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-3 text-sm">
       <div className="flex items-start gap-2">
@@ -26,13 +22,6 @@ export function DialogCard({
           {request.message && <p className="mt-1 whitespace-pre-wrap text-zinc-300">{request.message}</p>}
         </div>
       </div>
-
-      {request.method === "confirm" && (
-        <div className="mt-3 flex gap-2">
-          <Button primary onClick={() => onRespond({ confirmed: true })}>确认</Button>
-          <Button onClick={() => onRespond({ confirmed: false })}>取消</Button>
-        </div>
-      )}
 
       {request.method === "select" && (
         <div className="mt-3 flex flex-wrap gap-2">
@@ -45,37 +34,6 @@ export function DialogCard({
         </div>
       )}
 
-      {(request.method === "input" || request.method === "editor") && (
-        <form
-          className="mt-3 space-y-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onRespond({ value });
-          }}
-        >
-          {request.method === "input" ? (
-            <input
-              autoFocus
-              value={value}
-              placeholder={request.placeholder}
-              onChange={(e) => setValue(e.target.value)}
-              className="w-full rounded-md border border-white/10 bg-zinc-950 px-2.5 py-1.5 outline-none focus:border-sky-500"
-            />
-          ) : (
-            <textarea
-              autoFocus
-              rows={5}
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              className="w-full rounded-md border border-white/10 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-sky-500"
-            />
-          )}
-          <div className="flex gap-2">
-            <Button primary type="submit">提交</Button>
-            <Button onClick={() => onRespond({ cancelled: true })}>取消</Button>
-          </div>
-        </form>
-      )}
     </div>
   );
 }
