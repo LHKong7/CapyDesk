@@ -23,7 +23,7 @@ can take over the desktop at any time.
                       Virtual desktop DISPLAY=:99  (Xvfb + Xfce, rendered on the CPU)
 ```
 
-Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); Igor, the agent runtime: [docs/agent-runtime-design.md](docs/agent-runtime-design.md).
+Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); Igor, the agent runtime: [docs/agent-runtime-design.md](docs/agent-runtime-design.md) (design, Chinese) and [docs/igor.md](docs/igor.md) (technical reference, English).
 
 ## Requirements
 
