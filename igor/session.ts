@@ -8,17 +8,21 @@
  * get_state, get_entries, …), so the bridge talks to Igor as it talks to pi.
  */
 import fs from "node:fs";
+import path from "node:path";
 
 import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRecoverableLength, isRetryableAssistantError } from "@earendil-works/pi-ai";
 
 import type { IgorConfig, IgorConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/igor-protocol";
+import { checkFileTool, zoneOf, type BoundaryRules } from "../lib/workspace/boundary";
+import { realpathDeep } from "../lib/workspace/paths";
 import * as compaction from "./compaction";
 import { ABORTED_BEFORE_START, type LlmEvent, type ModelGateway } from "./llm";
 import { runLoop, type LoopEvent, type LoopHooks, type ToolCallInfo } from "./loop";
 import { addUsage, EMPTY_USAGE, messageText, type AgentMessage, type CustomMessage } from "./messages";
 import type { HostClient, IgorModule, ModuleContext, ModuleFactory, ModuleSession } from "./modules/types";
 import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from "./prompt";
+import { boundaryRules } from "./sandbox";
 import { SessionFile, SessionFormatError, type SessionEntry } from "./session-file";
 import { readIgorSettings, type IgorSettings } from "./settings";
 import { expandPromptTemplate, loadPromptTemplates, type PromptTemplate } from "./prompt-templates";
@@ -127,6 +131,8 @@ export class AgentSession implements ModuleSession {
   /** One compact-and-retry per user message (pi's `_overflowRecoveryAttempted`). */
   private overflowRecoveryAttempted = false;
   private run: { controller: AbortController; done: Promise<void> } | null = null;
+  /** The workspace boundary the file tools check paths against once more before opening them; null when off. */
+  private boundary: BoundaryRules | null = null;
   /** A manual compaction in progress (pi's `_compactionAbortController`): `abort` cancels it. */
   private manualCompaction: AbortController | null = null;
   private entryIds = new WeakMap<object, string>();
@@ -145,6 +151,7 @@ export class AgentSession implements ModuleSession {
 
   async init() {
     this.file = this.openSessionFile();
+    this.boundary = this.config.boundary.mode === "off" ? null : boundaryRules(this.config);
     const context: ModuleContext = { config: this.config, host: this.deps.host, session: this, log: (message) => this.log(message), gateway: this.deps.gateway };
     this.modules = (this.deps.modules ?? []).map((factory) => {
       try {
@@ -322,9 +329,36 @@ export class AgentSession implements ModuleSession {
       tmpDir: config.paths.tmp,
       tmpDirShown: config.boundary.sandbox ? "/tmp" : config.paths.tmp,
       terminal: this.deps.terminal,
+      ...(this.boundary ? this.boundaryChecks(this.boundary) : {}),
       modelAcceptsImages: Boolean(this.model?.input.includes("image")),
       imageLimits: this.imageLimits(),
     };
+  }
+
+  /** What file tools check themselves under a boundary (the permission module checked the call first). */
+  private boundaryChecks(rules: BoundaryRules): Pick<ToolContext, "hidden" | "checkPath"> {
+    const { cwd } = this.config;
+    return {
+      hidden: (file) => zoneOf(rules, realpathDeep(file)).kind === "state",
+      checkPath: (file, mode) => {
+        // Only refusals count here: a write the user allowed outside the workspaces stays allowed.
+        const decision = checkFileTool(rules, mode === "read" ? "read" : "write", { path: file }, cwd);
+        if (decision.action === "deny") throw new Error(decision.reason);
+      },
+    };
+  }
+
+  /**
+   * In the sandbox the agent's tmp directory is /tmp, and saved outputs are
+   * named there: file tools take "/tmp/…" the same way, so the model can
+   * read what a command left in /tmp.
+   */
+  private sandboxPaths(call: ToolCallInfo) {
+    if (!this.config.boundary.sandbox || !call.tool.paths) return;
+    const value = call.args.path;
+    if (typeof value === "string" && (value === "/tmp" || value.startsWith("/tmp/"))) {
+      call.args.path = path.join(this.config.paths.tmp, value.slice("/tmp".length));
+    }
   }
 
   // --- events -------------------------------------------------------------------
@@ -432,6 +466,7 @@ export class AgentSession implements ModuleSession {
         return update ? [update] : [];
       },
       beforeToolCall: async (call, abort) => {
+        this.sandboxPaths(call);
         for (const mod of this.modules) {
           if (!mod.beforeToolCall) continue;
           try {

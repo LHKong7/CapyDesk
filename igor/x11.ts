@@ -135,12 +135,27 @@ export async function typeText(text: string) {
 
 const KEY_NAME = /^[A-Za-z0-9_+\-]+$/;
 
+/**
+ * xdotool's commands. `xdotool key a exec sh x` presses "a" and then runs
+ * `sh x` (xdotool chains commands, even after "--"), so no key may be one.
+ * Commands of newer versions follow the same prefixes (get…, set…, window…).
+ */
+const XDOTOOL_COMMANDS = new Set([
+  "behave", "behave_screen_edge", "click", "exec", "help", "key", "keydown", "keyup", "mousedown", "mousemove",
+  "mousemove_relative", "mouseup", "search", "selectwindow", "sleep", "type", "version",
+]);
+const XDOTOOL_COMMAND_PREFIX = /^(get|set|window|mouse|key|behave)[a-z_]*$/;
+
+export function isXdotoolCommand(token: string): boolean {
+  return XDOTOOL_COMMANDS.has(token) || XDOTOOL_COMMAND_PREFIX.test(token);
+}
+
 /** Press keys/chords in sequence, e.g. "ctrl+l", "Return", "ctrl+shift+t". */
 export async function pressKeys(keys: string) {
   const sequence = keys.trim().split(/\s+/).filter(Boolean);
   if (!sequence.length) throw new Error("No keys given.");
   for (const key of sequence) {
-    if (!KEY_NAME.test(key)) throw new Error(`Invalid key "${key}". Use xdotool names like ctrl+s, Return, Escape.`);
+    if (!KEY_NAME.test(key) || isXdotoolCommand(key)) throw new Error(`Invalid key "${key}". Use xdotool names like ctrl+s, Return, Escape.`);
   }
   await xdotool("key", "--clearmodifiers", "--delay", "60", "--", ...sequence);
 }

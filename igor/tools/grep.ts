@@ -95,6 +95,8 @@ class GrepCollector {
     private readonly formatPath: (filePath: string) => string,
     private readonly limit: number,
     private readonly context: number,
+    /** Files left out of the results (the boundary's state directory). */
+    private readonly skip?: (filePath: string) => boolean,
   ) {}
 
   private pushLine(filePath: string, lineNumber: number, lineText: string, isMatch: boolean) {
@@ -113,6 +115,7 @@ class GrepCollector {
   /** One line; returns true once no more lines are wanted. */
   add(filePath: string, lineNumber: number, lineText: string, isMatch: boolean): boolean {
     if (this.done) return true;
+    if (this.skip?.(filePath)) return false;
     if (!this.limitHit) {
       this.pushLine(filePath, lineNumber, lineText, isMatch);
       if (!isMatch) return false;
@@ -363,7 +366,9 @@ export function createGrepTool(options: GrepToolOptions = {}): ToolDef<GrepToolI
         return path.basename(filePath);
       };
 
-      const collector = new GrepCollector(formatPath, effectiveLimit, contextValue);
+      const hidden = ctx.hidden;
+      const skip = hidden ? (filePath: string) => hidden(isDirectory ? path.resolve(searchPath, filePath) : searchPath) : undefined;
+      const collector = new GrepCollector(formatPath, effectiveLimit, contextValue, skip);
       const request: SearchRequest = { pattern, searchPath, isDirectory, glob, ignoreCase, literal, context: contextValue };
       if (ripgrepWanted(options.backend)) await runRipgrep(request, collector, signal);
       else await runFallback(request, collector, signal);

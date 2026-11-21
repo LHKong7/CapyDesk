@@ -191,8 +191,10 @@ test("saving a key while a member waits for a slot returns at once and doesn't r
 test("a second message right after the first queues behind the run Igor already started", async (t) => {
   const h = setup(t);
   const alpha = await h.createAgent("Alpha");
-  process.env.FAKE_START_DELAY = "400"; // agent_start comes late (compaction, MCP setup)
-  process.env.FAKE_RUN_MS = "200";
+  // agent_start comes late (compaction, MCP setup); long enough that a busy machine doesn't read
+  // the answer, agent_start and agent_settled at once (then the run is rightly over already).
+  process.env.FAKE_START_DELAY = "1500";
+  process.env.FAKE_RUN_MS = "1000";
   await h.send({ type: "prompt", agentId: alpha, text: "first" });
   assert.equal(h.registry.get(alpha)?.status, "running", "working as soon as Igor took the prompt");
   await h.send({ type: "prompt", agentId: alpha, text: "second" });

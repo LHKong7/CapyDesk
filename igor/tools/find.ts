@@ -63,10 +63,15 @@ class FindCollector {
   private outputBytes = 0;
   limitReached = false;
 
-  constructor(private readonly limit: number) {}
+  constructor(
+    private readonly limit: number,
+    /** Results left out (the boundary's state directory). */
+    private readonly skip?: (result: string) => boolean,
+  ) {}
 
   /** One result; returns true once the limit is passed. */
   add(result: string): boolean {
+    if (this.skip?.(result)) return false;
     if (this.count === this.limit) {
       this.limitReached = true;
       return true;
@@ -205,7 +210,8 @@ export function createFindTool(options: FindToolOptions = {}): ToolDef<FindToolI
       if (!(await pathExists(searchPath))) throw new Error(`Path not found: ${searchPath}`);
       if (!(await stat(searchPath)).isDirectory()) throw new Error(`Not a directory: ${searchPath}`);
 
-      const collector = new FindCollector(effectiveLimit);
+      const hidden = ctx.hidden;
+      const collector = new FindCollector(effectiveLimit, hidden ? (result) => hidden(path.resolve(searchPath, result)) : undefined);
       const fd = options.backend === "node" || (options.backend !== "fd" && process.env.IGOR_NO_FD === "1") ? undefined : fdCommand();
       if (options.backend === "fd" && !fd) throw new Error("fd is not available");
       if (fd) {

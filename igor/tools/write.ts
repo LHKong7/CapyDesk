@@ -45,8 +45,10 @@ export function createWriteTool(): ToolDef<WriteToolInput, undefined> {
           if (ctx.signal.aborted) throw new Error("Operation aborted");
         };
         throwIfAborted();
+        ctx.checkPath?.(absolutePath, "write");
         await mkdir(dirname(absolutePath), { recursive: true });
         throwIfAborted();
+        ctx.checkPath?.(absolutePath, "write");
         await writeFile(absolutePath, content, "utf-8");
         throwIfAborted();
         return { content: [{ type: "text", text: `Successfully wrote to ${path}` }], details: undefined };

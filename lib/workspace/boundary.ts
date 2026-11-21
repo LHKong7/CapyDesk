@@ -9,6 +9,7 @@
  * Managed workspaces live inside the state directory, and an attached one
  * may contain it, so depth, not order, settles which applies.
  */
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -30,6 +31,12 @@ export interface BoundaryRules {
    * directories it loads (real paths). They may lie in the state directory.
    */
   readOnly?: { name: string; path: string }[];
+  /**
+   * The agent's own scratch folders (its tmp: the sandbox's /tmp, where
+   * long outputs are saved), writable for its file tools though they lie
+   * in the state directory. Not workspaces: nothing else is mounted for them.
+   */
+  scratch?: { name: string; path: string }[];
 }
 
 export type Zone =
@@ -64,6 +71,9 @@ export function zoneOf(rules: BoundaryRules, real: string): Zone {
   }
   for (const folder of rules.readOnly ?? []) {
     consider(folder.path, { kind: "readonly", name: folder.name, root: folder.path });
+  }
+  for (const folder of rules.scratch ?? []) {
+    consider(folder.path, { kind: "workspace", name: folder.name, root: folder.path, access: "write" });
   }
   return best ? (best as { zone: Zone }).zone : { kind: "outside" };
 }
@@ -139,14 +149,62 @@ export function simpleProgram(command: unknown): string | null {
   return /^[A-Za-z0-9._+-]{1,64}$/.test(name) ? name : null;
 }
 
+/** The program `name` as the shell finds it on PATH (real path), if it does. */
+function onPath(name: string): string | null {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, name);
+    try {
+      if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate);
+    } catch {
+      /* not here */
+    }
+  }
+  return null;
+}
+
+/**
+ * The arguments of a simple command that name files ("/…", "~/…", "./…",
+ * "file://…"), resolved against `cwd`.
+ */
+function fileArguments(command: string, cwd: string, home: string): string[] {
+  return command.trim().split(/\s+/).slice(1).flatMap((argument) => {
+    let value = argument;
+    if (/^file:\/\//i.test(value)) {
+      try {
+        value = decodeURIComponent(new URL(value).pathname);
+      } catch {
+        return [value];
+      }
+    } else if (!/^(\/|~(\/|$)|\.\.?(\/|$))/.test(value)) {
+      return [];
+    }
+    return [resolveToolPath(value, cwd, home)];
+  });
+}
+
 /**
  * GUI apps aren't sandboxed (they need X and D-Bus), so with a boundary a
  * launch needs the user's approval: once per call, or for the rest of the
- * session, unless the app is on the agent's list of allowed apps.
+ * session, unless the app is on the agent's list of allowed apps. An
+ * allowed app given by path must be the one on PATH (not a look-alike the
+ * agent wrote), and the files it is asked to open must lie in the agent's
+ * workspaces; otherwise the user is asked.
  */
-export function checkOpenApp(rules: BoundaryRules, input: Record<string, unknown> = {}): BoundaryDecision {
+export function checkOpenApp(rules: BoundaryRules, input: Record<string, unknown> = {}, cwd = process.cwd()): BoundaryDecision {
   if (rules.mode === "off") return ALLOW;
+  const ask: BoundaryDecision = { action: "ask", title: "打开应用：图形应用不受工作区限制", session: true };
   const program = simpleProgram(input.command);
-  if (program && rules.allowedApps?.includes(program)) return ALLOW;
-  return { action: "ask", title: "打开应用：图形应用不受工作区限制", session: true };
+  if (!program || !rules.allowedApps?.includes(program)) return ask;
+  const command = String(input.command);
+  const given = command.trim().split(/\s+/)[0];
+  if (given.includes("/")) {
+    const found = onPath(program);
+    if (!found || realpathDeep(resolveToolPath(given, cwd, rules.home)) !== found) return ask;
+  }
+  for (const file of fileArguments(command, cwd, rules.home ?? os.homedir())) {
+    const zone = zoneOf(rules, realpathDeep(file));
+    if (zone.kind !== "workspace" && zone.kind !== "readonly") return ask;
+  }
+  return ALLOW;
 }

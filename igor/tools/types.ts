@@ -82,6 +82,17 @@ export interface ToolContext {
   /** How `tmpDir` is named in what the model reads (the sandbox mounts it as /tmp). */
   tmpDirShown: string;
   terminal: TerminalBackend;
+  /**
+   * With a workspace boundary: whether a path a search found must be left
+   * out of its results (anywhere's state directory, when a workspace contains it).
+   */
+  hidden?: (absolutePath: string) => boolean;
+  /**
+   * With a workspace boundary: check a path once more right before the tool
+   * opens it, since it may have become a symlink after the call was checked
+   * (while an approval card was open). Throws when the boundary refuses it.
+   */
+  checkPath?: (absolutePath: string, mode: "read" | "write") => void;
   /** Whether the current model accepts images. */
   modelAcceptsImages: boolean;
   imageLimits: ImageResizeLimits;

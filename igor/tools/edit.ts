@@ -118,6 +118,7 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
           if (ctx.signal.aborted) throw new Error("Operation aborted");
         };
         throwIfAborted();
+        ctx.checkPath?.(absolutePath, "write");
 
         try {
           await access(absolutePath, constants.R_OK | constants.W_OK);
@@ -142,6 +143,7 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
         // Splice into the original text so untouched lines keep their line endings. Without any CR
         // the original is the normalized text, and the normalized result is already final.
         const finalContent = bom + (content === normalizedContent ? newContent : applyReplacementsToOriginal(content, replacements));
+        ctx.checkPath?.(absolutePath, "write");
         await writeFile(absolutePath, finalContent, "utf-8");
         throwIfAborted();
 

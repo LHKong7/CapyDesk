@@ -27,6 +27,8 @@ export function boundaryRules(config: IgorConfig): BoundaryRules {
     stateDir: realpathDeep(config.paths.stateDir),
     home: os.homedir(),
     readOnly: skillFolders(config),
+    // Its tmp (long outputs are saved there), which lies in the state directory.
+    scratch: [{ name: "临时目录", path: realpathDeep(config.paths.tmp) }],
   };
 }
 

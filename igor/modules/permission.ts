@@ -54,8 +54,13 @@ function recentUserRequests(context: ModuleContext): string {
   return texts.slice(-3).map((text) => `- ${text.slice(0, 1500)}`).join("\n") || "(none)";
 }
 
+/** How much of an action the reviewer reads; a longer one goes to the user. */
+const REVIEW_CHARS = 4000;
+
 async function selfReview(context: ModuleContext, toolName: string, input: Record<string, unknown>, signal: AbortSignal) {
-  const action = JSON.stringify(input, null, 2).slice(0, 4000);
+  const action = JSON.stringify(input, null, 2);
+  // A reviewer that saw only the start could be shown a harmless start and miss the rest.
+  if (action.length > REVIEW_CHARS) throw new Error("操作内容太长，自审看不全");
   const text = await context.session.complete({
     systemPrompt: REVIEWER_PROMPT,
     prompt: `The user's recent requests:\n${recentUserRequests(context)}\n\nProposed action:\ntool: ${toolName}\narguments: ${action}`,
@@ -115,7 +120,7 @@ export function permissionModule(context: ModuleContext, options: PermissionOpti
   function checkBoundary(call: ToolCallInfo): BoundaryDecision {
     const { rules, sandbox } = options;
     if (call.tool.name === "bash") return checkCommand(rules, sandbox);
-    if (call.tool.name === "open_app") return checkOpenApp(rules, call.args);
+    if (call.tool.name === "open_app") return checkOpenApp(rules, call.args, config.cwd);
     try {
       return checkFileTool(rules, call.tool.name, call.args, config.cwd);
     } catch (error) {
@@ -166,7 +171,9 @@ export function permissionModule(context: ModuleContext, options: PermissionOpti
                 : "The user did not allow this action outside your workspaces. Don't retry it; stay inside your workspaces or ask the user.",
             };
           }
-          return undefined;
+          // The user's answer stands in for the approval mode; the write guard still holds.
+          const refused = await guard(call).catch(() => null);
+          return refused ? { block: true, reason: refused } : undefined;
         }
       }
 

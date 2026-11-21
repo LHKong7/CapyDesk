@@ -241,6 +241,7 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
 
       const run = async () => {
         const absolutePath = await resolveReadPath(args.path, ctx.cwd);
+        ctx.checkPath?.(absolutePath, "read");
         await access(absolutePath, constants.R_OK);
         const mimeType = await detectImageMimeTypeFromFile(absolutePath);
 
