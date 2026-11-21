@@ -93,8 +93,13 @@ A running process keeps the code it started with. After changing `igor/*`, resta
 
 - **Profile change.** A change that needs a restart (`needsRestart`) restarts the worker. This happens right away when idle, or after the current run. Every restart passes the bridge's current session file (`session.mode: "open"`), so the conversation goes on.
 - **Idle stop.** An idle agent is stopped after 10 minutes on machines under 4 GiB, after 30 minutes otherwise. The next message starts it again and it continues the newest session.
-- **Worker exits.** When a worker exits unexpectedly, the bridge revokes its token, closes its open approval cards, releases its desktop turn and shows the error. The next command starts a new worker, which reopens the same session file.
-- **Gateway exits.** The server starts it again after 1 s and re-registers every token it handed out. A worker's model request that finds the socket gone fails with "Model gateway service is temporarily unavailable (…)". That wording is what pi-ai counts as a transient error, so the session's retry covers a gateway restart. The next request reconnects.
+- **Worker exits.** When a worker exits unexpectedly, the bridge revokes its token, closes its open approval cards, releases its desktop turn and shows the error. The next command starts a new worker, which reopens the same session file. A run that was going is over:
+  - its changes still become a version;
+  - in a group, the member's turn ends with a notice ("… 没有完成回答"), and the group goes on with the next member or request.
+
+  A restart during a run ends it the same way.
+- **Deleted while starting.** An agent deleted while its worker starts, or while it waits for a run slot, never starts: the bridge is disposed, checks after every step of the start, and stops what it started.
+- **Gateway exits.** The server starts it again after 1 s, waiting twice as long each time it exits again soon after starting (up to 30 s), and re-registers every token it handed out. A gateway that doesn't come up within a minute is stopped, not kept. A worker's model request that finds the socket gone fails with "Model gateway service is temporarily unavailable (…)". That wording is what pi-ai counts as a transient error, so the session's retry covers a gateway restart. The next request reconnects.
 
 ## Protocol
 
@@ -115,7 +120,7 @@ Igor → server   { type: "ready", protocol }                       once, at sta
 | Command | Fields | Does |
 |---|---|---|
 | `init` | `config: IgorConfig` | First command; replies with `get_state`'s data |
-| `prompt` | `message`, `images?`, `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}` |
+| `prompt` | `message`, `images?`, `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}`. The answer comes before the run's first event, so the bridge always sends a behavior and counts the agent as working from a "started" |
 | `inject` | `messages: InjectedMessage[]`, `deliver: "context" \| "followUp"`, `budget?` | Custom messages (group messages); see [Injected messages](#injected-messages) |
 | `abort` | | Cancels open host requests, aborts the run and waits until it settles |
 | `clear_queue` | | Drops queued steering and follow-ups |
@@ -265,7 +270,7 @@ The user's message is built (skills, templates, images) before it is queued. If 
 ### Limits and budgets
 
 `finishTurn` counts turns.
-- **Turn limit.** With `limits.maxTurnsPerRun`, the run ends with `max_turns` after the turn that reaches the limit, if that turn called tools.
+- **Turn limit.** With `limits.maxTurnsPerRun`, the run ends with `max_turns` after the turn that reaches the limit, if that turn called tools. The chat says so. Messages still queued stay queued and reach the next run (steering at its first poll, follow-ups at its end), as pi does with messages left after an abort.
 - **Budget.** With a `budget` (`maxTokens`, `maxCost`), the run ends with `budget` once the run's usage reaches it.
 
 Either way the current turn finishes first.
@@ -293,7 +298,7 @@ Sections, in order:
 | `tools` | Each active tool's `promptSnippet` |
 | `rules` | Each tool's `promptGuidelines`, plus pi's general rules |
 | `addendum` | The profile's `append` instructions, or `APPEND_SYSTEM.md` |
-| `project_context` | Context files: the Igor directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off |
+| `project_context` | Context files: the Igor directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off. For a managed workspace (inside the state directory) the search stops below the state directory, so the folders around it (e.g. the anywhere checkout) are not read |
 | `skills` | Each skill's name, description and location (when `read` or `bash` is active) |
 | `cwd` | The working directory |
 | `mcp_servers` | MCP module: connected servers and how to reach their tools |
@@ -348,6 +353,7 @@ pi's tools (`igor/tools/`), in pi's order:
 | `scroll`, `move_mouse` | gui / never |
 | `type_text`, `open_app` | gui / review |
 
+- **Keys.** `press_keys` refuses a key that is an xdotool command name (`exec`, `type`, `sleep`, `get…`, `window…`, …): xdotool chains commands, so `a exec sh x` would run `sh x`.
 - **Screenshots** are scaled to fit 1280×800 (`lib/agent/coords.ts`). The model gives coordinates in screenshot pixels, which are mapped back to the desktop.
 - **After an action**, the tool waits 600 ms and returns a fresh screenshot unless asked not to.
 - **Shared desktop.** Every action first asks for the agent's turn (`acquire`). It is refused (`stale`) when someone else used the desktop since this agent's last screenshot.
@@ -368,16 +374,17 @@ MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always sta
 
 1. **Workspace boundary** (every approval mode; `lib/workspace/boundary.ts`):
    - `bash` is checked with `checkCommand`, `open_app` with `checkOpenApp`, file tools with `checkFileTool` on the real path.
+   - An app on the profile's `allowedApps` opens without a card only when the command is plain (no shell syntax), a program given by path is the one PATH finds, and every file it is asked to open (`/…`, `~/…`, `./…`, `file://…`) is in the agent's workspaces.
    - The result is `allow`, `deny` (blocked, recorded as "越界", noted in the Agent Terminal) or `ask`. `ask` shows a card with allow/deny, and for `open_app` also "本次会话都允许".
    - A path that can't be resolved is refused unless the boundary is off.
 2. **Write guard:**
    - Before `write`, `check_write` asks the server whether someone else changed the file since this agent last read it.
-   - If so, the call is refused: "<名称> 在你上次读取之后改过这个文件，请先重新读取".
+   - If so, the call is refused: "<名称> 在你上次读取之后改过这个文件，请先重新读取". This holds after an out-of-bounds write the user allowed too; the user's answer only stands in for the approval mode.
 3. **Approval mode**, read from the agent's settings file on every call, so a change in the chat applies to the next call:
    - `approval: "never"` tools pass.
    - `auto` lets everything pass.
    - `user` asks with a card ("允许 Agent 执行这个操作吗？"), unless the tool was allowed for the session.
-   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. If the review fails, the user is asked (fail closed).
+   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. If the review fails, or the action is longer than the reviewer reads (4000 characters of JSON), the user is asked (fail closed).
 
 Every decision is appended to the session as a `REVIEW_ENTRY_TYPE` custom entry. The chat draws badges from these, live and from history. A cancelled request (abort, new session) blocks the call with "The approval request was cancelled". "Allow for this session" is per tool name, and resets with a new session.
 
@@ -385,7 +392,7 @@ Every decision is appended to the session as a `REVIEW_ENTRY_TYPE` custom entry.
 
 `igor/sandbox.ts` builds both from the configuration.
 
-**Rules** (`BoundaryRules`): the boundary mode, the workspaces as real paths with their access, the state directory (always refused), the home directory, and the agent's skill folders (read-only, readable whatever the boundary). File tools are judged by the deepest zone that contains the real path.
+**Rules** (`BoundaryRules`): the boundary mode, the workspaces as real paths with their access, the state directory (always refused), the home directory, the agent's skill folders (read-only, readable whatever the boundary) and its own `tmp` (writable, though it lies in the state directory). File tools are judged by the deepest zone that contains the real path.
 - `confirm` asks before writes outside writable workspaces.
 - `strict` refuses those writes, and refuses reads outside too.
 
@@ -397,15 +404,31 @@ Every decision is appended to the session as a `REVIEW_ENTRY_TYPE` custom entry.
 
 The terminal runner stays outside the sandbox and wraps only the command. Without bwrap, `strict` asks before every command. `npm run desktop:doctor` reports whether bwrap works.
 
+**What the file tools check themselves.** The permission module checks a call before it runs; under a boundary the tools also get two checks in their context:
+- `checkPath`: `read`, `write` and `edit` check the real path again right before they open the file. A path that became a symlink into the state directory while the call waited (an approval card) is refused.
+- `hidden`: `grep` and `find` leave results in the state directory out, for a workspace that contains it.
+
+**/tmp.** In the sandbox, commands see the agent's `tmp` as `/tmp`, and long outputs are saved there under that name. A file tool given a `/tmp/…` path that exists only in the agent's `tmp` opens it there; other `/tmp` paths keep meaning the real `/tmp`.
+
+**Known limits** (deliberate for now):
+- The sandbox shares the host's network, so a command can reach the anywhere server on 127.0.0.1 and the X display.
+- Processes a command starts in the background outlive it; they are not in a PID namespace of their own.
+- Credential variables in the server's environment reach the agents' commands (by choice: they are not stripped).
+
 ## Agent Terminal
 
 `igor/terminal.ts` with `igor/terminal-runner.sh`; the backend of the `bash` tool.
 
 - **tmux session.** Commands run in a tmux session (socket `paths.tmuxSocket`, `anywhere-agent` for `main`). It is shown as the "Agent Terminal" window on the agent's desktop, so the user watches each command run. Agents without a desktop get no window.
-- **Jobs.** Each command is a job file in `terminalDir`, handed to the runner through a FIFO. The runner writes the output, the exit code and, for writable workspaces other than home, the list of changed and deleted files (`<job>.changed`, found with `find -newer`, at most 200, skipping `.git`, `node_modules` and the like). The worker reports that list with `files_changed`.
+- **Jobs.** Each command is a job file in `terminalDir`, handed to the runner through a FIFO.
+  - The job runs in a session (process group) of its own, its output going to `<job>.out`, which `tail` shows in the window. A command is done when its shell exits, whatever it leaves in the background (`npm run dev &`).
+  - The runner then writes the exit code and, for writable workspaces other than home, the files changed, created or deleted (`<job>.changed`: `find -newer` plus a before/after listing, so `mv` and `tar x` count; at most 200, skipping `.git`, `node_modules` and the like). The worker reports them with `files_changed`.
+  - A working directory that no longer exists refuses the command ("Working directory does not exist", pi's message); nothing runs elsewhere.
+  - `DISPLAY` is set for agents with a desktop and unset for the others (the tmux server keeps the environment it started with).
 - **Desktop turn.** Before opening its window on a shared desktop, the terminal asks for the desktop turn. The wait ends with the command's abort, and notes (`[read] file` lines) wait at most 3 s.
 - **Stale sessions.** A session whose runner serves another job directory (another state directory using the same socket name) is replaced.
-- **Timeouts and aborts.** A timeout throws `timeout:<seconds>`, and an abort throws `aborted`; both kill the job's process group.
+- **Timeouts and aborts.** A timeout throws `timeout:<seconds>`, and an abort throws `aborted`. Both send SIGINT to the job's process group (its id is in `<job>.pid`), then SIGKILL after 5 s; Ctrl+C in the window interrupts the job the same way.
+- **A dead runner.** While a command runs, the terminal checks every second that its tmux session is alive. If the runner died (an agent ran `tmux kill-server`), the command fails at once and the next one gets a new session.
 
 ## Modules
 
@@ -461,7 +484,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Compatibility.** The gateway runs pi's `ModelRuntime` with pi-ai's providers, `auth.json`, `models.json`, OAuth refresh and the remote catalogs, so every vendor pi supports works the same way. A llama.cpp provider is added (`igor/gateway/llama/`).
 - **Identity.** Requests carry Igor's own identity: user agent `Igor/<version> (<platform>; node/<version>; <arch>)`, and no pi attribution headers.
 - **Request options.** Options come from `settings.json` with pi's defaults: transport, timeouts, provider retries, thinking budgets. A caller may set `reasoning`, `sessionId`, `maxTokens`, `temperature`, `cacheRetention`, `toolChoice`.
-- **Worker socket** (`<stateDir>/run/gateway.sock`, JSONL):
+- **Worker socket** (`<stateDir>/run/gateway.sock`, JSONL; requests other than model calls time out after a minute):
   - Each connection first says hello with its token; unknown tokens are refused.
   - Then `models.list`, `models.get`, `llm.stream` (events without pi-ai's growing `partial`, then the final message), `llm.complete`, `llm.cancel`, `mcp.config`, `mcp.authorize`.
   - Every finished reply's usage goes to the server as a `usage` record, tagged with the agent and group.
@@ -476,7 +499,9 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Format.** An append-only JSONL tree. The first line is `{type: "session", version: 3, id, timestamp, cwd}`. Each entry is `{type, id, parentId, timestamp, …}`, a child of the current leaf.
 - **Entry types:** `message`, `custom_message` (injected messages), `custom` (app records such as approvals; never in the model's context), `model_change`, `thinking_level_change`, `compaction`, `context_edit` (hide or replace an entry's content, used for failed retries), `branch_summary`, `label`, `session_info`, `usage`.
 - **Writes.** The file is created only once the session holds a user or assistant message. Each later entry is one synchronous append, so it is on disk before any event reports it.
-- **Location.** `<sessionDir>/<timestamp>_<id>.jsonl`. For `main` this is `<igorDir>/sessions/--<cwd with dashes>--/`, where pi kept it; other agents use `agents/<id>/sessions/`, and group members `groups/<id>/members/<agent>/sessions/`. `continue` opens the newest file.
+- **Damage.** A partial last line (a write cut short by a kill or a full disk) is skipped. Opening adds the missing newline, as pi does, and after a failed append the next entry starts a line of its own, so nothing after the damage is lost.
+- **Size.** Files are read in 1 MiB chunks, so a session past V8's longest string (about 512 MiB) still opens.
+- **Location.** `<sessionDir>/<timestamp>_<id>.jsonl`. For `main` this is `<igorDir>/sessions/--<cwd with dashes>--/`, where pi kept it; other agents use `agents/<id>/sessions/`, and group members `groups/<id>/members/<agent>/sessions/`. `continue` opens the newest file, passing over files that aren't sessions. `open` (a restart) reopens the file; a session that never reached the disk (new, no message yet), or an empty file, begins again at that path with its id, so a restart never falls back to an older conversation.
 - **Projection.** `projection()` rebuilds the context from the active branch: messages, context edits applied, compaction summaries in place of older entries, and the current model and thinking level.
 - **Images.** `releaseImages()` replaces image data that left the context with a marker, so large base64 strings don't stay in memory. The file keeps them.
 
@@ -502,7 +527,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 **Skills** (`igor/skills.ts`, pi's discovery, validation and format):
 - **Sources.** Skills load from the profile's library skills (`<stateDir>/skills/<name>/`, passed as `skills.dirs`) and, unless `installedSkills` is off, from the Igor directory's `skills/` and `~/.agents/skills`.
 - **Format.** A skill is a directory with `SKILL.md`: YAML frontmatter with `name` and `description`, then the body.
-- **Use.** The system prompt lists each skill's name, description and file location, and the model reads the file when a task matches. `/skill:name args` in a message expands to the skill's body.
+- **Use.** The system prompt lists each skill's name, description and file location, and the model reads the file when a task matches. `/skill:name args` in a message expands to the skill's body; if the file can't be read, a notice says so and the message is sent as written (pi's behavior).
 - **`disable-model-invocation`** leaves a skill out of the prompt but keeps the command.
 
 **Prompt templates** (`igor/prompt-templates.ts`, pi's): `<igorDir>/prompts/*.md` with optional frontmatter (`description`, `argument-hint`). A message `/name args` expands the template. Arguments are split as a shell does with quotes, and placed with `$1`, `$@`, `$ARGUMENTS`, `${N:-default}` and `${@:N:L}`.
@@ -577,12 +602,16 @@ Tests use `node:test` through tsx. `npm run test:igor` runs `scripts/test-igor-*
 | `scripts/test-igor-gateway.ts` | The gateway: providers from `ModelRuntime`, streaming over the socket, unknown tokens, reconnecting after a restart |
 | `scripts/test-igor-mcp.ts` | MCP: configuration and values, OAuth files, exposure and `tool_search`, results, resources, the sandbox, real stdio and HTTP servers |
 | `scripts/test-igor-process.ts` | Worker and gateway as real processes: gateway death and reconnect, restart, a crash mid-tool, aborts with pending permissions and in flight |
-| `scripts/test-igor-terminal.ts` | Agent Terminal recovery and abortable waits |
+| `igor/session-file.test.ts` | Session files under damage and growth (partial lines, long lines, reopening a session that never reached the disk); context files around the state directory; unreadable skills |
+| `igor/jsonl.test.ts` | Line splitting across chunks and in linear time; requests that time out |
+| `scripts/test-igor-terminal.ts` | Agent Terminal: stale sessions, abortable waits, background children, aborts by process group, a dead runner, a missing folder, moved files, `DISPLAY` |
 | `scripts/test-igor-requests.ts` | The HTTP requests sent to each vendor API, against requests recorded from pi (`scripts/fixtures/igor-requests/`) |
 | `scripts/test-igor-conformance.ts` | Events, session entries and history for `PLAN:` scenarios, against pi's (`scripts/fixtures/igor-conformance/`) |
 | `scripts/e2e-app.ts` (`npm run test:app`) | 18 scenarios through the registry, bridges, desktop and bwrap, against pi's results (`scripts/fixtures/igor-app/pi.json`); needs the Ubuntu packages, about a minute |
 
-The last three compare with results recorded from pi 1.5.2 before it was removed. They can't be re-recorded: after an intended change, check the difference and update the fixture by hand. A change to `igor/loop.ts` or `igor/session.ts` should keep `pi-parity` green.
+Two files in `npm run test:agents` cover Igor from the server's side: `scripts/test-agent-lifecycle.ts` (a real registry with a stand-in worker, `scripts/fixtures/fake-igor-worker.mjs`: deleting while starting, stopping a group while a member starts, a crash mid-run, saving a key while a member waits, a second message right after the first) and `scripts/test-agent-boundary-tools.ts` (the ways around the boundary and the approval modes that review found).
+
+The last three in the table compare with results recorded from pi 1.5.2 before it was removed. They can't be re-recorded: after an intended change, check the difference and update the fixture by hand. A change to `igor/loop.ts` or `igor/session.ts` should keep `pi-parity` green.
 
 For manual runs, `npm run mock:llm -- --install` adds a scripted OpenAI-compatible model.
 - The prompt `演示` tours every tool.
