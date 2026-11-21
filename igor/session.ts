@@ -19,7 +19,7 @@ import { runLoop, type LoopEvent, type LoopHooks, type ToolCallInfo } from "./lo
 import { addUsage, EMPTY_USAGE, messageText, type AgentMessage, type CustomMessage } from "./messages";
 import type { HostClient, IgorModule, ModuleContext, ModuleFactory, ModuleSession } from "./modules/types";
 import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from "./prompt";
-import { SessionFile, type SessionEntry } from "./session-file";
+import { SessionFile, SessionFormatError, type SessionEntry } from "./session-file";
 import { readIgorSettings, type IgorSettings } from "./settings";
 import { expandPromptTemplate, loadPromptTemplates, type PromptTemplate } from "./prompt-templates";
 import { expandSkillCommand, loadSkills, type Skill } from "./skills";
@@ -144,12 +144,7 @@ export class AgentSession implements ModuleSession {
   // --- setup -----------------------------------------------------------------
 
   async init() {
-    const { session, paths, cwd } = this.config;
-    this.file = session.mode === "open" && session.file && fs.existsSync(session.file)
-      ? SessionFile.open(session.file)
-      : session.mode === "new"
-        ? SessionFile.create(paths.sessionDir, cwd)
-        : SessionFile.continueRecent(paths.sessionDir, cwd);
+    this.file = this.openSessionFile();
     const context: ModuleContext = { config: this.config, host: this.deps.host, session: this, log: (message) => this.log(message), gateway: this.deps.gateway };
     this.modules = (this.deps.modules ?? []).map((factory) => {
       try {
@@ -160,6 +155,25 @@ export class AgentSession implements ModuleSession {
       }
     }).filter((mod): mod is IgorModule => mod !== null);
     await this.loadConversation();
+  }
+
+  /**
+   * The session to work in: on a restart (`open`) the same one, also when
+   * it never reached the disk (then it begins at that path, as pi does);
+   * else the newest in the session directory, or a new one.
+   */
+  private openSessionFile(): SessionFile {
+    const { session, paths, cwd } = this.config;
+    if (session.mode === "open" && session.file) {
+      try {
+        return SessionFile.reopen(session.file, cwd);
+      } catch (error) {
+        if (!(error instanceof SessionFormatError)) throw error;
+        this.log(`${(error as Error).message} Starting a new session.`);
+        return SessionFile.create(paths.sessionDir, cwd);
+      }
+    }
+    return session.mode === "new" ? SessionFile.create(paths.sessionDir, cwd) : SessionFile.continueRecent(paths.sessionDir, cwd);
   }
 
   /** Read the conversation from the session file and settle the model and thinking level. */
@@ -272,7 +286,7 @@ export class AgentSession implements ModuleSession {
       customPrompt: instructions?.mode === "replace" ? instructions.text : readPromptFile(igorDir, "SYSTEM.md"),
       appendPrompt: instructions?.mode === "append" ? instructions.text : readPromptFile(igorDir, "APPEND_SYSTEM.md"),
       tools: this.activeTools(),
-      contextFiles: config.contextFiles ? loadContextFiles(igorDir, config.cwd) : [],
+      contextFiles: config.contextFiles ? loadContextFiles(igorDir, config.cwd, config.paths.stateDir) : [],
       skills: this.skills,
       cwd: config.cwd,
       sections: moduleSections,
@@ -703,7 +717,8 @@ export class AgentSession implements ModuleSession {
    * prompt template (`/name args`), then the images fitted, with their notes.
    */
   private async userPrompt(text: string, images: ImageContent[] | undefined): Promise<AgentMessage> {
-    const expanded = expandPromptTemplate(expandSkillCommand(text, this.skills), this.templates);
+    const skill = expandSkillCommand(text, this.skills, (name, error) => this.notify("error", `技能“${name}”读取失败，消息按原样发送：${error}`));
+    const expanded = expandPromptTemplate(skill, this.templates);
     const normalized = await this.normalizeImages(images ?? []);
     // The images' notes (original size, conversion, left out) follow the prompt, as pi writes them.
     return this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);

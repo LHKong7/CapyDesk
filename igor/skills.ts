@@ -250,14 +250,22 @@ export function formatSkillsForPrompt(skills: Skill[], reader: "read" | "bash" |
  * `/skill:name args` → the skill's body (as pi's _expandSkillCommand); other
  * text, and unknown skills, unchanged.
  */
-export function expandSkillCommand(text: string, skills: Skill[]): string {
+export function expandSkillCommand(text: string, skills: Skill[], onError?: (skill: string, error: string) => void): string {
   if (!text.startsWith("/skill:")) return text;
   const space = text.indexOf(" ");
   const name = space === -1 ? text.slice(7) : text.slice(7, space);
   const args = space === -1 ? "" : text.slice(space + 1).trim();
   const skill = skills.find((candidate) => candidate.name === name);
   if (!skill) return text;
-  const body = parseFrontmatter(fs.readFileSync(skill.filePath, "utf8")).body.trim();
+  let content: string;
+  try {
+    content = fs.readFileSync(skill.filePath, "utf8");
+  } catch (error) {
+    // As pi: report it and send the message as written (a skill removed or renamed meanwhile).
+    onError?.(skill.name, error instanceof Error ? error.message : String(error));
+    return text;
+  }
+  const body = parseFrontmatter(content).body.trim();
   const block = `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
   return args ? `${block}\n\n${args}` : block;
 }

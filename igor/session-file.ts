@@ -128,12 +128,59 @@ export function newestSession(dir: string): string | null {
   return files.find(({ file }) => readHeader(file))?.file ?? null;
 }
 
+/** The file is not a session file (no header, or a format Igor does not read). */
+export class SessionFormatError extends Error {
+  override name = "SessionFormatError";
+}
+
+const CHUNK = 1 << 20;
+
+/**
+ * Each line of a file, read in chunks (a session file can outgrow the
+ * longest string V8 allows, about 512 MiB). Says whether the file ends
+ * with a newline (an empty file counts as ending with one).
+ */
+function forEachLine(file: string, onLine: (line: string) => void): { endsWithNewline: boolean } {
+  const fd = fs.openSync(file, "r");
+  try {
+    const chunk = Buffer.alloc(CHUNK);
+    let pending: Buffer[] = [];
+    let lastByte = 10;
+    for (;;) {
+      const read = fs.readSync(fd, chunk, 0, CHUNK, null);
+      if (read === 0) break;
+      const view = chunk.subarray(0, read);
+      let start = 0;
+      for (let newline = view.indexOf(10, start); newline !== -1; newline = view.indexOf(10, start)) {
+        pending.push(view.subarray(start, newline));
+        onLine(Buffer.concat(pending).toString("utf8"));
+        pending = [];
+        start = newline + 1;
+      }
+      // The chunk buffer is reused: keep a copy of the unfinished line.
+      if (start < read) pending.push(Buffer.from(view.subarray(start)));
+      lastByte = view[read - 1];
+    }
+    if (pending.length) onLine(Buffer.concat(pending).toString("utf8"));
+    return { endsWithNewline: lastByte === 10 };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The session id in a file name `<timestamp>_<id>.jsonl`, if it has one. */
+function idFromName(file: string): string | null {
+  return /_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(path.basename(file))?.[1] ?? null;
+}
+
 export class SessionFile {
   private header: SessionHeader;
   private all: SessionEntry[] = [];
   private byId = new Map<string, SessionEntry>();
   private leaf: string | null = null;
   private flushed: boolean;
+  /** The file may not end with a newline (a write failed part way): the next append starts a line. */
+  private brokenTail = false;
 
   private constructor(readonly file: string, header: SessionHeader, entries: SessionEntry[], flushed: boolean) {
     this.header = header;
@@ -149,47 +196,75 @@ export class SessionFile {
   static create(dir: string, cwd: string): SessionFile {
     const id = uuidv7();
     const timestamp = new Date().toISOString();
-    const file = path.join(dir, `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`);
+    return SessionFile.createAt(path.join(dir, `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`), cwd, id, timestamp);
+  }
+
+  /**
+   * A new session at exactly this path: a session reopened (a restart)
+   * before its first message reached the disk, as pi does it. It keeps the
+   * id its file name gives.
+   */
+  static createAt(file: string, cwd: string, id = idFromName(file) ?? uuidv7(), timestamp = new Date().toISOString()): SessionFile {
     return new SessionFile(file, { type: "session", version: SESSION_VERSION, id, timestamp, cwd }, [], false);
+  }
+
+  /**
+   * Open a session for a restart: the file, or a new session at its path
+   * when it was never written (or is empty: a crash right after creating it).
+   */
+  static reopen(file: string, cwd: string): SessionFile {
+    const size = fs.statSync(file, { throwIfNoEntry: false })?.size;
+    if (!size) {
+      if (size === 0) fs.rmSync(file, { force: true });
+      return SessionFile.createAt(file, cwd);
+    }
+    return SessionFile.open(file);
   }
 
   /** Read a session file. Version 2 files are read as version 3 (pi's `hookMessage` role is `custom`). */
   static open(file: string): SessionFile {
-    const lines = fs.readFileSync(file, "utf8").split("\n");
     let header: SessionHeader | null = null;
     const entries: SessionEntry[] = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
+    const { endsWithNewline } = forEachLine(file, (line) => {
+      if (!line.trim()) return;
       let record: Record<string, unknown>;
       try {
         record = JSON.parse(line);
       } catch {
-        continue; // a partial last line from a crash
+        return; // a partial last line from a crash
       }
       if (record.type === "session") {
         header ??= record as unknown as SessionHeader;
-        continue;
+        return;
       }
-      if (typeof record.id !== "string" || typeof record.type !== "string") continue;
+      if (typeof record.id !== "string" || typeof record.type !== "string") return;
       if (record.type === "message") {
         const message = record.message as { role?: string } | undefined;
         if (message?.role === "hookMessage") message.role = "custom";
       }
       entries.push(record as unknown as SessionEntry);
-    }
-    if (!header) throw new Error(`${file} is not a session file.`);
-    if (header.version === 1) throw new Error(`${file} uses session format 1, which Igor does not read.`);
-    return new SessionFile(file, { ...header, version: SESSION_VERSION }, entries, true);
+    });
+    const found = header as SessionHeader | null;
+    if (!found) throw new SessionFormatError(`${file} is not a session file.`);
+    if (found.version === 1) throw new SessionFormatError(`${file} uses session format 1, which Igor does not read.`);
+    // A partial last line (a write cut short) is left behind; new entries start on a line of their own (pi does this too).
+    if (!endsWithNewline) fs.appendFileSync(file, "\n");
+    return new SessionFile(file, { ...found, version: SESSION_VERSION }, entries, true);
   }
 
-  /** The newest session in `dir`, or a new one. Not filtered by working directory: the directory is the agent's. */
+  /**
+   * The newest session in `dir`, or a new one when there is none or it is
+   * not a session file. Not filtered by working directory: the directory is
+   * the agent's. Other errors (permissions, I/O) are thrown, so a
+   * conversation is never silently left behind.
+   */
   static continueRecent(dir: string, cwd: string): SessionFile {
     const file = newestSession(dir);
     if (file) {
       try {
         return SessionFile.open(file);
-      } catch {
-        /* unreadable: start a new one */
+      } catch (error) {
+        if (!(error instanceof SessionFormatError)) throw error;
       }
     }
     return SessionFile.create(dir, cwd);
@@ -253,7 +328,15 @@ export class SessionFile {
       }
       this.flushed = true;
     } else {
-      fs.appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
+      // After a failed write the file may end in part of a line: begin a new one first.
+      const line = `${this.brokenTail ? "\n" : ""}${JSON.stringify(entry)}\n`;
+      try {
+        fs.appendFileSync(this.file, line);
+        this.brokenTail = false;
+      } catch (error) {
+        this.brokenTail = true;
+        throw error;
+      }
     }
   }
 

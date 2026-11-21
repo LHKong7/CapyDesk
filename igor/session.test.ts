@@ -254,6 +254,34 @@ test("a new process continues the latest session", async (t) => {
   assert.ok(again.messages.some((message) => message.role === "user"));
 });
 
+test("a restart reopens a new session that has no message yet, not the conversation before it", async (t) => {
+  const first = setup(t);
+  await first.session.init();
+  first.faux.setResponses([fauxAssistantMessage([fauxText("one")])]);
+  const settled = first.nextSettle();
+  await first.session.prompt("the old conversation", undefined, undefined);
+  await settled;
+  await first.session.newSession();
+  const fresh = first.session.state();
+  assert.ok(!fs.existsSync(String(fresh.sessionFile)), "a new session reaches the disk with its first message");
+
+  // The bridge restarts Igor on the session it last saw (idle stop, profile change).
+  const again = new AgentSession({ ...first.config, session: { mode: "open", file: String(fresh.sessionFile) } }, {
+    gateway: new LocalGateway((() => {
+      const models = createModels();
+      models.setProvider(first.faux.provider);
+      return models;
+    })()),
+    host: { request: async () => ({ cancelled: true }), server: async (_request, fallback) => fallback },
+    emit: () => {},
+    terminal: directBackend,
+  });
+  await again.init();
+  assert.equal(again.state().sessionFile, fresh.sessionFile);
+  assert.equal(again.state().sessionId, fresh.sessionId);
+  assert.ok(!again.messages.some((message) => message.role === "user"), "the old conversation is not reopened");
+});
+
 test("a run budget ends the run after the turn that reaches it", async (t) => {
   const { session, faux, events, nextSettle } = setup(t);
   await session.init();

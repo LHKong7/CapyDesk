@@ -40,12 +40,23 @@ function contextFileIn(dir: string): ContextFile | null {
   return null;
 }
 
+/** `dir` is `root` or inside it. */
+function within(dir: string, root: string): boolean {
+  const relative = path.relative(root, dir);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
 /**
  * Context files as pi finds them: Igor's directory's first, then one per
  * directory from the root down to the working directory.
  * (pi also skips a git worktree's copy of its main repository's file; Igor does not.)
+ *
+ * A working directory inside anywhere's state directory (a managed
+ * workspace, `<stateDir>/workspaces/<id>/files`) is a project of its own:
+ * the search stops below the state directory, so the folders around it
+ * (e.g. the anywhere checkout holding `.anywhere/`) are not read.
  */
-export function loadContextFiles(igorDir: string, cwd: string): ContextFile[] {
+export function loadContextFiles(igorDir: string, cwd: string, stateDir?: string): ContextFile[] {
   const files: ContextFile[] = [];
   const seen = new Set<string>();
   const global = contextFileIn(path.resolve(igorDir));
@@ -55,7 +66,10 @@ export function loadContextFiles(igorDir: string, cwd: string): ContextFile[] {
   }
   const ancestors: ContextFile[] = [];
   let dir = path.resolve(cwd);
+  const state = stateDir ? realOrResolved(stateDir) : undefined;
+  const stopAt = state && within(realOrResolved(dir), state) ? state : undefined;
   for (;;) {
+    if (stopAt && within(stopAt, realOrResolved(dir))) break;
     const file = contextFileIn(dir);
     if (file && !seen.has(file.path)) {
       ancestors.unshift(file);
@@ -66,6 +80,14 @@ export function loadContextFiles(igorDir: string, cwd: string): ContextFile[] {
     dir = parent;
   }
   return [...files, ...ancestors];
+}
+
+function realOrResolved(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
 }
 
 /** Read SYSTEM.md / APPEND_SYSTEM.md from Igor's directory (empty files count as none). */
