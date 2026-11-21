@@ -79,15 +79,14 @@ export interface ReviewRecord {
   reason?: string;
 }
 
-/** A pending question from the agent (approval prompt or generic dialog). */
+/** A pending question from the agent: an approval card (Igor's `permission` request). */
 export interface UIRequest {
   id: string;
-  method: "select" | "confirm" | "input" | "editor";
+  method: "select";
   title: string;
   message?: string;
   options?: string[];
-  placeholder?: string;
-  /** Present when this is a tool approval prompt from the anywhere extension. */
+  /** The tool call it asks about. */
   approval?: {
     toolCallId: string;
     toolName: string;
@@ -117,9 +116,9 @@ export interface AgentMeta {
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
   /** The agent's configuration. */
   profile?: AgentProfile;
-  /** Profile changes that take effect when the current run ends (pi restarts then). */
+  /** Profile changes that take effect when the current run ends (Igor restarts then). */
   pendingRestart?: boolean;
-  /** Tokens and cost of the current conversation (pi's session stats), updated after each run. */
+  /** Tokens and cost of the current conversation (Igor's `get_session_stats`), updated after each run. */
   usage?: AgentUsage;
   /** The latest run's changes, recorded as version snapshots ("撤销这一轮的修改"). */
   lastRun?: { at: number; changes: { workspaceId: string; workspaceName: string; commit: string; files: string[] }[] };

@@ -57,8 +57,6 @@ export type ActivityReply =
 export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest;
 export type ServerReply = DesktopReply | GroupReply | ActivityReply;
 
-export const GROUP_OPS = ["group_sync", "group_context"] as const;
-
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "anywhere-group";
 

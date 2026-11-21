@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs inside the "Agent Terminal" tmux pane on the virtual desktop.
 #
-# The pi extension (agent/terminal.ts) submits jobs by writing files into
+# Igor's Agent Terminal (igor/terminal.ts) submits jobs by writing files into
 # $JOBDIR and their id into the $JOBDIR/queue FIFO. Each job is printed and
 # executed here, so the user watches the agent's commands and output live,
-# while the extension streams the same output back to the model.
+# while Igor streams the same output back to the model.
 #
 #   <id>.cmd   script to execute with bash           -> <id>.out, <id>.exit
 #   <id>.show  the command as displayed (without injected environment)

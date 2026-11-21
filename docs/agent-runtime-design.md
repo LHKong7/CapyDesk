@@ -211,7 +211,7 @@ type AgentMessage =
 | `auto_retry_start` / `_end` | `attempt`、`maxAttempts`、`delayMs`、`errorMessage` / `success` | |
 | `compaction_start` / `_end` | `reason`、`result`、`errorMessage` | |
 | `agent_settled` | `aborted`，**新增** `report` | 一次运行（含重试和压缩）完全结束，每次运行恰好一个。见“运行报告” |
-| `module_error` | `module`、`error` | 代替 pi 的 `extension_error` |
+| `module_error` | `mod`、`error` | 代替 pi 的 `extension_error` |
 
 ## Agent loop（`igor/loop.ts`）
 

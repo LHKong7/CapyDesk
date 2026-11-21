@@ -344,7 +344,7 @@ agent 配置里的 `workspaces`（主工作区和附加工作区的 id 及读写
 
 ### T0 验证结果
 
-`scripts/verify-pi-team.ts` 用进程内的脚本模型（不需要 API Key）对已安装的 pi 逐项检查，升级 pi 后重跑即可；bubblewrap 部分需要装有 `bwrap`。pi 1.5.2、Ubuntu 24.04 上的结论：
+`scripts/verify-pi-team.ts`（删除 pi 时一并删除）曾用进程内的脚本模型（不需要 API Key）对已安装的 pi 逐项检查；bubblewrap 部分需要装有 `bwrap`。pi 1.5.2、Ubuntu 24.04 上的结论：
 
 1. **通过**。扩展命令经 RPC `prompt` 发送时返回 `disposition: "handled"`，不留用户消息，空闲时也不开始一轮；agent 工作中发送也立即执行（在这一轮结束前就收到回答）。
 2. **部分不同，已改设计**。`triggerTurn: true` 空闲时立即开始一轮；`deliverAs: "followUp"` 在工作中排到这一轮之后。但 `deliverAs: "nextTurn"` 的消息排在下一条用户消息**之后**交给模型；改为不带 `triggerTurn` 发送：空闲时立即写进会话，排在下一条用户消息之前（见“投递”）。

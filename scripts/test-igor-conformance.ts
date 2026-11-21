@@ -151,7 +151,7 @@ function omit(record: Json, ...keys: string[]): Json {
 }
 
 /** Raw events the bridge reads although `toUiEvent` drops them (lib/agent/bridge.ts, onPiEvent). */
-const BRIDGE_EVENTS = new Set(["agent_settled", "entry_appended", "notice", "auto_retry_start", "module_error", "extension_error", "host_request_cancelled"]);
+const BRIDGE_EVENTS = new Set(["agent_settled", "entry_appended", "notice", "auto_retry_start", "module_error", "host_request_cancelled"]);
 
 /** Fields whose values vary between runs: only whether they are there is compared. */
 const VOLATILE = new Set(["timestamp", "durationMs"]);

@@ -453,7 +453,7 @@ igor/                    Igor, the agent runtime (one process per agent)
   terminal-runner.sh     job runner inside the Agent Terminal's tmux pane
 components/
   workspace.tsx          chat + desktop layout
-  use-agent.ts           /agent WebSocket client and state
+  use-agents.ts          /agent WebSocket client and state
   chat/                  messages, tool cards, composer, approvals, API keys
   agent-overlay.tsx      the agent's current step drawn over the desktop
   desktop-app.tsx        desktop toolbar, start screen, take over / hand back

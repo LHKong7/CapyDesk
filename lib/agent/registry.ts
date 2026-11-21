@@ -304,6 +304,8 @@ export class AgentRegistry implements AgentHub {
     }
     this.bridges.delete(id);
     this.lease.release(id);
+    // A member waiting for a run slot stops waiting, so it never starts after this.
+    this.cancelWait(id);
     await bridge.shutdown();
     execFile("tmux", ["-L", memberPaths(this.stateDir, groupId, agentId).tmuxSocket, "kill-server"], () => {});
     new GroupStore(this.stateDir).trashMember(groupId, agentId);
@@ -324,7 +326,7 @@ export class AgentRegistry implements AgentHub {
         }
         const instance = bridge;
         return {
-          deliver: (prompt, budget) => instance.deliverGroup(prompt, budget),
+          deliver: (prompt, budget, current) => instance.deliverGroup(prompt, budget, current),
           stop: () => {
             this.cancelWait(instance.id);
             return instance.stopWork();
@@ -787,6 +789,7 @@ export class AgentRegistry implements AgentHub {
     }
     this.bridges.delete(id);
     this.lease.release(id);
+    this.cancelWait(id);
     await bridge.shutdown();
     if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
     // The agent's Agent Terminal (its own tmux server) outlives the agent process; close it too.
@@ -1219,7 +1222,7 @@ export class AgentRegistry implements AgentHub {
   // Shared desktop
   // -------------------------------------------------------------------------
 
-  /** An agent's extension asks the server something: about the shared desktop, or its group. */
+  /** An agent's Igor process asks the server something: about the shared desktop, or its group. */
   private async serverRequest(agentId: string, request: ServerRequest): Promise<ServerReply> {
     switch (request.op) {
       case "acquire":
@@ -1263,7 +1266,7 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** An agent's extension reports reads and changes, or asks whether it may overwrite a file. */
+  /** An agent's Igor process reports reads and changes, or asks whether it may overwrite a file. */
   private activityRequest(agentId: string, request: ActivityRequest): ActivityReply {
     const actor = this.actor(agentId);
     switch (request.op) {
@@ -1363,7 +1366,7 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** An agent's extension asks about the shared desktop. */
+  /** An agent's Igor process asks about the shared desktop. */
   private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
     const bridge = this.bridges.get(agentId);
     // An agent alone on its own desktop never waits for anyone.
@@ -1412,6 +1415,8 @@ export class AgentRegistry implements AgentHub {
           this.waiting.delete(id);
           this.scheduleRoster();
         });
+        // Deleted while it waited: it must not start (nor count as an ordinary agent).
+        if (!this.bridges.has(id)) throw new AdmitCancelled("这个 agent 已不存在。");
       }
     }
   }

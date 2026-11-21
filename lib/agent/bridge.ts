@@ -26,7 +26,7 @@ import {
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
 import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
-import type { HostRequestRecord, PermissionChoice, RunBudget } from "./igor-protocol";
+import type { HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./igor-protocol";
 import { IgorProcess } from "./igor-process";
 import type { ModelGateway } from "./model-gateway";
 import { describeTool } from "./tool-meta";
@@ -68,6 +68,7 @@ import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
+import { AdmitCancelled } from "../system/memory";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -109,7 +110,7 @@ interface BridgeOptions {
    * The agent finished working (its run settled), with its last answer and what
    * the run used (null when unknown); for group replies and round budgets.
    */
-  onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null }) => void;
+  onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null; error?: string }) => void;
   /** The agent started working (a run began). */
   onRunStarted?: () => void;
   /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
@@ -150,6 +151,10 @@ export class AgentBridge {
   lastActiveAt = Date.now();
   private agentProcess: AgentProcess | null = null;
   private starting: Promise<AgentProcess> | null = null;
+  /** Deleted (or the server stopping): no start may finish. */
+  private disposed = false;
+  /** Runs settled so far: a prompt's "started" counts only if its run hasn't already settled. */
+  private settledRuns = 0;
   /** Open permission requests: the option labels shown and the choices they stand for. */
   private permissionOptions = new Map<string, { labels: string[]; choices: PermissionChoice[] }>();
   private transcript = emptyTranscript();
@@ -338,16 +343,22 @@ export class AgentBridge {
    * new model list; a stopped agent gets it when it starts.
    */
   async credentialsChanged() {
-    const agent = this.agentProcess;
     // Igor asks the gateway for models on every request: refresh the list, no restart needed.
-    if (agent?.alive && !this.starting) {
-      const { models } = await agent.send<{ models: Json[] }>({ type: "get_available_models" });
-      const modelRefs = (models ?? []).map(toModelRef);
-      this.setMeta({ models: modelRefs, configuredProviders: [...new Set(modelRefs.map((m) => m.provider))] });
-      if (!this.meta.model) await this.applySavedModel(agent);
+    // A start in progress (perhaps waiting for a run slot) is not waited for: it refreshes once up.
+    if (this.starting) {
+      void this.starting.then((agent) => this.refreshModels(agent)).catch(() => {});
       return;
     }
-    await this.requestRestart();
+    const agent = this.agentProcess;
+    if (agent?.alive) await this.refreshModels(agent);
+  }
+
+  private async refreshModels(agent: AgentProcess) {
+    const { models } = await agent.send<{ models: Json[] }>({ type: "get_available_models" });
+    if (this.agentProcess !== agent) return;
+    const modelRefs = (models ?? []).map(toModelRef);
+    this.setMeta({ models: modelRefs, configuredProviders: [...new Set(modelRefs.map((m) => m.provider))] });
+    if (!this.meta.model) await this.applySavedModel(agent);
   }
 
   /** Stop the agent process to free memory if the agent is idle. The conversation resumes on the next message. */
@@ -388,6 +399,7 @@ export class AgentBridge {
   // -------------------------------------------------------------------------
 
   private ensureStarted(): Promise<AgentProcess> {
+    if (this.disposed) return Promise.reject(new AdmitCancelled("这个 agent 已不存在。"));
     if (this.starting) return this.starting;
     if (this.agentProcess?.alive) return Promise.resolve(this.agentProcess);
     if (!this.starting) {
@@ -400,11 +412,17 @@ export class AgentBridge {
 
   private async startAgent(): Promise<AgentProcess> {
     this.setMeta({ status: "starting", error: undefined, pendingRestart: undefined });
+    // The agent may be deleted (shutdown) while it starts: then nothing more starts.
+    const stillWanted = () => {
+      if (this.disposed) throw new AdmitCancelled("这个 agent 已不存在。");
+    };
     try {
       await this.admit?.();
+      stillWanted();
       const { stateDir, paths, profile } = this;
       // The desktop the agent works on (shared or its own) must be up first.
       const desktop = await this.prepareDesktop(profile);
+      stillWanted();
       const display = desktop?.state?.display;
       if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
@@ -424,6 +442,7 @@ export class AgentBridge {
       this.revokeToken();
       const token = await this.gateway.issueToken(profile.id, this._group?.id, profile.mcp?.servers);
       this.gatewayToken = token;
+      stillWanted();
       const agent: AgentProcess = new IgorProcess({
         cwd,
         env: baseEnv,
@@ -448,6 +467,7 @@ export class AgentBridge {
       agent.on("exit", (exit) => this.onAgentExit(agent, exit.stderr, exit.code));
       this.agentProcess = agent;
       await agent.start();
+      stillWanted();
 
       await this.refreshFromAgent(agent);
       await this.applySavedModel(agent);
@@ -465,6 +485,7 @@ export class AgentBridge {
       const cancelled = err instanceof Error && err.name === "AdmitCancelled";
       this.setMeta(cancelled ? { status: "stopped", error: undefined } : { status: "error", error: stderr ? `${message}\n${stderr}` : message });
       await failed?.stop();
+      this.revokeToken();
       throw err;
     }
   }
@@ -507,25 +528,40 @@ export class AgentBridge {
     if (this.agentProcess !== agent) return; // An intentional restart.
     this.agentProcess = null;
     this.revokeToken();
-    this.onRunEnded?.();
+    const running = this.meta.status === "running";
     this.log(`agent ${this.id} exited (code ${code})`);
     this.setMeta({
       status: "error",
       error: `Agent 进程意外退出。${stderr ? `\n${stderr}` : ""}`,
       pendingRequests: [],
     });
+    // Last: a group may start this member's next request right away.
+    this.endInterruptedRun(running, "Agent 进程意外退出");
+  }
+
+  /**
+   * The process went away during a run (it exited, or was restarted or
+   * stopped): the run is over, though no `agent_settled` will say so. Its
+   * changes become a version, and a group hears that no answer is coming.
+   */
+  private endInterruptedRun(running: boolean, error: string) {
+    this.onRunEnded?.();
+    if (running) this.onSettled?.({ aborted: true, text: null, usage: null, error });
   }
 
   private async restartAgent() {
     while (this.starting) await this.starting;
+    const old = this.agentProcess;
+    const running = Boolean(old) && this.meta.status === "running";
+    this.agentProcess = null;
     // Mark the whole restart busy, including the time spent stopping the old process.
     this.setMeta({ status: "starting", error: undefined });
-    const old = this.agentProcess;
-    this.agentProcess = null;
     this.starting = (async () => {
       await old?.stop();
       return this.startAgent();
     })().finally(() => { this.starting = null; });
+    // After the restart holds `starting`, so a group's next request waits for it instead of starting another process.
+    if (old) this.endInterruptedRun(running, "Agent 被重新启动");
     await this.starting;
   }
 
@@ -663,6 +699,7 @@ export class AgentBridge {
         }
         break;
       case "agent_settled":
+        this.settledRuns++;
         this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
         break;
       case "queue_update":
@@ -678,11 +715,8 @@ export class AgentBridge {
         if (review) this.setMeta({ reviews: { ...this.meta.reviews, [review.toolCallId]: review } });
         break;
       }
-      case "extension_error":
-        this.notify("error", `扩展出错（${event.event}）：${event.error}`);
-        break;
       case "module_error":
-        this.notify("error", `Igor 模块出错（${event.module}）：${event.error}`);
+        this.notify("error", `Igor 模块出错（${event.mod}）：${event.error}`);
         break;
       case "host_request_cancelled":
         this.dropRequest(String(event.id));
@@ -702,6 +736,10 @@ export class AgentBridge {
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
       this.onRunEnded?.();
+      if ((event.report as RunReport | undefined)?.stopReason === "max_turns") {
+        const limit = this.profile.limits?.maxTurnsPerRun;
+        this.notify("warning", `已达到每次运行最多 ${limit ?? ""} 轮的上限，Agent 先停下了。发一句“继续”可以让它接着做。`);
+      }
       this.reportSettled(Boolean(event.aborted));
       if (this.meta.pendingRestart) {
         this.restartAgent().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
@@ -746,10 +784,13 @@ export class AgentBridge {
    * session (as context, or asking it to answer: `inject`), then the user's
    * own message follows as a real prompt, after any current work.
    */
-  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget) {
+  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget, current: () => boolean = () => true) {
     this.lastActiveAt = Date.now();
     const agent = await this.ensureStarted();
+    // The group may have been stopped (or this member removed) while it started: nothing to deliver then.
+    if (!current()) return;
     const reply = (await this.onServerRequest?.({ op: "group_sync" })) as GroupReply | undefined;
+    if (!current()) return;
     if (reply?.ok && "content" in reply && reply.content) {
       await agent.send({
         type: "inject",
@@ -773,14 +814,22 @@ export class AgentBridge {
       this.interruptedByTakeOver = false;
       this.setMeta({ userControl: false });
     }
-    const busy = this.meta.status === "running";
-    await agent.send({
+    const settled = this.settledRuns;
+    // Always say how to queue it: the agent may already be working before this side has heard
+    // (agent_start comes after compaction and setup); Igor ignores it when idle.
+    const reply = await agent.send<{ disposition?: string }>({
       type: "prompt",
       message: text,
       images,
-      streamingBehavior: busy ? behavior : undefined,
+      streamingBehavior: behavior,
       ...(budget ? { budget } : {}),
     });
+    // A run started: working from now on, not from its first event (unless it already settled).
+    if (reply?.disposition === "started" && this.agentProcess === agent && !this.starting
+      && this.settledRuns === settled && this.meta.status !== "running") {
+      this.setMeta({ status: "running" });
+      this.onRunStarted?.();
+    }
   }
 
   /** Stop the current work and drop queued messages (the group was stopped). */
@@ -792,7 +841,7 @@ export class AgentBridge {
     if (this.meta.status === "running") await agent.send({ type: "abort" }).catch(() => {});
   }
 
-  /** A request from the agent: a permission card, a dialog, or a question for the registry. */
+  /** A request from the agent: a permission card, or a question for the registry. */
   private onHostRequest({ id, request }: HostRequestRecord) {
     if (request.kind === "server") {
       void this.answerServerRequest(id, request.request);
@@ -1018,6 +1067,7 @@ export class AgentBridge {
     this.agentProcess = null;
     if (agent) {
       await agent.stop();
+      this.revokeToken();
       this.onRunEnded?.();
     }
     clear();
@@ -1043,8 +1093,12 @@ export class AgentBridge {
     this.onChange?.();
   }
 
+  /** The agent is deleted or the server stops: its process ends, and no start finishes after this. */
   async shutdown() {
+    this.disposed = true;
     this.cancelPendingRequests();
+    // A start in progress sees `disposed` at its next step and stops what it started.
+    await this.starting?.catch(() => {});
     const agent = this.agentProcess;
     this.agentProcess = null;
     await agent?.stop();
