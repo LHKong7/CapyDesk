@@ -226,10 +226,19 @@ test("a path that becomes a symlink into the state directory after its call was 
   assert.match(results[1], /state directory/);
 });
 
-test("in the sandbox, file tools take /tmp as the agent's tmp, where saved outputs are", async (t) => {
-  const { results, tmp } = await boundedSession(t, "strict", [{ tool: "read", args: { path: "/tmp/bash-1.log" } }], {
-    prepare: ({ tmp }) => fs.writeFileSync(path.join(tmp, "bash-1.log"), "the saved output\n"),
+test("in the sandbox, a saved output named /tmp/… is read from the agent's tmp; other /tmp paths stay the real /tmp", async (t) => {
+  const name = `igor-saved-${process.pid}.log`;
+  const host = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "igor-real-tmp-")));
+  t.after(() => fs.rmSync(host, { recursive: true, force: true }));
+  const { results } = await boundedSession(t, "confirm", [
+    { tool: "read", args: { path: `/tmp/${name}` } },
+    { tool: "read", args: { path: path.join(host, "x.txt") } },
+  ], {
+    prepare: ({ tmp }) => {
+      fs.writeFileSync(path.join(tmp, name), "the saved output\n");
+      fs.writeFileSync(path.join(host, "x.txt"), "the real tmp\n");
+    },
   });
   assert.match(results[0], /the saved output/);
-  assert.ok(fs.existsSync(path.join(tmp, "bash-1.log")));
+  assert.match(results[1], /the real tmp/);
 });

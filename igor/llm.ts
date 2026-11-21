@@ -65,6 +65,9 @@ export function slimEvent(event: AssistantMessageEvent): LlmEvent {
  */
 export const ABORTED_BEFORE_START = "This operation was aborted";
 
+/** How long a gateway request other than a model call may take (models.*, mcp.config, mcp.authorize). */
+const GATEWAY_REQUEST_TIMEOUT_MS = 60_000;
+
 export function failedMessage(model: Pick<Model<Api>, "api" | "provider" | "id">, errorMessage: string, aborted = false): AssistantMessage {
   return {
     role: "assistant",
@@ -190,10 +193,11 @@ export class SocketGateway implements ModelGateway {
     return this.connecting;
   }
 
+  /** A request other than a model call; it fails after a minute without an answer, so a run never waits forever. */
   async request<T = unknown>(record: Json & { type: string }): Promise<T> {
     if (this.closed) throw new Error("The model gateway connection is closed.");
     const requester = await this.connect();
-    return requester.request<T>(record);
+    return requester.request<T>(record, { timeoutMs: GATEWAY_REQUEST_TIMEOUT_MS });
   }
 
   async getModel(provider: string, id: string): Promise<ModelInfo> {

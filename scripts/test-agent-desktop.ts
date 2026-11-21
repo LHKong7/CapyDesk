@@ -53,6 +53,28 @@ test("lease: others wait in line, and act only after looking at the screen again
   }
 });
 
+test("lease: a wait the agent withdraws leaves the line; the turn goes to the next and nobody turns stale for it", async () => {
+  const lease = new DesktopLease();
+  try {
+    await lease.acquire("a");
+    lease.saw("c");
+    const withdraw = new AbortController();
+    const b = track(lease.acquire("b", { signal: withdraw.signal }));
+    const c = track(lease.acquire("c"));
+    await settle();
+    assert.deepEqual(lease.info().queue, ["b", "c"]);
+    withdraw.abort(); // e.g. a note that gave up waiting for the desktop
+    await settle();
+    assert.match(String(b.error?.message), /aborted/);
+    assert.deepEqual(lease.info().queue, ["c"]);
+    lease.release("a");
+    await settle();
+    assert.equal(c.done, true);
+  } finally {
+    lease.dispose();
+  }
+});
+
 test("lease: a screenshot taken before someone else's action is stale", async () => {
   const lease = new DesktopLease();
   try {

@@ -278,6 +278,10 @@ test("config values resolve like pi's: ${VAR}, $VAR, escapes and !command", asyn
   assert.equal(await resolveConfigValue("!printf ' out '", "v", env), "out");
   await assert.rejects(resolveConfigValue("${NOPE}", "header \"X\"", env), /header "X" from environment variable: NOPE/);
   await assert.rejects(resolveConfigValue("!exit 3", "v", env), /shell command/);
+  // Something it leaves in the background does not hold the answer (or a run) up.
+  const started = Date.now();
+  assert.equal(await resolveConfigValue("!sleep 20 & echo token-value", "v", env), "token-value");
+  assert.ok(Date.now() - started < 3_000, `took ${Date.now() - started} ms`);
 });
 
 test("the settings page sees secrets masked, and saving keeps them and the rest of mcp.json", async () => {

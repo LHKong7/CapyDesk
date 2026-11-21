@@ -349,16 +349,17 @@ export class AgentSession implements ModuleSession {
   }
 
   /**
-   * In the sandbox the agent's tmp directory is /tmp, and saved outputs are
-   * named there: file tools take "/tmp/…" the same way, so the model can
-   * read what a command left in /tmp.
+   * In the sandbox the agent's tmp directory is /tmp, and long outputs are
+   * saved there under that name ("Full output: /tmp/bash-….log"). A file
+   * tool given such a path that exists only in the agent's tmp opens it
+   * there; any other /tmp path keeps meaning the real /tmp, as in pi.
    */
   private sandboxPaths(call: ToolCallInfo) {
     if (!this.config.boundary.sandbox || !call.tool.paths) return;
     const value = call.args.path;
-    if (typeof value === "string" && (value === "/tmp" || value.startsWith("/tmp/"))) {
-      call.args.path = path.join(this.config.paths.tmp, value.slice("/tmp".length));
-    }
+    if (typeof value !== "string" || !value.startsWith("/tmp/")) return;
+    const own = path.join(this.config.paths.tmp, value.slice("/tmp/".length));
+    if (!fs.existsSync(value) && fs.existsSync(own)) call.args.path = own;
   }
 
   // --- events -------------------------------------------------------------------

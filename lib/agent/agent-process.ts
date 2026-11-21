@@ -7,6 +7,7 @@
  * only (JSON strings may contain U+2028/2029), `response` records resolve
  * pending commands, and everything else is routed by the subclass.
  */
+import { lineSplitter } from "./line-splitter";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 
@@ -58,7 +59,6 @@ export interface JsonlProcessOptions {
 
 export abstract class JsonlProcess extends EventEmitter<AgentProcessEvents> {
   protected child: ChildProcess | null = null;
-  private buffer = "";
   private pending = new Map<string, Pending>();
   private nextId = 1;
   private stderrTail = "";
@@ -106,30 +106,25 @@ export abstract class JsonlProcess extends EventEmitter<AgentProcessEvents> {
   /** Called once the process is gone, before `exit` is emitted. */
   protected onClosed() {}
 
-  private onStdout(chunk: string) {
-    this.buffer += chunk;
-    let newline: number;
-    while ((newline = this.buffer.indexOf("\n")) !== -1) {
-      let line = this.buffer.slice(0, newline);
-      this.buffer = this.buffer.slice(newline + 1);
-      if (line.endsWith("\r")) line = line.slice(0, -1);
-      if (!line.trim()) continue;
-      let record: Json;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        continue; // Not a protocol record.
-      }
-      if (record.type === "response" && typeof record.id === "string") {
-        const pending = this.pending.get(record.id);
-        if (!pending) continue;
-        this.pending.delete(record.id);
-        if (record.success) pending.resolve(record.data);
-        else pending.reject(new Error(String(record.error ?? `${pending.command} failed`)));
-        continue;
-      }
-      this.route(record);
+  private readonly onStdout = lineSplitter((line) => this.onLine(line));
+
+  private onLine(line: string) {
+    if (!line.trim()) return;
+    let record: Json;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      return; // Not a protocol record.
     }
+    if (record.type === "response" && typeof record.id === "string") {
+      const pending = this.pending.get(record.id);
+      if (!pending) return;
+      this.pending.delete(record.id);
+      if (record.success) pending.resolve(record.data);
+      else pending.reject(new Error(String(record.error ?? `${pending.command} failed`)));
+      return;
+    }
+    this.route(record);
   }
 
   /** A record that is not a command response. */

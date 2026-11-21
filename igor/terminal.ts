@@ -57,6 +57,8 @@ export interface AgentTerminalOptions {
 
 /** How long a note waits for the desktop before it is printed without opening the window. */
 const NOTE_WINDOW_WAIT_MS = 3_000;
+/** How often a running command checks that the runner is still there. */
+const RUNNER_CHECK_MS = 1_000;
 
 export class AgentTerminal {
   private queue: Promise<unknown> = Promise.resolve();
@@ -221,6 +223,10 @@ export class AgentTerminal {
 
   private async run(command: string, cwd: string, { onData, signal, timeout, env }: ExecOptions) {
     if (signal?.aborted) throw new Error("aborted");
+    // pi's check: never run somewhere else (the runner would otherwise start in another folder).
+    if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
+    }
     await this.ensure(signal);
     // Aborted while waiting for the desktop: the command never starts.
     if (signal?.aborted) throw new Error("aborted");
@@ -230,9 +236,11 @@ export class AgentTerminal {
     // Pass DISPLAY and the session variables (pi's PI_*, Igor's IGOR_*) to the command.
     const exports = Object.entries(env ?? {})
       .filter(([key, value]) => value !== undefined && (key === "DISPLAY" || key.startsWith("PI_") || key.startsWith("IGOR_")))
-      .map(([key, value]) => `export ${key}=${shellQuote(String(value))}`)
-      .join("\n");
-    fs.writeFileSync(file("cmd"), exports ? `${exports}\n${command}` : command);
+      .map(([key, value]) => `export ${key}=${shellQuote(String(value))}`);
+    // The tmux server keeps the environment it started with: an agent that no longer has a
+    // desktop must not reach the one it had.
+    if (env?.DISPLAY === undefined) exports.unshift("unset DISPLAY");
+    fs.writeFileSync(file("cmd"), exports.length ? `${exports.join("\n")}\n${command}` : command);
     fs.writeFileSync(file("show"), command);
     fs.writeFileSync(file("cwd"), cwd);
     // The runner wraps the command in bwrap with these arguments (NUL-separated).
@@ -261,9 +269,29 @@ export class AgentTerminal {
       }
     };
 
+    /** Signal the job's process group (the runner writes its id); false before the job started. */
+    const signalJob = (name: NodeJS.Signals) => {
+      let pid: number;
+      try {
+        pid = Number(fs.readFileSync(file("pid"), "utf8").trim());
+      } catch {
+        return false;
+      }
+      if (!Number.isInteger(pid) || pid <= 1) return false;
+      try {
+        process.kill(-pid, name);
+      } catch {
+        /* already gone */
+      }
+      return true;
+    };
+    const stopError = (reason: "aborted" | "timeout") => new Error(reason === "aborted" ? "aborted" : `timeout:${timeout}`);
+
     const timeoutAt = timeout ? Date.now() + timeout * 1000 : Infinity;
     let stopReason: "aborted" | "timeout" | null = null;
     let stopDeadline = Infinity;
+    let killed = false;
+    let nextRunnerCheck = Date.now() + RUNNER_CHECK_MS;
     try {
       for (;;) {
         pump();
@@ -271,23 +299,38 @@ export class AgentTerminal {
           pump();
           const code = Number(fs.readFileSync(file("exit"), "utf8").trim());
           this.reportChanged(file("changed"));
-          if (stopReason === "aborted") throw new Error("aborted");
-          if (stopReason === "timeout") throw new Error(`timeout:${timeout}`);
+          if (stopReason) throw stopError(stopReason);
           return { exitCode: Number.isFinite(code) ? code : 1 };
         }
         if (!stopReason && (signal?.aborted || Date.now() > timeoutAt)) {
           stopReason = signal?.aborted ? "aborted" : "timeout";
           stopDeadline = Date.now() + 5_000;
-          await this.interrupt();
+          // Ctrl+C for the job's own process group (the runner's window keyboard would do the same).
+          if (!signalJob("SIGINT")) await this.interrupt();
         } else if (stopReason && Date.now() > stopDeadline) {
-          // The command ignored Ctrl+C: restart the terminal session.
-          await this.tmux("kill-session", "-t", SESSION).catch(() => {});
-          throw new Error(stopReason === "aborted" ? "aborted" : `timeout:${timeout}`);
+          if (!killed && signalJob("SIGKILL")) {
+            // It ignored Ctrl+C: killed, the runner finishes the job within moments.
+            killed = true;
+            stopDeadline = Date.now() + 2_000;
+          } else {
+            await this.tmux("kill-session", "-t", SESSION).catch(() => {});
+            throw stopError(stopReason);
+          }
+        }
+        if (Date.now() >= nextRunnerCheck) {
+          nextRunnerCheck = Date.now() + RUNNER_CHECK_MS;
+          // The runner can die mid-job (an agent ran `tmux kill-server`, `pkill bash`): no exit will come.
+          const alive = await this.tmux("has-session", "-t", SESSION).then(() => true, () => false);
+          if (!alive && !fs.existsSync(file("exit"))) {
+            signalJob("SIGKILL");
+            if (stopReason) throw stopError(stopReason);
+            throw new Error("The Agent Terminal closed while the command was running; it is restarted for the next command.");
+          }
         }
         await sleep(80);
       }
     } finally {
-      for (const ext of ["cmd", "show", "cwd", "out", "exit", "sandbox", "watch", "changed", "mark", "before"]) fs.rmSync(file(ext), { force: true });
+      for (const ext of ["cmd", "show", "cwd", "out", "exit", "sandbox", "watch", "changed", "mark", "before", "pid"]) fs.rmSync(file(ext), { force: true });
     }
   }
 

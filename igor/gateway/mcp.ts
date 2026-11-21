@@ -138,23 +138,42 @@ function parseTemplate(value: string): TemplatePart[] {
   return parts;
 }
 
+/** After a `!command`'s shell exits, how long its output may still arrive. */
+const EXIT_GRACE_MS = 100;
+
 /** A shell command's trimmed output; undefined when it failed, printed nothing or ran out of time. */
 function runCommand(command: string): Promise<string | undefined> {
   return new Promise((resolve) => {
     let output = "";
-    const child = spawn("/bin/sh", ["-c", command], { stdio: ["ignore", "pipe", "ignore"] });
-    const timer = setTimeout(() => child.kill("SIGKILL"), COMMAND_TIMEOUT_MS);
+    let settled = false;
+    // Its own process group, so the timeout also ends what it started (`sleep 99 & echo x`).
+    const child = spawn("/bin/sh", ["-c", command], { stdio: ["ignore", "pipe", "ignore"], detached: true });
+    const finish = (value: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdout.destroy();
+      resolve(value);
+    };
+    const killGroup = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    };
+    const timer = setTimeout(() => {
+      killGroup();
+      finish(undefined);
+    }, COMMAND_TIMEOUT_MS);
     child.stdout.on("data", (chunk: Buffer) => {
       output += chunk.toString("utf8");
     });
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve(undefined);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve(code === 0 ? output.trim() || undefined : undefined);
-    });
+    child.on("error", () => finish(undefined));
+    // Done when the shell exits, plus a moment for its last output: something it left in the
+    // background may hold the pipe open for good.
+    child.on("exit", (code) => setTimeout(() => finish(code === 0 ? output.trim() || undefined : undefined), EXIT_GRACE_MS));
+    child.on("close", (code) => finish(code === 0 ? output.trim() || undefined : undefined));
   });
 }
 

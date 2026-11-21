@@ -91,7 +91,8 @@ interface BridgeOptions {
   /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
   stateDir?: string;
   /** Answers the agent's requests to the server: the shared desktop (its turn, screenshots, launches) and its group. */
-  onServerRequest?: (request: ServerRequest) => Promise<ServerReply>;
+  /** A server request from the agent; `signal` aborts when the agent withdraws it (host_cancel). */
+  onServerRequest?: (request: ServerRequest, signal?: AbortSignal) => Promise<ServerReply>;
   /** The agent stopped working (its run ended, or its process stopped): it gives up its desktop turn. */
   onRunEnded?: () => void;
   /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
@@ -155,6 +156,8 @@ export class AgentBridge {
   private disposed = false;
   /** Runs settled so far: a prompt's "started" counts only if its run hasn't already settled. */
   private settledRuns = 0;
+  /** Server requests being answered, by request id, so the agent can withdraw one. */
+  private readonly serverRequests = new Map<string, AbortController>();
   /** Open permission requests: the option labels shown and the choices they stand for. */
   private permissionOptions = new Map<string, { labels: string[]; choices: PermissionChoice[] }>();
   private transcript = emptyTranscript();
@@ -720,6 +723,8 @@ export class AgentBridge {
         break;
       case "host_request_cancelled":
         this.dropRequest(String(event.id));
+        // A server request it no longer waits for (e.g. a desktop turn a note gave up on).
+        this.serverRequests.get(String(event.id))?.abort();
         break;
       case "notice": {
         const level = event.level === "error" || event.level === "warning" ? event.level : "info";
@@ -871,12 +876,17 @@ export class AgentBridge {
   /** The agent's request to the server: answered by the registry, never shown to the user. */
   private async answerServerRequest(id: string, request: ServerRequest) {
     const agent = this.agentProcess;
+    const withdrawn = new AbortController();
+    this.serverRequests.set(id, withdrawn);
     let reply: ServerReply;
     try {
-      reply = this.onServerRequest ? await this.onServerRequest(request) : { ok: true };
+      reply = this.onServerRequest ? await this.onServerRequest(request, withdrawn.signal) : { ok: true };
     } catch (error) {
       reply = { ok: false, error: (error as Error).message };
+    } finally {
+      this.serverRequests.delete(id);
     }
+    if (withdrawn.signal.aborted) return; // the agent stopped waiting for it
     if (this.agentProcess !== agent) return; // the agent restarted meanwhile; nobody is waiting for this answer
     try {
       agent?.respondHost(id, { server: reply });

@@ -205,7 +205,7 @@ export class AgentRegistry implements AgentHub {
         this.scheduleRoster();
         this.wakeWaiting();
       },
-      onServerRequest: (request) => this.serverRequest(id, request),
+      onServerRequest: (request, signal) => this.serverRequest(id, request, signal),
       onRunStarted: () => {
         this.activity.beginRun(id);
         // The run's changes need a version to go back to.
@@ -1223,12 +1223,12 @@ export class AgentRegistry implements AgentHub {
   // -------------------------------------------------------------------------
 
   /** An agent's Igor process asks the server something: about the shared desktop, or its group. */
-  private async serverRequest(agentId: string, request: ServerRequest): Promise<ServerReply> {
+  private async serverRequest(agentId: string, request: ServerRequest, signal?: AbortSignal): Promise<ServerReply> {
     switch (request.op) {
       case "acquire":
       case "saw":
       case "opened":
-        return this.desktopRequest(agentId, request);
+        return this.desktopRequest(agentId, request, signal);
       case "file_read":
       case "files_changed":
       case "check_write":
@@ -1367,13 +1367,13 @@ export class AgentRegistry implements AgentHub {
   }
 
   /** An agent's Igor process asks about the shared desktop. */
-  private async desktopRequest(agentId: string, request: DesktopRequest): Promise<DesktopReply> {
+  private async desktopRequest(agentId: string, request: DesktopRequest, signal?: AbortSignal): Promise<DesktopReply> {
     const bridge = this.bridges.get(agentId);
     // An agent alone on its own desktop never waits for anyone.
     if (bridge && desktopMode(bridge.profile) === "dedicated") return { ok: true };
     switch (request.op) {
       case "acquire": {
-        const grant = await this.lease.acquire(agentId, { force: request.force === true });
+        const grant = await this.lease.acquire(agentId, { force: request.force === true, signal });
         if (grant.stale) {
           const by = grant.lastActor === USER_ACTOR ? "用户" : this.bridges.get(grant.lastActor ?? "")?.profile.name ?? "另一个 agent";
           return { ok: true, stale: true, by };

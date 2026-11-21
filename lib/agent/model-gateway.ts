@@ -69,10 +69,18 @@ function socketPath(stateDir: string): string {
   return path.join(os.tmpdir(), `anywhere-${process.getuid?.() ?? "u"}-${hash}`, "gateway.sock");
 }
 
+/** The first wait before restarting an exited gateway, the longest, and how long it must run to count as stable. */
+const RESTART_DELAY_MS = 1_000;
+const MAX_RESTART_DELAY_MS = 30_000;
+const STABLE_MS = 60_000;
+
 export class ModelGateway {
   private child: GatewayChild | null = null;
   private starting: Promise<GatewayChild> | null = null;
   private stopping = false;
+  /** Wait before bringing a gateway that exited back: doubles while it keeps exiting soon after starting. */
+  private restartDelayMs = RESTART_DELAY_MS;
+  private startedAt = 0;
   /** Every token handed out, re-registered after a restart. */
   private readonly tokens = new Map<string, TokenIdentity>();
   private readonly logins = new Map<string, LoginHandlers>();
@@ -124,22 +132,32 @@ export class ModelGateway {
       for (const handlers of this.logins.values()) handlers.event({ type: "info", message: "模型网关已退出，登录已中断。" });
       this.logins.clear();
       if (this.stopping) return;
-      this.log(`model gateway exited (code ${exit.code})${exit.stderr ? `: ${exit.stderr.slice(-2000)}` : ""}`);
+      // A gateway that keeps exiting soon after starting is retried less and less often.
+      this.restartDelayMs = Date.now() - this.startedAt > STABLE_MS ? RESTART_DELAY_MS : Math.min(this.restartDelayMs * 2, MAX_RESTART_DELAY_MS);
+      this.log(`model gateway exited (code ${exit.code})${exit.stderr ? `: ${exit.stderr.slice(-2000)}` : ""}; restarting in ${this.restartDelayMs / 1000} s`);
       // Igor processes reconnect on their next request; bring it back for them.
       setTimeout(() => {
         if (!this.stopping && !this.child) this.ensureStarted().catch((error) => this.log(`model gateway restart failed: ${(error as Error).message}`));
-      }, 1_000).unref?.();
+      }, this.restartDelayMs).unref?.();
     });
     this.child = child;
+    this.startedAt = Date.now();
     await child.start();
     // A pending start timeout would keep the server (or a test) alive for a minute after the gateway is up.
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      child.ready,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("The model gateway did not start in time.")), 60_000);
-      }),
-    ]).finally(() => clearTimeout(timer));
+    try {
+      await Promise.race([
+        child.ready,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("The model gateway did not start in time.")), 60_000);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    } catch (error) {
+      // Never keep a gateway that didn't come up as the running one: the next request starts another.
+      if (this.child === child) this.child = null;
+      await child.stop().catch(() => {});
+      throw error;
+    }
     for (const [token, identity] of this.tokens) {
       await child.send({ type: "register_token", token, ...identity });
     }

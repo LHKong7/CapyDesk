@@ -4,31 +4,24 @@
  * JSON strings may contain U+2028/2029. Writes respect backpressure order by
  * going through the stream's own buffer.
  */
+import { lineSplitter } from "../lib/agent/line-splitter";
 import type { Readable, Writable } from "node:stream";
 
 export type Json = Record<string, unknown>;
 
 /** Call `onRecord` for every JSON object read from `input`; malformed lines are skipped. */
 export function readJsonl(input: Readable, onRecord: (record: Json) => void, onEnd?: () => void) {
-  let buffer = "";
   input.setEncoding("utf8");
-  input.on("data", (chunk: string) => {
-    buffer += chunk;
-    let newline: number;
-    while ((newline = buffer.indexOf("\n")) !== -1) {
-      let line = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
-      if (line.endsWith("\r")) line = line.slice(0, -1);
-      if (!line.trim()) continue;
-      let record: unknown;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (record && typeof record === "object" && !Array.isArray(record)) onRecord(record as Json);
+  input.on("data", lineSplitter((line) => {
+    if (!line.trim()) return;
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      return;
     }
-  });
+    if (record && typeof record === "object" && !Array.isArray(record)) onRecord(record as Json);
+  }));
   if (onEnd) {
     input.on("end", onEnd);
     input.on("close", onEnd);
@@ -53,7 +46,10 @@ export class JsonlRequester {
 
   constructor(private readonly send: (record: Json) => boolean, private readonly prefix = "r") {}
 
-  request<T = unknown>(record: Json & { type: string }, options: { onEvent?: (record: Json) => void; signal?: AbortSignal; onAbort?: (id: string) => void } = {}): Promise<T> {
+  request<T = unknown>(
+    record: Json & { type: string },
+    options: { onEvent?: (record: Json) => void; signal?: AbortSignal; onAbort?: (id: string) => void; timeoutMs?: number } = {},
+  ): Promise<T> {
     const id = `${this.prefix}${this.nextId++}`;
     return new Promise<T>((resolve, reject) => {
       if (options.signal?.aborted) {
@@ -62,12 +58,19 @@ export class JsonlRequester {
       }
       const abort = () => options.onAbort?.(id);
       options.signal?.addEventListener("abort", abort, { once: true });
+      // No answer in time: give up on it (a late answer is then ignored).
+      const timer = options.timeoutMs === undefined ? undefined : setTimeout(() => {
+        this.pending.get(id)?.reject(new Error(`No answer to ${record.type} within ${Math.round(options.timeoutMs! / 1000)} s.`));
+        this.pending.delete(id);
+      }, options.timeoutMs);
       this.pending.set(id, {
         resolve: (data) => {
+          clearTimeout(timer);
           options.signal?.removeEventListener("abort", abort);
           resolve(data as T);
         },
         reject: (error) => {
+          clearTimeout(timer);
           options.signal?.removeEventListener("abort", abort);
           reject(error);
         },

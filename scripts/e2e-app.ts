@@ -15,7 +15,7 @@
  * bubblewrap); takes about a minute.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -494,6 +494,11 @@ const SCENARIOS: Scenario[] = [
 async function runEngine(engine: Engine, port: number, display: number): Promise<Record<string, unknown>> {
   const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `igor-e2e-${engine}-`)));
   process.env.ANYWHERE_STATE_DIR = stateDir;
+  // tmux servers of their own: main's Agent Terminal socket is "anywhere-agent", which a server
+  // running on this machine uses too (its runner would be replaced, and its command killed).
+  const tmuxDir = path.join(stateDir, "tmux");
+  fs.mkdirSync(tmuxDir, { mode: 0o700 });
+  process.env.TMUX_TMPDIR = tmuxDir;
   process.env.ANYWHERE_DISPLAY = `:${display}`;
   process.env.ANYWHERE_SESSION = "openbox";
   process.env.ANYWHERE_RESOLUTION = "1280x800x24";
@@ -532,6 +537,11 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
     await harness.stop();
     const { stopDesktop } = await import("../lib/desktop/manager");
     await stopDesktop(stateDir).catch(() => {});
+    // The Agent Terminals' tmux servers outlive the agents: stop every one this run started.
+    const sockets = path.join(tmuxDir, `tmux-${process.getuid?.() ?? 0}`);
+    for (const socket of fs.existsSync(sockets) ? fs.readdirSync(sockets) : []) {
+      spawnSync("tmux", ["-L", socket, "kill-server"], { env: process.env });
+    }
     if (!process.env.KEEP) {
       fs.rmSync(stateDir, { recursive: true, force: true });
       fs.rmSync(harness.outsideDir, { recursive: true, force: true });

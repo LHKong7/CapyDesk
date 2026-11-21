@@ -70,8 +70,13 @@ export class DesktopLease {
     return { holder: this.holder, queue: this.queue.map((w) => w.agentId), userControl: this.userControl };
   }
 
-  /** Wait for this agent's turn to act on the desktop. */
-  acquire(agentId: string, { force = false }: { force?: boolean } = {}): Promise<LeaseGrant> {
+  /**
+   * Wait for this agent's turn to act on the desktop. `signal` withdraws
+   * the wait (the agent stopped waiting): it leaves the line untouched by
+   * a turn it would never use.
+   */
+  acquire(agentId: string, { force = false, signal }: { force?: boolean; signal?: AbortSignal } = {}): Promise<LeaseGrant> {
+    if (signal?.aborted) return Promise.reject(new Error("aborted"));
     if (!this.userControl) {
       if (this.holder === agentId) {
         const overHeld = this.queue.length > 0 && this.now() - this.heldSince > this.maxHoldMs;
@@ -83,7 +88,15 @@ export class DesktopLease {
       }
     }
     const waiting = new Promise<LeaseGrant>((resolve, reject) => {
-      this.queue.push({ agentId, force, resolve, reject });
+      const waiter = { agentId, force, resolve, reject };
+      this.queue.push(waiter);
+      signal?.addEventListener("abort", () => {
+        if (!this.queue.includes(waiter)) return; // already granted
+        this.queue = this.queue.filter((other) => other !== waiter);
+        reject(new Error("aborted"));
+        this.next();
+        this.onChange();
+      }, { once: true });
     });
     this.next();
     this.onChange();
