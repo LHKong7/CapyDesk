@@ -36,7 +36,7 @@ export interface ToolCallInfo {
 }
 
 export interface LoopHooks {
-  /** The tools the model may call (declared to it through system messages by `beforeRequest`). */
+  /** The tools the model may call (declared to it through system messages, patched by `prepareNextTurn`). */
   tools(): ToolDef[];
   /** The model for the next request. */
   model(): Model<Api>;

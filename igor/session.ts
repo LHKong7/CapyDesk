@@ -14,7 +14,7 @@ import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRecov
 
 import type { IgorConfig, IgorConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/igor-protocol";
 import * as compaction from "./compaction";
-import type { LlmEvent, ModelGateway } from "./llm";
+import { ABORTED_BEFORE_START, type LlmEvent, type ModelGateway } from "./llm";
 import { runLoop, type LoopEvent, type LoopHooks, type ToolCallInfo } from "./loop";
 import { addUsage, EMPTY_USAGE, messageText, type AgentMessage, type CustomMessage } from "./messages";
 import type { HostClient, IgorModule, ModuleContext, ModuleFactory, ModuleSession } from "./modules/types";
@@ -127,6 +127,8 @@ export class AgentSession implements ModuleSession {
   /** One compact-and-retry per user message (pi's `_overflowRecoveryAttempted`). */
   private overflowRecoveryAttempted = false;
   private run: { controller: AbortController; done: Promise<void> } | null = null;
+  /** A manual compaction in progress (pi's `_compactionAbortController`): `abort` cancels it. */
+  private manualCompaction: AbortController | null = null;
   private entryIds = new WeakMap<object, string>();
   private settingsCache: IgorSettings;
   private templates: PromptTemplate[] = [];
@@ -646,14 +648,20 @@ export class AgentSession implements ModuleSession {
     await this.compactNow(reason, signal, false);
   }
 
-  /** Summarize older messages into a compaction entry; returns whether it happened. */
+  /**
+   * Summarize older messages into a compaction entry; returns whether it
+   * happened. A manual compaction (pi's `compact()`) is announced before
+   * anything else and throws when it fails or is cancelled.
+   */
   private async compactNow(reason: "threshold" | "overflow" | "manual", signal: AbortSignal, willRetry: boolean, customInstructions?: string): Promise<boolean> {
     const settings = this.settingsCache.compaction;
+    const manual = reason === "manual";
     const preparation = compaction.prepareCompaction(this.file.projection().entries, settings);
-    if (!preparation) return false;
+    if (!preparation && !manual) return false;
     this.deps.emit({ type: "compaction_start", reason });
     try {
       const model = this.requireModel();
+      if (!preparation) throw new Error(this.file.branch().at(-1)?.type === "compaction" ? "Already compacted" : "Nothing to compact (session too small)");
       const result = await compaction.compact(preparation, async (request) => {
         const stream = this.deps.gateway.stream(model, request, {
           cacheRetention: "none",
@@ -662,6 +670,8 @@ export class AgentSession implements ModuleSession {
         }, request.signal ?? signal);
         return stream.result();
       }, { customInstructions, signal });
+      // A summary that arrives after an abort is not stored (pi checks here too).
+      if (signal.aborted) throw new Error(manual ? "Compaction cancelled" : ABORTED_BEFORE_START);
       this.file.appendCompaction({ ...result, systemMessage: getCurrentSystemMessage(this.context as never) });
       this.context.splice(0, this.context.length, ...this.file.projection().messages);
       this.file.releaseImages();
@@ -674,8 +684,10 @@ export class AgentSession implements ModuleSession {
         ? undefined
         : reason === "overflow" ? `Context overflow recovery failed: ${message}`
           : reason === "threshold" ? `Auto-compaction failed: ${message}`
-            : message;
+            : `Compaction failed: ${message}`;
       this.deps.emit({ type: "compaction_end", reason, aborted: signal.aborted, willRetry: false, ...(errorMessage ? { errorMessage } : {}) });
+      // pi's manual compaction rejects with its own message when cancelled, whatever stopped it.
+      if (manual) throw signal.aborted ? new Error("Compaction cancelled") : error;
       return false;
     }
   }
@@ -698,6 +710,8 @@ export class AgentSession implements ModuleSession {
   }
 
   async prompt(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp" | undefined, budget?: RunBudget): Promise<PromptDisposition> {
+    // pi's check: a run started now would race the compaction rewriting the context.
+    if (this.manualCompaction) throw new Error("Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.");
     if (this.run) {
       if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
       const message = await this.userPrompt(text, images);
@@ -772,6 +786,7 @@ export class AgentSession implements ModuleSession {
   }
 
   async abort() {
+    this.manualCompaction?.abort();
     const run = this.run;
     if (!run) return;
     run.controller.abort();
@@ -810,9 +825,14 @@ export class AgentSession implements ModuleSession {
   }
 
   async compact(customInstructions?: string) {
-    if (this.run) await this.abort();
+    if (this.run || this.manualCompaction) await this.abort();
     const controller = new AbortController();
-    await this.compactNow("manual", controller.signal, false, customInstructions);
+    this.manualCompaction = controller;
+    try {
+      await this.compactNow("manual", controller.signal, false, customInstructions);
+    } finally {
+      if (this.manualCompaction === controller) this.manualCompaction = null;
+    }
   }
 
   configure(patch: IgorConfigPatch) {

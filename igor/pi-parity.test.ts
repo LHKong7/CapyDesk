@@ -75,7 +75,26 @@ interface Scenario {
   agentFiles?: Record<string, string>;
   /** Files in the working directory (a project's own .pi/ or .agents/skills), which both ignore, as anywhere ran pi (--no-approve). */
   projectFiles?: Record<string, string>;
+  /** Hold compaction's summary requests until they are aborted. */
+  holdSummary?: boolean;
+  /** Once the first run has settled: more commands on the session; the lines it returns are compared too. */
+  after?(session: SessionDriver): Promise<string[]>;
 }
+
+/** Commands on a session between runs (`after`). */
+interface SessionDriver {
+  prompt(text: string): Promise<void>;
+  compact(): Promise<void>;
+  abort(): Promise<void>;
+  /** Resolves when the session is idle again. */
+  idle(): Promise<void>;
+  /** Resolves at the next event of this type. */
+  next(type: string): Promise<void>;
+}
+
+/** What a promise did, as a line to compare. */
+const outcome = (label: string, promise: Promise<unknown>) =>
+  promise.then(() => `${label}: done`, (error: Error) => `${label}: failed "${error.message}"`);
 
 function writeFiles(base: string, files: Record<string, string> | undefined) {
   for (const [name, content] of Object.entries(files ?? {})) {
@@ -439,6 +458,49 @@ const SCENARIOS: Scenario[] = [
     ],
     prompt: "overflow",
   },
+  {
+    name: "a manual compaction summarizes, a second finds it already done, the conversation goes on",
+    settings: { compaction: { keepRecentTokens: 1 } },
+    replies: () => [reply("First."), reply("Second."), reply("Third.")],
+    prompt: "first",
+    async after(session) {
+      await session.prompt("second");
+      await session.idle();
+      const lines = [await outcome("compact", session.compact()), await outcome("compact again", session.compact())];
+      await session.prompt("third");
+      await session.idle();
+      return lines;
+    },
+  },
+  {
+    name: "a manual compaction with nothing to compact fails with pi's message",
+    replies: () => [reply("Short.")],
+    prompt: "hi",
+    async after(session) {
+      return [await outcome("compact", session.compact())];
+    },
+  },
+  {
+    name: "a manual compaction refuses a prompt meanwhile and is cancelled by abort",
+    settings: { compaction: { keepRecentTokens: 1 } },
+    holdSummary: true,
+    replies: () => [reply("First."), reply("Second."), reply("Third.")],
+    prompt: "first",
+    async after(session) {
+      await session.prompt("second");
+      await session.idle();
+      const started = session.next("compaction_start");
+      const compacting = outcome("compact", session.compact());
+      await started;
+      const lines = [await outcome("prompt while compacting", session.prompt("while compacting"))];
+      await session.abort();
+      lines.push(await compacting);
+      // Nothing was stored, and the session takes prompts again.
+      await session.prompt("third");
+      await session.idle();
+      return lines;
+    },
+  },
 ];
 const queuedAtEnd = new WeakSet<Driver>();
 
@@ -455,7 +517,11 @@ function isSummaryRequest(context: Context): boolean {
 function responses(scenario: Scenario, driver: Driver): FauxResponseStep[] {
   const queue = scenario.replies(driver);
   const next: FauxResponseStep = async (context, options, state, model) => {
-    if (isSummaryRequest(context as Context)) return reply("## Goal\nSummary of the earlier work.");
+    if (isSummaryRequest(context as Context)) {
+      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+      if (scenario.holdSummary && signal && !signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      return reply("## Goal\nSummary of the earlier work.");
+    }
     const step = queue.shift();
     if (!step) return reply("(no more scripted replies)");
     return typeof step === "function" ? step(context, options, state, model) : step;
@@ -470,6 +536,18 @@ const FAUX_MODEL = (contextWindow = 100_000) => ({ id: "faux-1", contextWindow, 
 interface Run {
   events: Json[];
   entries: Json[];
+  after: string[];
+}
+
+/** Resolvers waiting for an event type (`SessionDriver.next`). */
+function eventWaiters() {
+  const waiting = new Map<string, (() => void)[]>();
+  return {
+    next: (type: string) => new Promise<void>((resolve) => waiting.set(type, [...(waiting.get(type) ?? []), resolve])),
+    saw: (event: Json) => {
+      for (const resolve of waiting.get(event.type)?.splice(0) ?? []) resolve();
+    },
+  };
 }
 
 async function runPi(scenario: Scenario): Promise<Run> {
@@ -524,8 +602,10 @@ async function runPi(scenario: Scenario): Promise<Run> {
     });
     ref.session = session;
     const events: Json[] = [];
+    const waiters = eventWaiters();
     session.subscribe((event: Json) => {
       events.push(event);
+      waiters.saw(event);
       scenario.onEvent?.(event, driver);
     });
     faux.setResponses(responses(scenario, driver));
@@ -536,9 +616,16 @@ async function runPi(scenario: Scenario): Promise<Run> {
       await wait(20);
       await session.waitForIdle();
     }
+    const after = await scenario.after?.({
+      prompt: (text) => session.prompt(text),
+      compact: () => session.compact().then(() => {}),
+      abort: () => session.abort(),
+      idle: () => session.waitForIdle(),
+      next: waiters.next,
+    }) ?? [];
     const entries = sessionManager.getEntries() as Json[];
     session.dispose?.();
-    return scrub({ events, entries }, { cwd: root, agent: agentDir });
+    return scrub({ events, entries, after }, { cwd: root, agent: agentDir });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -616,6 +703,7 @@ async function runIgor(scenario: Scenario): Promise<Run> {
       },
     }) as ToolDef);
     const events: Json[] = [];
+    const waiters = eventWaiters();
     let settledCount = 0;
     const session = new AgentSession(config, {
       gateway: new LocalGateway(models),
@@ -623,6 +711,7 @@ async function runIgor(scenario: Scenario): Promise<Run> {
       emit: (event) => {
         events.push(event);
         if (event.type === "agent_settled") settledCount++;
+        waiters.saw(event);
         scenario.onEvent?.(event, driver);
       },
       terminal: directBackend,
@@ -638,9 +727,18 @@ async function runIgor(scenario: Scenario): Promise<Run> {
       await wait(20);
       if (!session.running) break;
     }
+    const after = await scenario.after?.({
+      prompt: (text) => session.prompt(text, undefined, undefined).then(() => {}),
+      compact: () => session.compact(),
+      abort: () => session.abort(),
+      idle: async () => {
+        for (let i = 0; i < 500 && session.running; i++) await wait(10);
+      },
+      next: waiters.next,
+    }) ?? [];
     const entries = session.entries().entries as Json[];
     await session.dispose?.();
-    return scrub({ events, entries }, { cwd: work, agent: igorDir });
+    return scrub({ events, entries, after }, { cwd: work, agent: igorDir });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -776,7 +874,9 @@ for (const scenario of SCENARIOS) {
       show("pi entries", piEntries);
       show("igor entries", igorEntries);
     }
+    if (process.env.PARITY_SHOW && scenario.after) console.log(`--- pi after\n${pi.after.join("\n")}\n--- igor after\n${igor.after.join("\n")}`);
     assert.deepEqual(igorEvents, piEvents, "events");
     assert.deepEqual(igorEntries, piEntries, "session entries");
+    assert.deepEqual(igor.after, pi.after, "commands after the run");
   });
 }

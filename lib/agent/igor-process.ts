@@ -17,7 +17,6 @@ export interface IgorProcessOptions {
 }
 
 export class IgorProcess extends JsonlProcess implements AgentProcess {
-  readonly engine = "igor" as const;
   private ready!: () => void;
   private readonly readyPromise: Promise<void>;
   private readonly config: IgorConfig;

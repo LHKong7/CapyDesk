@@ -25,7 +25,6 @@ export interface LoginHandlers {
 }
 
 class GatewayChild extends JsonlProcess {
-  readonly engine = "igor" as const;
   ready: Promise<void>;
   private markReady!: () => void;
   private markFailed!: (error: Error) => void;
