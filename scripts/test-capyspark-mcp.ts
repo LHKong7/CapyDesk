@@ -28,7 +28,7 @@ const TOOL_SEARCH_TOOL = "tool_search";
 let root: string;
 
 // pi-mcp is ES modules only (no "require" export) and this file runs as CommonJS:
-// the capyspark modules that import it are loaded with import().
+// CapySpark's modules that import it are loaded with import().
 let McpService: typeof import("../capyspark/gateway/mcp").McpService;
 let resolveConfigValue: typeof import("../capyspark/gateway/mcp").resolveConfigValue;
 let mcpModule: typeof import("../capyspark/modules/mcp").mcpModule;

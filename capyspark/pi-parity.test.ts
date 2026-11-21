@@ -861,11 +861,11 @@ function normalizeEntries(entries: Json[]): string[] {
 for (const scenario of SCENARIOS) {
   test(`same as pi: ${scenario.name}`, { timeout: 30_000 }, async () => {
     const pi = await runPi(scenario);
-    const capyspark = await runCapySpark(scenario);
+    const capySpark = await runCapySpark(scenario);
     const piEvents = normalizeEvents(pi.events);
-    const capySparkEvents = normalizeEvents(capyspark.events);
+    const capySparkEvents = normalizeEvents(capySpark.events);
     const piEntries = normalizeEntries(pi.entries);
-    const capySparkEntries = normalizeEntries(capyspark.entries);
+    const capySparkEntries = normalizeEntries(capySpark.entries);
     if (process.env.PARITY_SHOW) {
       const show = (label: string, lines: string[]) => console.log(`--- ${label}\n${lines.map((line, i) => `${String(i).padStart(3)} ${line}`).join("\n")}`);
       console.log(`\n===== ${scenario.name}`);
@@ -874,9 +874,9 @@ for (const scenario of SCENARIOS) {
       show("pi entries", piEntries);
       show("capyspark entries", capySparkEntries);
     }
-    if (process.env.PARITY_SHOW && scenario.after) console.log(`--- pi after\n${pi.after.join("\n")}\n--- capyspark after\n${capyspark.after.join("\n")}`);
+    if (process.env.PARITY_SHOW && scenario.after) console.log(`--- pi after\n${pi.after.join("\n")}\n--- capyspark after\n${capySpark.after.join("\n")}`);
     assert.deepEqual(capySparkEvents, piEvents, "events");
     assert.deepEqual(capySparkEntries, piEntries, "session entries");
-    assert.deepEqual(capyspark.after, pi.after, "commands after the run");
+    assert.deepEqual(capySpark.after, pi.after, "commands after the run");
   });
 }

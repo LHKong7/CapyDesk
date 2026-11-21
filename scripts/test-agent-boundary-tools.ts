@@ -16,7 +16,7 @@ import { checkFileTool, checkOpenApp, type BoundaryRules } from "../lib/workspac
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 // capyspark/ is an ES module package; the CommonJS test loads it with import().
-const capyspark = async () => ({
+const capySpark = async () => ({
   ...(await import("../capyspark/x11")),
   ...(await import("../capyspark/modules/permission")),
   ...(await import("../capyspark/session")),
@@ -48,7 +48,7 @@ function layout(t: TestContext) {
 }
 
 test("press_keys: a key that is an xdotool command is refused before xdotool runs", async () => {
-  const { isXdotoolCommand, pressKeys } = await capyspark();
+  const { isXdotoolCommand, pressKeys } = await capySpark();
   for (const command of ["exec", "sleep", "type", "key", "search", "getmouselocation", "windowkill", "set_window", "mousemove", "behave"]) {
     assert.ok(isXdotoolCommand(command), command);
   }
@@ -86,7 +86,7 @@ test("the agent's own tmp is readable and writable for its file tools, though it
 
 /** A permission module in front of a recorded host, for one call at a time. */
 async function permission(t: TestContext, mode: "agent" | "user", boundary: BoundaryRules["mode"], reviewer?: () => string) {
-  const { permissionModule } = await capyspark();
+  const { permissionModule } = await capySpark();
   const { project, state } = layout(t);
   const settingsFile = path.join(state, "agent.json");
   fs.writeFileSync(settingsFile, JSON.stringify({ approvalMode: mode }));
@@ -142,7 +142,7 @@ interface Paths {
 }
 
 async function boundedSession(t: TestContext, mode: BoundaryRules["mode"], calls: Json[], hooks: { prepare?: (paths: Paths) => void; during?: (args: Json, paths: Paths) => void } = {}) {
-  const { AgentSession, LocalGateway, directBackend, permissionModule, boundaryRules } = await capyspark();
+  const { AgentSession, LocalGateway, directBackend, permissionModule, boundaryRules } = await capySpark();
   const { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } = await piAi();
   const { root, project, state, tmp } = layout(t);
   const paths = { project, state, tmp };

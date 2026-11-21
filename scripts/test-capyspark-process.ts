@@ -102,72 +102,72 @@ async function startCapySpark(approvalMode: "auto" | "user", options: { work?: s
     terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
   });
   config.model = options.model ?? { provider: "mock", id: "mock-agent" };
-  const capyspark = new CapySparkProcess({ cwd: work, env: { ...process.env, NODE_ENV: undefined }, config });
+  const capySpark = new CapySparkProcess({ cwd: work, env: { ...process.env, NODE_ENV: undefined }, config });
   const stop = async () => {
-    await capyspark.stop();
+    await capySpark.stop();
     stopTerminal(tmuxSocket);
   };
   const events: Json[] = [];
   const hostRequests: HostRequestRecord[] = [];
-  capyspark.on("event", (event) => events.push(event));
-  capyspark.on("host_request", (record) => {
+  capySpark.on("event", (event) => events.push(event));
+  capySpark.on("host_request", (record) => {
     hostRequests.push(record);
     // The registry's answers to server requests (desktop lease, file activity): all fine here.
-    if (record.request.kind === "server") capyspark.respondHost(record.id, { server: { ok: true } });
+    if (record.request.kind === "server") capySpark.respondHost(record.id, { server: { ok: true } });
   });
-  await capyspark.start();
+  await capySpark.start();
   const nextEvent = (type: string) => new Promise<Json>((resolve) => {
     const listener = (event: Json) => {
       if (event.type !== type) return;
-      capyspark.off("event", listener);
+      capySpark.off("event", listener);
       resolve(event);
     };
-    capyspark.on("event", listener);
+    capySpark.on("event", listener);
   });
   const settled = () => new Promise<Json>((resolve) => {
     const listener = (event: Json) => {
       if (event.type !== "agent_settled") return;
-      capyspark.off("event", listener);
+      capySpark.off("event", listener);
       resolve(event);
     };
-    capyspark.on("event", listener);
+    capySpark.on("event", listener);
   });
-  return { capyspark, stop, events, hostRequests, settled, nextEvent, work };
+  return { capySpark, stop, events, hostRequests, settled, nextEvent, work };
 }
 
 test("a prompt runs through the gateway and the session is readable by history-store", { timeout: 120_000 }, async (t) => {
-  const { capyspark, stop, events, settled, work } = await startCapySpark("auto");
+  const { capySpark, stop, events, settled, work } = await startCapySpark("auto");
   t.after(stop);
-  const state = await capyspark.send<Json>({ type: "get_state" });
+  const state = await capySpark.send<Json>({ type: "get_state" });
   assert.equal((state.model as Json).id, "mock-agent");
   const done = settled();
   const plan = 'PLAN: [{"tool":"write","args":{"path":"hello.txt","content":"from capyspark"}},{"say":"done writing"}]';
-  assert.deepEqual(await capyspark.send({ type: "prompt", message: plan }), { disposition: "started" });
+  assert.deepEqual(await capySpark.send({ type: "prompt", message: plan }), { disposition: "started" });
   const settledEvent = await done;
   assert.equal((settledEvent.report as Json).lastAssistantText, "done writing");
   assert.equal(fs.readFileSync(path.join(work, "hello.txt"), "utf8"), "from capyspark");
   assert.ok(events.some((event) => event.type === "message_update"));
   assert.ok(events.some((event) => event.type === "tool_execution_end"));
 
-  const after = await capyspark.send<Json>({ type: "get_state" });
-  const { leafId } = await capyspark.send<{ entries: Json[]; leafId: string }>({ type: "get_entries" });
+  const after = await capySpark.send<Json>({ type: "get_state" });
+  const { leafId } = await capySpark.send<{ entries: Json[]; leafId: string }>({ type: "get_entries" });
   const page = await new SessionHistory(String(after.sessionFile), String(after.sessionId)).page({ leafId });
   assert.deepEqual(page.messages.map((message) => message.role), ["user", "assistant", "toolResult", "assistant"]);
-  assert.equal((await capyspark.send<{ text: string }>({ type: "get_last_assistant_text" })).text, "done writing");
-  const stats = await capyspark.send<Json>({ type: "get_session_stats" });
+  assert.equal((await capySpark.send<{ text: string }>({ type: "get_last_assistant_text" })).text, "done writing");
+  const stats = await capySpark.send<Json>({ type: "get_session_stats" });
   assert.ok((stats.tokens as Json).total as number > 0);
-  const { models } = await capyspark.send<{ models: Json[] }>({ type: "get_available_models" });
+  const { models } = await capySpark.send<{ models: Json[] }>({ type: "get_available_models" });
   assert.ok(models.some((model) => model.id === "mock-agent"));
 });
 
 test("a permission request goes to the server and its answer decides", { timeout: 120_000 }, async (t) => {
-  const { capyspark, stop, hostRequests, settled, work } = await startCapySpark("user");
+  const { capySpark, stop, hostRequests, settled, work } = await startCapySpark("user");
   t.after(stop);
-  capyspark.on("host_request", ({ id, request }) => {
-    if (request.kind === "permission") capyspark.respondHost(id, { choice: "deny" });
+  capySpark.on("host_request", ({ id, request }) => {
+    if (request.kind === "permission") capySpark.respondHost(id, { choice: "deny" });
   });
   const done = settled();
-  await capyspark.send({ type: "prompt", message: 'PLAN: [{"tool":"write","args":{"path":"denied.txt","content":"x"}},{"say":"ok"}]' });
+  await capySpark.send({ type: "prompt", message: 'PLAN: [{"tool":"write","args":{"path":"denied.txt","content":"x"}},{"say":"ok"}]' });
   await done;
   const permission = hostRequests.find((record) => record.request.kind === "permission");
   assert.ok(permission, "the write asked for permission");
@@ -176,10 +176,10 @@ test("a permission request goes to the server and its answer decides", { timeout
 });
 
 test("the gateway dies during a request: the run retries and reconnects once it is back", { timeout: 120_000 }, async (t) => {
-  const { capyspark, stop, events, settled } = await startCapySpark("auto", { model: { provider: "slow", id: "slow-agent" } });
+  const { capySpark, stop, events, settled } = await startCapySpark("auto", { model: { provider: "slow", id: "slow-agent" } });
   t.after(stop);
   const done = settled();
-  await capyspark.send({ type: "prompt", message: 'PLAN: [{"say":"answered after the gateway came back"}]' });
+  await capySpark.send({ type: "prompt", message: 'PLAN: [{"say":"answered after the gateway came back"}]' });
   // The request now waits at the slow model, through the gateway. Kill the gateway.
   await new Promise((resolve) => setTimeout(resolve, 400));
   const child = (gateway as unknown as { child: { child: ChildProcess } | null }).child;
@@ -198,19 +198,19 @@ test("the gateway dies during a request: the run retries and reconnects once it 
 test("a restarted CapySpark process continues the same session", { timeout: 120_000 }, async (t) => {
   const first = await startCapySpark("auto");
   let done = first.settled();
-  await first.capyspark.send({ type: "prompt", message: 'PLAN: [{"tool":"write","args":{"path":"a.txt","content":"one"}},{"say":"first run"}]' });
+  await first.capySpark.send({ type: "prompt", message: 'PLAN: [{"tool":"write","args":{"path":"a.txt","content":"one"}},{"say":"first run"}]' });
   await done;
-  const before = await first.capyspark.send<Json>({ type: "get_state" });
+  const before = await first.capySpark.send<Json>({ type: "get_state" });
   await first.stop();
 
   const second = await startCapySpark("auto", { work: first.work });
   t.after(second.stop);
-  const after = await second.capyspark.send<Json>({ type: "get_state" });
+  const after = await second.capySpark.send<Json>({ type: "get_state" });
   assert.equal(after.sessionFile, before.sessionFile, "the newest session of the working directory continues");
   done = second.settled();
-  await second.capyspark.send({ type: "prompt", message: 'PLAN: [{"say":"second run"}]' });
+  await second.capySpark.send({ type: "prompt", message: 'PLAN: [{"say":"second run"}]' });
   assert.equal(((await done).report as Json).lastAssistantText, "second run");
-  const { leafId } = await second.capyspark.send<{ leafId: string }>({ type: "get_entries" });
+  const { leafId } = await second.capySpark.send<{ leafId: string }>({ type: "get_entries" });
   const page = await new SessionHistory(String(after.sessionFile), String(after.sessionId)).page({ leafId });
   assert.deepEqual(page.messages.map((message) => message.role), ["user", "assistant", "toolResult", "assistant", "user", "assistant"]);
 });
@@ -218,42 +218,42 @@ test("a restarted CapySpark process continues the same session", { timeout: 120_
 test("a CapySpark process killed during a tool call: after a restart the session goes on", { timeout: 120_000 }, async (t) => {
   const first = await startCapySpark("auto");
   const started = first.nextEvent("tool_execution_start");
-  await first.capyspark.send({ type: "prompt", message: 'PLAN: [{"tool":"bash","args":{"command":"sleep 30"}},{"say":"never"}]' });
+  await first.capySpark.send({ type: "prompt", message: 'PLAN: [{"tool":"bash","args":{"command":"sleep 30"}},{"say":"never"}]' });
   await started;
-  const before = await first.capyspark.send<Json>({ type: "get_state" });
-  (first.capyspark as unknown as { child: ChildProcess }).child.kill("SIGKILL");
+  const before = await first.capySpark.send<Json>({ type: "get_state" });
+  (first.capySpark as unknown as { child: ChildProcess }).child.kill("SIGKILL");
   await first.stop();
 
   const second = await startCapySpark("auto", { work: first.work });
   t.after(second.stop);
-  const after = await second.capyspark.send<Json>({ type: "get_state" });
+  const after = await second.capySpark.send<Json>({ type: "get_state" });
   assert.equal(after.sessionFile, before.sessionFile);
   const done = second.settled();
-  await second.capyspark.send({ type: "prompt", message: 'PLAN: [{"say":"carried on"}]' });
+  await second.capySpark.send({ type: "prompt", message: 'PLAN: [{"say":"carried on"}]' });
   const report = (await done).report as Json;
   assert.equal(report.stopReason, "stop");
   assert.equal(report.lastAssistantText, "carried on");
   // The call that never finished stays without a result in the file; pi-ai answers it with
   // "No result provided" for the provider, so the conversation stays valid.
-  const { entries } = await second.capyspark.send<{ entries: Json[] }>({ type: "get_entries" });
+  const { entries } = await second.capySpark.send<{ entries: Json[] }>({ type: "get_entries" });
   const messages = entries.filter((entry) => entry.type === "message").map((entry) => (entry.message as Json).role).filter((role) => role !== "system");
   assert.deepEqual(messages, ["user", "assistant", "user", "assistant"]);
 });
 
 test("abort while a permission request waits: the request is withdrawn and the run ends aborted", { timeout: 120_000 }, async (t) => {
-  const { capyspark, stop, events, settled, work } = await startCapySpark("user");
+  const { capySpark, stop, events, settled, work } = await startCapySpark("user");
   t.after(stop);
   const done = settled();
-  await capyspark.send({ type: "prompt", message: 'PLAN: [{"tool":"write","args":{"path":"never.txt","content":"x"}},{"say":"never"}]' });
+  await capySpark.send({ type: "prompt", message: 'PLAN: [{"tool":"write","args":{"path":"never.txt","content":"x"}},{"say":"never"}]' });
   const permission = await new Promise<HostRequestRecord>((resolve) => {
     const listener = (record: HostRequestRecord) => {
       if (record.request.kind !== "permission") return;
-      capyspark.off("host_request", listener);
+      capySpark.off("host_request", listener);
       resolve(record);
     };
-    capyspark.on("host_request", listener);
+    capySpark.on("host_request", listener);
   });
-  await capyspark.send({ type: "abort" });
+  await capySpark.send({ type: "abort" });
   const settledEvent = await done;
   assert.equal(settledEvent.aborted, true);
   assert.equal((settledEvent.report as Json).stopReason, "aborted");
@@ -263,18 +263,18 @@ test("abort while a permission request waits: the request is withdrawn and the r
 
 
 test("abort while the reply is on its way through the gateway: the next request still works", { timeout: 120_000 }, async (t) => {
-  const { capyspark, stop, events, settled } = await startCapySpark("auto", { model: { provider: "slow", id: "slow-agent" } });
+  const { capySpark, stop, events, settled } = await startCapySpark("auto", { model: { provider: "slow", id: "slow-agent" } });
   t.after(stop);
   let done = settled();
-  await capyspark.send({ type: "prompt", message: 'PLAN: [{"say":"too late"}]' });
+  await capySpark.send({ type: "prompt", message: 'PLAN: [{"say":"too late"}]' });
   await new Promise((resolve) => setTimeout(resolve, 300));
-  await capyspark.send({ type: "abort" });
+  await capySpark.send({ type: "abort" });
   const aborted = await done;
   assert.equal(aborted.aborted, true);
   const reply = events.findLast((event) => event.type === "message_end" && (event.message as Json).role === "assistant")!.message as Json;
   assert.equal(reply.stopReason, "aborted");
 
   done = settled();
-  await capyspark.send({ type: "prompt", message: 'PLAN: [{"say":"still here"}]' });
+  await capySpark.send({ type: "prompt", message: 'PLAN: [{"say":"still here"}]' });
   assert.equal(((await done).report as Json).lastAssistantText, "still here");
 });

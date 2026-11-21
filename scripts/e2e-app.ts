@@ -558,15 +558,15 @@ async function main() {
   await new Promise<void>((resolve) => mock.stdout!.on("data", (chunk) => String(chunk).includes("listening") && resolve()));
   try {
     // Through JSON, as the recorded results went (fields that are undefined drop out).
-    const capyspark = JSON.parse(JSON.stringify(await runEngine("capyspark", port, 120))) as Record<string, unknown>;
-    if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(capyspark, null, 1));
+    const capySpark = JSON.parse(JSON.stringify(await runEngine("capyspark", port, 120))) as Record<string, unknown>;
+    if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(capySpark, null, 1));
     const pi = JSON.parse(fs.readFileSync(FIXTURE, "utf8")) as Record<string, unknown>;
     let differences = 0;
     for (const scenario of SCENARIOS) {
-      if (!(scenario.name in capyspark)) continue;
+      if (!(scenario.name in capySpark)) continue;
       try {
         assert.ok(scenario.name in pi, "no recorded result from pi");
-        assert.deepEqual(capyspark[scenario.name], pi[scenario.name]);
+        assert.deepEqual(capySpark[scenario.name], pi[scenario.name]);
         console.log(`same as pi  ${scenario.name}`);
       } catch (error) {
         differences++;

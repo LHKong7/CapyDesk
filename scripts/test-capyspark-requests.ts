@@ -403,13 +403,13 @@ async function runCapySpark(root: string, capySparkDir: string, gateway: ModelGa
     terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
   });
   config.model = { provider: provider.id, id: MODEL_ID };
-  const capyspark = new CapySparkProcess({ cwd: work, env: cleanEnv(), config });
-  capyspark.on("host_request", (record) => answerHost(capyspark, record));
-  await capyspark.start();
+  const capySpark = new CapySparkProcess({ cwd: work, env: cleanEnv(), config });
+  capySpark.on("host_request", (record) => answerHost(capySpark, record));
+  await capySpark.start();
   try {
-    return await converse(capyspark);
+    return await converse(capySpark);
   } finally {
-    await capyspark.stop();
+    await capySpark.stop();
   }
 }
 
