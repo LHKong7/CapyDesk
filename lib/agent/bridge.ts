@@ -1,8 +1,8 @@
 /**
- * AgentBridge — owns one agent's Igor process and fans its state out to every
+ * AgentBridge — owns one agent's CapySpark process and fans its state out to every
  * connected browser tab.
  *
- *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ Igor (igor/worker.ts) ⇄ model gateway
+ *   browser ⇄ /agent WebSocket ⇄ AgentBridge ⇄ CapySpark (capyspark/worker.ts) ⇄ model gateway
  *
  * The bridge keeps a transcript built from the agent's events (the same
  * reducer the browser uses), so a tab that connects mid-run gets a consistent
@@ -26,8 +26,8 @@ import {
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
 import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
-import type { HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./igor-protocol";
-import { IgorProcess } from "./igor-process";
+import type { HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
+import { CapySparkProcess } from "./capyspark-process";
 import type { ModelGateway } from "./model-gateway";
 import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
@@ -35,7 +35,7 @@ import { SessionHistory } from "./history-store";
 import { agentColor, desktopMode, needsRestart } from "./agent-config";
 import {
   agentPaths,
-  buildIgorConfig,
+  buildCapySparkConfig,
   defaultAgentProfile,
   skillsDir,
   type AgentPaths,
@@ -57,7 +57,7 @@ import type {
   UIRequest,
 } from "./protocol";
 import {
-  igorDir,
+  capySparkDir,
   readAgentSettings,
   readCustomProviders,
   saveApiKey,
@@ -116,7 +116,7 @@ interface BridgeOptions {
   onRunStarted?: () => void;
   /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
   onCredentialsSaved?: () => void | Promise<void>;
-  /** Igor's model gateway (needed when the agent runs on Igor). */
+  /** CapySpark's model gateway (needed when the agent runs on CapySpark). */
   gateway?: ModelGateway;
 }
 
@@ -143,7 +143,7 @@ export class AgentBridge {
   private readonly onRunStarted?: () => void;
   private readonly onCredentialsSaved?: () => void | Promise<void>;
   private readonly gateway?: ModelGateway;
-  /** This agent's token at the model gateway (Igor), revoked when the process ends. */
+  /** This agent's token at the model gateway (CapySpark), revoked when the process ends. */
   private gatewayToken: string | null = null;
   private _group: BridgeGroup | undefined;
   /** The session's totals when last read: a run's usage is the difference. */
@@ -346,7 +346,7 @@ export class AgentBridge {
    * new model list; a stopped agent gets it when it starts.
    */
   async credentialsChanged() {
-    // Igor asks the gateway for models on every request: refresh the list, no restart needed.
+    // CapySpark asks the gateway for models on every request: refresh the list, no restart needed.
     // A start in progress (perhaps waiting for a run slot) is not waited for: it refreshes once up.
     if (this.starting) {
       void this.starting.then((agent) => this.refreshModels(agent)).catch(() => {});
@@ -446,14 +446,14 @@ export class AgentBridge {
       const token = await this.gateway.issueToken(profile.id, this._group?.id, profile.mcp?.servers);
       this.gatewayToken = token;
       stillWanted();
-      const agent: AgentProcess = new IgorProcess({
+      const agent: AgentProcess = new CapySparkProcess({
         cwd,
         env: baseEnv,
-        config: buildIgorConfig({
+        config: buildCapySparkConfig({
           profile,
           paths,
           stateDir,
-          igorDir: igorDir(stateDir),
+          capySparkDir: capySparkDir(stateDir),
           skillsDir: skillsDir(stateDir),
           cwd,
           workspaces: workspaces ?? [],
@@ -462,7 +462,7 @@ export class AgentBridge {
           group: this._group,
           sessionFile: this.sessionFile,
           gateway: { socket: this.gateway.socket, token },
-          terminalRunner: path.join(process.cwd(), "igor", "terminal-runner.sh"),
+          terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
         }),
       });
       agent.on("event", (event) => { if (this.agentProcess === agent) this.onAgentEvent(event); });
@@ -521,7 +521,7 @@ export class AgentBridge {
     }
   }
 
-  /** Give up this agent's gateway token (its Igor process ended). */
+  /** Give up this agent's gateway token (its CapySpark process ended). */
   private revokeToken() {
     if (this.gatewayToken) this.gateway?.revokeToken(this.gatewayToken);
     this.gatewayToken = null;
@@ -719,7 +719,7 @@ export class AgentBridge {
         break;
       }
       case "module_error":
-        this.notify("error", `Igor 模块出错（${event.mod}）：${event.error}`);
+        this.notify("error", `CapySpark 模块出错（${event.mod}）：${event.error}`);
         break;
       case "host_request_cancelled":
         this.dropRequest(String(event.id));
@@ -809,7 +809,7 @@ export class AgentBridge {
 
   /**
    * A user prompt: steered into or queued after current work (`behavior`).
-   * A budget (a group round's remainder) only reaches Igor; agent has none.
+   * A budget (a group round's remainder) only reaches CapySpark; agent has none.
    */
   private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", budget?: RunBudget) {
     const text = rawText.trim();
@@ -821,7 +821,7 @@ export class AgentBridge {
     }
     const settled = this.settledRuns;
     // Always say how to queue it: the agent may already be working before this side has heard
-    // (agent_start comes after compaction and setup); Igor ignores it when idle.
+    // (agent_start comes after compaction and setup); CapySpark ignores it when idle.
     const reply = await agent.send<{ disposition?: string }>({
       type: "prompt",
       message: text,

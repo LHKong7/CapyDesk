@@ -1,7 +1,7 @@
 /**
  * Agent processes over their lifetime, through a real AgentRegistry with a
- * stand-in for Igor (scripts/fixtures/fake-igor-worker.mjs, run as
- * ANYWHERE_IGOR_ENTRY): what happens when an agent is deleted, stopped,
+ * stand-in for CapySpark (scripts/fixtures/fake-capyspark-worker.mjs, run as
+ * ANYWHERE_CAPYSPARK_ENTRY): what happens when an agent is deleted, stopped,
  * crashes or is asked twice while it starts.
  */
 import assert from "node:assert/strict";
@@ -15,8 +15,8 @@ import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
 
 const GiB = 1024 ** 3;
-const FAKE_WORKER = path.join(import.meta.dirname, "fixtures", "fake-igor-worker.mjs");
-const FAKE_VARIABLES = ["FAKE_LOG", "FAKE_READY_DELAY", "FAKE_START_DELAY", "FAKE_RUN_MS", "FAKE_CRASH_ON", "ANYWHERE_IGOR_ENTRY"];
+const FAKE_WORKER = path.join(import.meta.dirname, "fixtures", "fake-capyspark-worker.mjs");
+const FAKE_VARIABLES = ["FAKE_LOG", "FAKE_READY_DELAY", "FAKE_START_DELAY", "FAKE_RUN_MS", "FAKE_CRASH_ON", "ANYWHERE_CAPYSPARK_ENTRY"];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(condition: () => boolean, what: string, timeoutMs = 5_000) {
@@ -41,7 +41,7 @@ function setup(t: TestContext, { maxRunningAgents = 8 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-lifecycle-"));
   const logFile = path.join(dir, "fake.log");
   const saved = Object.fromEntries(FAKE_VARIABLES.map((name) => [name, process.env[name]]));
-  process.env.ANYWHERE_IGOR_ENTRY = FAKE_WORKER;
+  process.env.ANYWHERE_CAPYSPARK_ENTRY = FAKE_WORKER;
   process.env.FAKE_LOG = logFile;
   const registry = new AgentRegistry({
     stateDir: dir,
@@ -188,7 +188,7 @@ test("saving a key while a member waits for a slot returns at once and doesn't r
   assert.equal(new Set(h.commands(instance, "get_state").map((entry) => entry.pid)).size, 1, "the member started once");
 });
 
-test("a second message right after the first queues behind the run Igor already started", async (t) => {
+test("a second message right after the first queues behind the run CapySpark already started", async (t) => {
   const h = setup(t);
   const alpha = await h.createAgent("Alpha");
   // agent_start comes late (compaction, MCP setup); long enough that a busy machine doesn't read
@@ -196,7 +196,7 @@ test("a second message right after the first queues behind the run Igor already 
   process.env.FAKE_START_DELAY = "1500";
   process.env.FAKE_RUN_MS = "1000";
   await h.send({ type: "prompt", agentId: alpha, text: "first" });
-  assert.equal(h.registry.get(alpha)?.status, "running", "working as soon as Igor took the prompt");
+  assert.equal(h.registry.get(alpha)?.status, "running", "working as soon as CapySpark took the prompt");
   await h.send({ type: "prompt", agentId: alpha, text: "second" });
   const prompts = h.commands(alpha, "prompt");
   assert.deepEqual(prompts.map((entry) => [entry.message, entry.behavior]), [["first", "steer"], ["second", "steer"]]);

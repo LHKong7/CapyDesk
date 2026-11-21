@@ -1,6 +1,6 @@
 # 设计说明：Agent Team（群组）
 
-> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 Igor 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
+> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
 
 本文设计第二项功能：**用户创建一个群组，把多个 agent 拉进来；群里的内容所有成员共享。** 同时设计群组和单个 agent 都要用到的**工作区管理**：agent 能在哪些文件夹里工作、能做什么、多个 agent 共用时怎样不互相踩。下面“实施阶段”里的各阶段都已实现，实现中和原设计不同或补充的地方写在对应小节里。
 

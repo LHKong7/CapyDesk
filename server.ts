@@ -14,7 +14,7 @@ import next from "next";
 import { createAgentSocket } from "./lib/agent/agent-ws";
 import { HistoryMedia } from "./lib/agent/history-media";
 import { AgentRegistry } from "./lib/agent/registry";
-import { migrateIgorDir } from "./lib/agent/settings";
+import { migrateCapySparkDir } from "./lib/agent/settings";
 import { resolveStateDir } from "./lib/desktop/config";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
 import { allowedOriginsFromEnv } from "./lib/desktop/origin";
@@ -35,7 +35,8 @@ async function main() {
 
   const allowedOrigins = allowedOriginsFromEnv();
   const vncProxy = createVncProxy({ allowedOrigins, log });
-  if (migrateIgorDir()) log(`moved ${resolveStateDir()}/pi to igor/ (Igor's directory; pi → igor stays as a link)`);
+  const movedFrom = migrateCapySparkDir();
+  if (movedFrom) log(`moved ${resolveStateDir()}/${movedFrom} to capyspark/ (CapySpark's directory; ${movedFrom} → capyspark stays as a link)`);
   const agents = new AgentRegistry({ log });
   const agentSocket = createAgentSocket(agents, { allowedOrigins, log });
   const media = new HistoryMedia(resolveStateDir());

@@ -15,7 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { AgentsConnection, LoginMessage } from "@/components/use-agents";
-import type { LoginEvent, LoginPrompt, ProviderInfo } from "@/lib/agent/igor-protocol";
+import type { LoginEvent, LoginPrompt, ProviderInfo } from "@/lib/agent/capyspark-protocol";
 
 export const inputClass =
   "w-full min-w-0 rounded-md border border-white/10 bg-zinc-950 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-sky-500 disabled:opacity-50";

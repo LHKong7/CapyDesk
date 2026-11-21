@@ -1,6 +1,6 @@
 # 设计说明：自定义多 Agent
 
-> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 Igor 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
+> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
 
 本文设计第一项功能：**用户按自己的需求创建多个 agent**，每个 agent 有自己的指令、模型、技能（Skills）、工具和会话，可以同时运行。尚未实现。
 

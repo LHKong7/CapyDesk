@@ -1,5 +1,5 @@
 /**
- * Agent Team groups, shared by the browser, the server and Igor:
+ * Agent Team groups, shared by the browser, the server and CapySpark:
  * types, validation, member instance ids and @mention parsing. Client-safe.
  * See docs/agent-team-design.md.
  */

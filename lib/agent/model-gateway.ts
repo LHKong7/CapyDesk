@@ -1,8 +1,8 @@
 /**
- * The server's side of Igor's model gateway (igor/gateway.ts): starts it on
- * first use, restarts it after a crash, hands out a token per Igor process,
+ * The server's side of CapySpark's model gateway (capyspark/gateway.ts): starts it on
+ * first use, restarts it after a crash, hands out a token per CapySpark process,
  * relays provider and MCP sign-ins between the browser and the gateway, and
- * asks it for the MCP settings page (igor/gateway/mcp.ts). Server-only.
+ * asks it for the MCP settings page (capyspark/gateway/mcp.ts). Server-only.
  */
 import { randomBytes, createHash } from "node:crypto";
 import fs from "node:fs";
@@ -10,8 +10,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { JsonlProcess } from "./agent-process";
-import { gatewayEntry } from "./igor-entry";
-import type { HostReply, LoginEvent, LoginPrompt, ProviderInfo } from "./igor-protocol";
+import { gatewayEntry } from "./capyspark-entry";
+import type { HostReply, LoginEvent, LoginPrompt, ProviderInfo } from "./capyspark-protocol";
 import type { McpServerList, McpTestResult } from "./protocol";
 
 export type { LoginEvent, LoginPrompt, ProviderInfo };
@@ -55,7 +55,7 @@ class GatewayChild extends JsonlProcess {
 }
 
 /** A Unix socket path must stay under ~100 bytes; long state directories use a private temp folder. */
-/** What the gateway knows about the Igor process holding a token (re-sent after a gateway restart). */
+/** What the gateway knows about the CapySpark process holding a token (re-sent after a gateway restart). */
 interface TokenIdentity {
   agentId: string;
   groupId?: string;
@@ -88,7 +88,7 @@ export class ModelGateway {
 
   constructor(private readonly options: {
     stateDir: string;
-    igorDir: string;
+    capySparkDir: string;
     version?: string;
     log?: (message: string) => void;
     onUsage?: (usage: { agentId: string; groupId?: string; provider: string; model: string; usage: Json }) => void;
@@ -119,7 +119,7 @@ export class ModelGateway {
       entry,
       nodeArgs,
       args: [
-        "--socket", this.socket, "--igor-dir", this.options.igorDir, "--state-dir", this.options.stateDir,
+        "--socket", this.socket, "--capyspark-dir", this.options.capySparkDir, "--state-dir", this.options.stateDir,
         "--version", this.options.version ?? "0.0.0",
       ],
       cwd: process.cwd(),
@@ -135,7 +135,7 @@ export class ModelGateway {
       // A gateway that keeps exiting soon after starting is retried less and less often.
       this.restartDelayMs = Date.now() - this.startedAt > STABLE_MS ? RESTART_DELAY_MS : Math.min(this.restartDelayMs * 2, MAX_RESTART_DELAY_MS);
       this.log(`model gateway exited (code ${exit.code})${exit.stderr ? `: ${exit.stderr.slice(-2000)}` : ""}; restarting in ${this.restartDelayMs / 1000} s`);
-      // Igor processes reconnect on their next request; bring it back for them.
+      // CapySpark processes reconnect on their next request; bring it back for them.
       setTimeout(() => {
         if (!this.stopping && !this.child) this.ensureStarted().catch((error) => this.log(`model gateway restart failed: ${(error as Error).message}`));
       }, this.restartDelayMs).unref?.();
@@ -188,7 +188,7 @@ export class ModelGateway {
   }
 
   /**
-   * A token for one Igor process; it identifies the agent to the gateway and
+   * A token for one CapySpark process; it identifies the agent to the gateway and
    * limits which MCP servers' configuration and tokens it may ask for
    * (`mcpServers`, the profile's choice; undefined: every enabled one).
    */
@@ -237,7 +237,7 @@ export class ModelGateway {
     void this.request({ type: "auth.cancel", loginId }).catch(() => {});
   }
 
-  /** The entries of Igor's mcp.json, secrets masked. */
+  /** The entries of CapySpark's mcp.json, secrets masked. */
   mcpServers(): Promise<McpServerList> {
     return this.request<McpServerList>({ type: "mcp.list" });
   }

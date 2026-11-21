@@ -2,15 +2,15 @@
  * AgentRegistry — every agent the user has, one AgentBridge each, behind the
  * single `/agent` WebSocket.
  *
- *   browser ⇄ /agent ⇄ AgentRegistry ─┬─ AgentBridge("main")  ⇄ Igor
- *                                     ├─ AgentBridge("…")     ⇄ Igor
+ *   browser ⇄ /agent ⇄ AgentRegistry ─┬─ AgentBridge("main")  ⇄ CapySpark
+ *                                     ├─ AgentBridge("…")     ⇄ CapySpark
  *                                     └─ …
  *
  * - Every tab receives every agent's summary (`agents`), so the agent list,
  *   approvals and desktop marks work without subscribing.
  * - A tab subscribes to the agents it shows; only those stream snapshots and
  *   live events, tagged with `agentId`.
- * - Igor processes start on demand. Before one starts, the registry checks the
+ * - CapySpark processes start on demand. Before one starts, the registry checks the
  *   machine's limits and stops the least recently active idle agent if needed.
  */
 import { execFile } from "node:child_process";
@@ -29,7 +29,7 @@ import {
 } from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
 import { ModelGateway } from "./model-gateway";
-import { igorDir } from "./settings";
+import { capySparkDir } from "./settings";
 import {
   AdmitCancelled,
   availableMemory,
@@ -149,7 +149,7 @@ export class AgentRegistry implements AgentHub {
   /** Agent Team groups and their members' instances. */
   readonly groups: GroupManager;
   private readonly media: HistoryMedia;
-  /** Igor's model gateway: pi's ModelRuntime for every agent, and the settings page's providers and logins. */
+  /** CapySpark's model gateway: pi's ModelRuntime for every agent, and the settings page's providers and logins. */
   readonly gateway: ModelGateway;
   /** Provider logins in progress and the tab that started each. */
   private readonly logins = new Map<string, AgentClient>();
@@ -183,7 +183,7 @@ export class AgentRegistry implements AgentHub {
     this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
-    this.gateway = new ModelGateway({ stateDir: this.stateDir, igorDir: igorDir(this.stateDir), version: appVersion(), log: this.log });
+    this.gateway = new ModelGateway({ stateDir: this.stateDir, capySparkDir: capySparkDir(this.stateDir), version: appVersion(), log: this.log });
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
       this.add(this.upgrade(profile));
@@ -1093,7 +1093,7 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** Igor's MCP servers (mcp.json and their sign-ins), through the model gateway. */
+  /** CapySpark's MCP servers (mcp.json and their sign-ins), through the model gateway. */
   private async mcpRequest(
     message: Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>,
     client: AgentClient,
@@ -1135,7 +1135,7 @@ export class AgentRegistry implements AgentHub {
   }
 
   /**
-   * An MCP server's entry or sign-in changed: Igor agents that use it read
+   * An MCP server's entry or sign-in changed: CapySpark agents that use it read
    * mcp.json when they start, so they restart (right away when idle, else
    * after the current run). An agent with an empty server list uses none.
    */
@@ -1194,7 +1194,7 @@ export class AgentRegistry implements AgentHub {
 
   /**
    * A skill was edited (same name), renamed (`after` differs) or deleted
-   * (`after` null): update the agents that use it and restart them so Igor
+   * (`after` null): update the agents that use it and restart them so CapySpark
    * reloads their skills.
    */
   private async afterSkillChange(before: string, after: string | null) {
@@ -1222,7 +1222,7 @@ export class AgentRegistry implements AgentHub {
   // Shared desktop
   // -------------------------------------------------------------------------
 
-  /** An agent's Igor process asks the server something: about the shared desktop, or its group. */
+  /** An agent's CapySpark process asks the server something: about the shared desktop, or its group. */
   private async serverRequest(agentId: string, request: ServerRequest, signal?: AbortSignal): Promise<ServerReply> {
     switch (request.op) {
       case "acquire":
@@ -1235,7 +1235,7 @@ export class AgentRegistry implements AgentHub {
         return this.activityRequest(agentId, request);
       case "group_sync":
       case "group_context": {
-        // Only a member instance's own group: the Igor process that asks identifies it.
+        // Only a member instance's own group: the CapySpark process that asks identifies it.
         const member = this.bridges.get(agentId)?.group;
         if (!member) return request.op === "group_sync" ? { ok: true } : { ok: true, prompt: null };
         return request.op === "group_sync"
@@ -1266,7 +1266,7 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** An agent's Igor process reports reads and changes, or asks whether it may overwrite a file. */
+  /** An agent's CapySpark process reports reads and changes, or asks whether it may overwrite a file. */
   private activityRequest(agentId: string, request: ActivityRequest): ActivityReply {
     const actor = this.actor(agentId);
     switch (request.op) {
@@ -1366,7 +1366,7 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** An agent's Igor process asks about the shared desktop. */
+  /** An agent's CapySpark process asks about the shared desktop. */
   private async desktopRequest(agentId: string, request: DesktopRequest, signal?: AbortSignal): Promise<DesktopReply> {
     const bridge = this.bridges.get(agentId);
     // An agent alone on its own desktop never waits for anyone.
@@ -1533,7 +1533,7 @@ export class AgentRegistry implements AgentHub {
   }
 }
 
-/** anywhere's version (package.json), for Igor's User-Agent. */
+/** anywhere's version (package.json), for CapySpark's User-Agent. */
 function appVersion(): string {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8")).version;

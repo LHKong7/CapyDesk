@@ -1,5 +1,5 @@
 /**
- * Agent configuration shared by the browser, the server and Igor: the
+ * Agent configuration shared by the browser, the server and CapySpark: the
  * profile type, validation and the built-in templates.
  * Client-safe: imports only other client-safe modules.
  */
@@ -36,7 +36,7 @@ export const AGENT_COLORS = [
 
 /** pi's built-in tools an agent can be given (pi enables read, bash, edit and write by default). */
 export const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
-/** Igor's desktop tools (igor/modules/desktop.ts); only agents with a desktop have them. */
+/** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
 ] as const;
@@ -49,13 +49,13 @@ export interface AgentProfile {
   name: string;
   description?: string;
   avatar?: { emoji?: string; color?: string };
-  /** Text added to (`append`) or replacing Igor's base instructions (`replace`). */
+  /** Text added to (`append`) or replacing CapySpark's base instructions (`replace`). */
   instructions?: { mode: "append" | "replace"; text: string };
   thinking?: ThinkingLevel;
   tools?: ToolSelection;
   /** Skill names from the skill library (`<stateDir>/skills/<name>`). */
   skills?: string[];
-  /** Also load the installed skills (the Igor directory's skills/, ~/.agents/skills). Default true. */
+  /** Also load the installed skills (the CapySpark directory's skills/, ~/.agents/skills). Default true. */
   installedSkills?: boolean;
   /** Load AGENTS.md / CLAUDE.md from the working directory. Default true. */
   contextFiles?: boolean;
@@ -73,9 +73,9 @@ export interface AgentProfile {
   allowedApps?: string[];
   /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
-  /** Limits for one run; unset means none (Igor only). */
+  /** Limits for one run; unset means none (CapySpark only). */
   limits?: { maxTurnsPerRun?: number };
-  /** The MCP servers (names in Igor's mcp.json) the agent uses; unset: every enabled one, empty: none (Igor only). */
+  /** The MCP servers (names in CapySpark's mcp.json) the agent uses; unset: every enabled one, empty: none (CapySpark only). */
   mcp?: { servers?: string[] };
   createdAt?: number;
 }

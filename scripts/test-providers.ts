@@ -14,7 +14,7 @@ import {
 import { readCustomProviders, saveApiKey, saveCustomProvider } from "../lib/agent/settings";
 
 let stateDir: string;
-const DIR_VARIABLES = ["ANYWHERE_IGOR_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
+const DIR_VARIABLES = ["ANYWHERE_CAPYSPARK_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
 let previousDirs: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -44,7 +44,7 @@ const input = (patch: Partial<CustomProviderInput> = {}): CustomProviderInput =>
   ...patch,
 });
 
-const configPath = (name: "auth" | "models") => path.join(stateDir, "igor", `${name}.json`);
+const configPath = (name: "auth" | "models") => path.join(stateDir, "capyspark", `${name}.json`);
 const contents = () => ["auth", "models"].map((name) => {
   const file = configPath(name as "auth" | "models");
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
@@ -187,7 +187,7 @@ test("effective model overrides are displayed and updated without dropping other
 });
 
 test("pi-compatible BOM, comments, and trailing commas survive configuration edits", async () => {
-  fs.mkdirSync(path.join(stateDir, "igor"));
+  fs.mkdirSync(path.join(stateDir, "capyspark"));
   fs.writeFileSync(configPath("auth"), '\uFEFF{"test-gateway":{"type":"api_key","key":"existing-test-key","env":{"TEST_REGION":"test-region"}}}');
   fs.writeFileSync(configPath("models"), `\uFEFF{
     // A hand-written pi configuration.

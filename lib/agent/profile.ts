@@ -1,8 +1,8 @@
 /**
- * How an agent profile becomes an Igor process: per-agent file locations and
- * Igor's configuration (sent with `init`).
+ * How an agent profile becomes a CapySpark process: per-agent file locations and
+ * CapySpark's configuration (sent with `init`).
  *
- * Imported by the server (lib/agent/bridge.ts, the registry) and by Igor, so
+ * Imported by the server (lib/agent/bridge.ts, the registry) and by CapySpark, so
  * it must stay free of Next/React imports. The profile type and its
  * validation live in the client-safe agent-config.ts.
  *
@@ -11,7 +11,7 @@
  */
 import path from "node:path";
 
-import type { IgorConfig } from "./igor-protocol";
+import type { CapySparkConfig } from "./capyspark-protocol";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 
 import {
@@ -40,9 +40,9 @@ export const DEFAULT_TERMINAL_TITLE = "Agent Terminal";
 
 export interface AgentPaths {
   id: string;
-  /** Approval mode, model and profile; Igor's permission module rereads the approval mode on every tool call. */
+  /** Approval mode, model and profile; CapySpark's permission module rereads the approval mode on every tool call. */
   settingsFile: string;
-  /** The agent's session directory; undefined: the default agent's, in the Igor directory (pi's layout). */
+  /** The agent's session directory; undefined: the default agent's, in the CapySpark directory (pi's layout). */
   sessionDir?: string;
   /** Its directory holds the agent's sandbox tmp/ and home/. */
   instructionsFile: string;
@@ -129,12 +129,12 @@ export function defaultSessionDir(agentDir: string, cwd: string): string {
   return path.join(path.resolve(agentDir), "sessions", safe);
 }
 
-export interface IgorLaunch {
+export interface CapySparkLaunch {
   profile: AgentProfile;
   paths: AgentPaths;
   stateDir: string;
-  /** Igor's directory: auth.json, models.json, settings.json, AGENTS.md, skills/, mcp.json, sessions/. */
-  igorDir: string;
+  /** CapySpark's directory: auth.json, models.json, settings.json, AGENTS.md, skills/, mcp.json, sessions/. */
+  capySparkDir: string;
   skillsDir: string;
   /** The working directory (the primary workspace). */
   cwd: string;
@@ -150,8 +150,8 @@ export interface IgorLaunch {
   terminalRunner: string;
 }
 
-/** An agent profile as Igor's configuration (sent with `init`). */
-export function buildIgorConfig(launch: IgorLaunch): IgorConfig {
+/** An agent profile as CapySpark's configuration (sent with `init`). */
+export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const { profile, paths } = launch;
   const boundary = profile.boundary ?? "off";
   const sandboxBase = path.dirname(paths.instructionsFile);
@@ -168,8 +168,8 @@ export function buildIgorConfig(launch: IgorLaunch): IgorConfig {
     gateway: launch.gateway,
     paths: {
       stateDir: launch.stateDir,
-      igorDir: launch.igorDir,
-      sessionDir: paths.sessionDir ?? defaultSessionDir(launch.igorDir, launch.cwd),
+      capySparkDir: launch.capySparkDir,
+      sessionDir: paths.sessionDir ?? defaultSessionDir(launch.capySparkDir, launch.cwd),
       settingsFile: paths.settingsFile,
       terminalDir: paths.terminalDir,
       terminalRunner: launch.terminalRunner,

@@ -239,10 +239,13 @@ function replyTool(res, step) {
 
 function install() {
   const stateDir = path.resolve(process.env.ANYWHERE_STATE_DIR ?? ".anywhere");
-  // The Igor directory; before the server's first start on Igor it may still be pi/ (moved then).
-  const legacy = path.join(stateDir, "pi");
-  const fallback = !fs.existsSync(path.join(stateDir, "igor")) && fs.existsSync(legacy) ? legacy : path.join(stateDir, "igor");
-  const dir = path.resolve(opts.dir ?? process.env.ANYWHERE_IGOR_DIR ?? process.env.ANYWHERE_PI_AGENT_DIR ?? fallback);
+  // The CapySpark directory; before the server's first start on CapySpark it may still be igor/ or pi/ (moved then).
+  const current = path.join(stateDir, "capyspark");
+  const legacy = ["igor", "pi"].map((name) => path.join(stateDir, name)).find((dir) => fs.existsSync(dir));
+  const fallback = !fs.existsSync(current) && legacy ? legacy : current;
+  const dir = path.resolve(
+    opts.dir ?? process.env.ANYWHERE_CAPYSPARK_DIR ?? process.env.ANYWHERE_IGOR_DIR ?? process.env.ANYWHERE_PI_AGENT_DIR ?? fallback,
+  );
   fs.mkdirSync(dir, { recursive: true });
   const modelsFile = path.join(dir, "models.json");
   let models = {};

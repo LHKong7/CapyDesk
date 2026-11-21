@@ -7,7 +7,7 @@ and steer it from a chat.
 with no monitor or GPU (Xvfb draws into RAM, Xfce runs on top, x11vnc serves the
 framebuffer) and streams it to your browser with
 [noVNC](https://github.com/novnc/noVNC). Next to it is a chat with the agent,
-which runs on Igor, anywhere's own agent runtime modeled on the
+which runs on CapySpark, anywhere's own agent runtime modeled on the
 [pi](https://github.com/earendil-works/pi) agent. The agent's shell commands run
 in a visible "Agent Terminal" window, and it can see the screen and use the
 mouse and keyboard. You see every step live, can interrupt or redirect it, and
@@ -16,14 +16,14 @@ can take over the desktop at any time.
 ```
  Browser:  chat panel ──── WS /agent ────┐      desktop (noVNC) ── WS /websockify ──┐
                                          ▼                                          ▼
- server.ts:  AgentBridge ⇄ Igor (igor/worker.ts) ⇄ model gateway    VNC proxy ⇄ x11vnc
+ server.ts:  AgentBridge ⇄ CapySpark (capyspark/worker.ts) ⇄ model gateway    VNC proxy ⇄ x11vnc
                                  │  bash → tmux "Agent Terminal" window              │
                                  │  screenshot / click / type → xdotool, ImageMagick │
                                  ▼                                                    ▼
                       Virtual desktop DISPLAY=:99  (Xvfb + Xfce, rendered on the CPU)
 ```
 
-Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); Igor, the agent runtime: [docs/agent-runtime-design.md](docs/agent-runtime-design.md) (design, Chinese) and [docs/igor.md](docs/igor.md) (technical reference, English).
+Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); CapySpark, the agent runtime: [docs/agent-runtime-design.md](docs/agent-runtime-design.md) (design, Chinese) and [docs/capyspark.md](docs/capyspark.md) (technical reference, English).
 
 ## Requirements
 
@@ -51,12 +51,12 @@ npm run desktop:doctor
 npm run dev
 ```
 
-On first use the chat asks for an API key (stored in `.anywhere/igor/auth.json`,
+On first use the chat asks for an API key (stored in `.anywhere/capyspark/auth.json`,
 mode 600). You can instead export the provider's variable before starting, for
 example `ANTHROPIC_API_KEY`. The desktop starts automatically with the agent.
 
 The API Key panel includes the built-in providers of pi's model layer, which
-Igor uses, including Kimi, Moonshot, MiniMax, Qwen, Z.AI, NVIDIA, Together,
+CapySpark uses, including Kimi, Moonshot, MiniMax, Qwen, Z.AI, NVIDIA, Together,
 Fireworks, Cerebras and Hugging Face. Pick a provider and save its key; its
 models appear right away. Providers with a subscription sign-in (OAuth) offer
 **订阅登录** there. Providers that need extra cloud configuration still need
@@ -71,7 +71,7 @@ refers to that server, not to the computer viewing the page. The local model
 server must already be running and support tool calls. Enable image input
 only for vision-capable models; desktop screenshots require that capability.
 
-Custom model definitions are kept in the Igor directory's
+Custom model definitions are kept in the CapySpark directory's
 `models.json`; credentials stay in `auth.json` with mode 600 and are never
 returned to the browser. Saved models can be selected for editing, and
 leaving the key blank preserves the existing credential. Models with the
@@ -90,7 +90,7 @@ npm run desktop:start
 
 ## The agent
 
-Each agent is an Igor process (`igor/`). Igor is anywhere's own agent
+Each agent is a CapySpark process (`capyspark/`). CapySpark is anywhere's own agent
 runtime, modeled on [pi](https://github.com/earendil-works/pi): the same agent
 loop, file and shell tools, skills, session files and compaction, and pi's
 model layer, so the same providers and models work. One model gateway process
@@ -110,9 +110,10 @@ Screenshots are scaled to fit 1280×800. The model gives coordinates in
 screenshot pixels and the tools map them back to the desktop.
 
 Earlier versions ran the pi agent itself (with an extension for anywhere).
-Igor replaced it and pi was removed; conversations, settings, keys and skills
-carry over (a `.anywhere/pi` directory is moved to `.anywhere/igor` on the
-first start). Before the switch, every scenario of the app was run on both
+CapySpark replaced it and pi was removed; conversations, settings, keys and skills
+carry over (a `.anywhere/pi` directory, or `.anywhere/igor` from when
+CapySpark was called Igor, is moved to `.anywhere/capyspark` on the first
+start). Before the switch, every scenario of the app was run on both
 and gave the same results; those results are kept as the tests' reference
 (`npm run test:app`).
 
@@ -243,7 +244,7 @@ answers are links that open the file in the 文件 tab.
 Every decision appears as a badge on the tool card. The mode applies to the
 next tool call immediately.
 
-Conversations are stored in pi's session format in `.anywhere/igor/sessions`
+Conversations are stored in pi's session format in `.anywhere/capyspark/sessions`
 (other agents: in their own folders). After a restart
 the chat continues the latest one. **浏览历史** opens an older page; use **更早**
 and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
@@ -253,11 +254,11 @@ reading history.
 ### Try it without an API key
 
 `scripts/mock-llm.mjs` is a stand-in model: an OpenAI-compatible endpoint
-that replays scripted tool calls. Everything else is real: Igor, the tools,
+that replays scripted tool calls. Everything else is real: CapySpark, the tools,
 approvals and the desktop. Only the model's decisions are canned.
 
 ```bash
-npm run mock:llm -- --install   # registers mock/mock-agent in .anywhere/igor, then serves on :4010
+npm run mock:llm -- --install   # registers mock/mock-agent in .anywhere/capyspark, then serves on :4010
 ```
 
 Start (or restart) `npm run dev` in another terminal, pick **mock-agent** in the
@@ -319,7 +320,7 @@ same variables, for example when you click Start in the UI.
 | `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files, logs and agent settings are kept               |
 | `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
 | `ANYWHERE_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
-| `ANYWHERE_IGOR_DIR`        | `./.anywhere/igor` | Igor's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. `ANYWHERE_PI_AGENT_DIR` still works. A `.anywhere/pi` from an older version is moved here on the first start |
+| `ANYWHERE_CAPYSPARK_DIR`        | `./.anywhere/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. `ANYWHERE_IGOR_DIR` and `ANYWHERE_PI_AGENT_DIR` still work. A `.anywhere/igor` (or `.anywhere/pi`) from an older version is moved here on the first start |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
 | `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
@@ -354,12 +355,12 @@ with the same architecture, or enforce resource limits on the entire build
 process group. A Node heap limit alone does not cover Turbopack's native
 allocations or child processes. Run `npm run lint`, `npm run test:providers`,
 `npm run test:memory`, `npm run test:history`, `npm run test:agents` and
-`npm run test:igor` before deployment (and, on a machine with the desktop
+`npm run test:capyspark` before deployment (and, on a machine with the desktop
 packages, `npm run test:app`).
 
 Production starts the custom server directly with `node --import tsx`, without
-the extra tsx CLI process, and runs Igor and its model gateway from the bundles
-the build writes to `build/igor/` (about 60 MB less per process than running
+the extra tsx CLI process, and runs CapySpark and its model gateway from the bundles
+the build writes to `build/capyspark/` (about 60 MB less per process than running
 the TypeScript sources). For a lightweight desktop, install with `--minimal`
 and set `ANYWHERE_SESSION=openbox` and `ANYWHERE_RESOLUTION=1280x720x24`.
 The web UI's **服务器默认** resolution respects that setting; an explicitly
@@ -376,7 +377,7 @@ branch, instead of loading the entire conversation through RPC.
 Screenshots are served on demand from private files under
 `ANYWHERE_STATE_DIR/history-images`; WebSocket messages carry URLs instead of
 base64 image copies. Session history and original screenshots are preserved.
-Igor keeps only what the model still sees in memory: older screenshots are
+CapySpark keeps only what the model still sees in memory: older screenshots are
 replaced by a note in batches, and everything before a compaction is released,
 so an agent's memory stays bounded in a long session. Desktop log reads inspect
 at most the last 256 KiB instead of loading the entire log file.
@@ -443,7 +444,7 @@ few percent of one core.
 app/
   page.tsx               UI entry (static shell)
   api/desktop/route.ts   GET status / POST start|stop|restart
-igor/                    Igor, the agent runtime (one process per agent)
+capyspark/               CapySpark, the agent runtime (one process per agent)
   worker.ts              the agent process: session, tools, modules
   gateway.ts             the model gateway (pi's ModelRuntime, credentials)
   loop.ts, session.ts    agent loop; runs, queue, retries, compaction
@@ -460,14 +461,14 @@ components/
   vnc-viewer.tsx         noVNC (RFB) wrapper
 lib/agent/
   bridge.ts              owns the agent process; state shared with every tab
-  igor-process.ts        JSONL client for an Igor process
+  capyspark-process.ts   JSONL client for a CapySpark process
   model-gateway.ts       starts the model gateway, tokens, provider sign-in
   agent-ws.ts            /agent WebSocket endpoint
   protocol.ts            browser ⇄ server message types
   transcript.ts          event reducer shared by server and browser
   coords.ts, tool-meta.ts  screenshot scaling, tool labels for the UI
   settings.ts            approval mode, model and API key storage
-  profile.ts             per-agent file locations and Igor's configuration
+  profile.ts             per-agent file locations and CapySpark's configuration
 lib/desktop/
   config.ts              Defaults + ANYWHERE_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files

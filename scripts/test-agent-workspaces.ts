@@ -10,7 +10,7 @@ import type { AgentClient } from "../lib/agent/bridge";
 import { readProfile, saveProfile } from "../lib/agent/profile-store";
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
-import { onlyHome, workspaceGuide } from "../igor/workspace-guide";
+import { onlyHome, workspaceGuide } from "../capyspark/workspace-guide";
 import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, type FileScope } from "../lib/workspace/files";
 import { WorkspaceManager } from "../lib/workspace/manager";
 import { isWithin, realpathDeep, resolveInside, resolveToolPath } from "../lib/workspace/paths";

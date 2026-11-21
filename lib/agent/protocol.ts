@@ -13,7 +13,7 @@ import type { AgentProfile, AgentProfileInput, DesktopMode } from "./agent-confi
 import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-config";
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
-import type { LoginEvent, LoginPrompt } from "./igor-protocol";
+import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -79,7 +79,7 @@ export interface ReviewRecord {
   reason?: string;
 }
 
-/** A pending question from the agent: an approval card (Igor's `permission` request). */
+/** A pending question from the agent: an approval card (CapySpark's `permission` request). */
 export interface UIRequest {
   id: string;
   method: "select";
@@ -116,9 +116,9 @@ export interface AgentMeta {
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
   /** The agent's configuration. */
   profile?: AgentProfile;
-  /** Profile changes that take effect when the current run ends (Igor restarts then). */
+  /** Profile changes that take effect when the current run ends (CapySpark restarts then). */
   pendingRestart?: boolean;
-  /** Tokens and cost of the current conversation (Igor's `get_session_stats`), updated after each run. */
+  /** Tokens and cost of the current conversation (CapySpark's `get_session_stats`), updated after each run. */
   usage?: AgentUsage;
   /** The latest run's changes, recorded as version snapshots ("撤销这一轮的修改"). */
   lastRun?: { at: number; changes: { workspaceId: string; workspaceName: string; commit: string; files: string[] }[] };
@@ -307,7 +307,7 @@ export type ProviderClientMessage =
   | { type: "provider_logout"; requestId: string; providerId: string };
 
 /**
- * MCP servers in Igor's mcp.json, through the model gateway. Every request gets
+ * MCP servers in CapySpark's mcp.json, through the model gateway. Every request gets
  * a `reply`. A sign-in's prompts and notices use the provider login messages
  * (`provider_login_prompt`, …, answered with `provider_login_answer` and
  * cancelled with `provider_login_cancel`): logins share one loginId space.
@@ -330,7 +330,7 @@ export type McpClientMessage =
 /**
  * How an MCP server's tools reach the model (pi's `exposure`): `direct` like
  * built-in tools, `deferred` after `tool_search` finds them, `hidden` never.
- * pi's default `codemode` has no code mode in Igor and works as `deferred`.
+ * pi's default `codemode` has no code mode in CapySpark and works as `deferred`.
  */
 export type McpExposure = "direct" | "deferred" | "codemode" | "hidden";
 /** Whether calls of an MCP tool go through the approval mode (`review`, the default) or never ask. */
@@ -339,7 +339,7 @@ export type McpApproval = "never" | "review";
 /** Stored values the settings page does not get back (secrets in env, headers, oauth.clientSecret). */
 export const MCP_MASKED_VALUE = "••••••";
 
-/** An entry of Igor's mcp.json, as the settings page lists it (the model gateway's `mcp.list`). */
+/** An entry of CapySpark's mcp.json, as the settings page lists it (the model gateway's `mcp.list`). */
 export interface McpServerInfo {
   name: string;
   /** null: the entry is invalid (see `error`). */

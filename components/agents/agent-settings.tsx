@@ -37,7 +37,7 @@ const MCP_CHOICES: { value: Draft["mcpMode"]; label: string; description: string
   { value: "pick", label: "选择", description: "只用下面勾选的服务器" },
 ];
 
-/** The servers of Igor's mcp.json, for picking; null while loading. */
+/** The servers of CapySpark's mcp.json, for picking; null while loading. */
 function useMcpServers(list?: () => Promise<McpServerList>) {
   const [servers, setServers] = useState<{ name: string; enabled: boolean; description?: string }[] | null>(null);
   useEffect(() => {
@@ -457,7 +457,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           draft.instructionsMode === "replace" ? (
             <span className="flex items-start gap-1.5 text-amber-200">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-              替换会去掉 Igor 默认的工作方式说明（怎样使用工具、怎样回答），需要你在这里写清楚。桌面操作说明、工具和审批不受影响。
+              替换会去掉 CapySpark 默认的工作方式说明（怎样使用工具、怎样回答），需要你在这里写清楚。桌面操作说明、工具和审批不受影响。
             </span>
           ) : (
             "追加在默认的系统提示词之后，用来说明这个 agent 的角色和做事方式。"
@@ -580,11 +580,11 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           checked={draft.installedSkills}
           onChange={(on) => set("installedSkills", on)}
           label="也加载本机已安装的技能"
-          hint="Igor 目录里的技能（.anywhere/igor/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
+          hint="CapySpark 目录里的技能（.anywhere/capyspark/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
         />
       </Field>
 
-      <Field label="MCP 服务器" hint="使用 Igor 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
+      <Field label="MCP 服务器" hint="使用 CapySpark 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
         <Choice value={draft.mcpMode} choices={MCP_CHOICES} onChange={(value) => set("mcpMode", value)} />
         {draft.mcpMode === "pick" && (
           mcpServers === null ? (
@@ -636,7 +636,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
             onChange={(on) => set("contextFiles", on)}
             label="读取工作区里的 AGENTS.md / CLAUDE.md"
           />
-          <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 Igor 运行时时生效）。">
+          <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 CapySpark 运行时时生效）。">
             <input
               type="number"
               className={`${inputClass} w-32`}
@@ -688,7 +688,7 @@ export function AgentSettingsDialog({
   onDelete: (deleteWorkspace: boolean) => void;
   /** The workspace created for this agent, when nothing else uses it: deleting the agent may take it along. */
   ownWorkspace?: string;
-  /** Igor's MCP servers, to pick from (keep the function stable). */
+  /** CapySpark's MCP servers, to pick from (keep the function stable). */
   listMcpServers?: () => Promise<McpServerList>;
   onClose: () => void;
 }) {
@@ -767,7 +767,7 @@ export function CreateAgentDialog({
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
   onCreate: (profile: AgentProfileInput) => void;
-  /** Igor's MCP servers, to pick from (keep the function stable). */
+  /** CapySpark's MCP servers, to pick from (keep the function stable). */
   listMcpServers?: () => Promise<McpServerList>;
   onClose: () => void;
 }) {

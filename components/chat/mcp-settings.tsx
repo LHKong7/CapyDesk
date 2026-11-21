@@ -25,7 +25,7 @@ import {
 
 import { ActionButton, applyLoginMessage, inputClass, LoginPanel, type LoginProgress, type ProviderAccess } from "./provider-settings";
 
-/** The exposures the settings page offers; pi's `codemode` is shown as 按需加载 (Igor finds those tools with tool_search too). */
+/** The exposures the settings page offers; pi's `codemode` is shown as 按需加载 (CapySpark finds those tools with tool_search too). */
 const EXPOSURE_CHOICES: { value: Exclude<McpExposure, "codemode">; label: string; hint: string }[] = [
   { value: "direct", label: "直接提供", hint: "工具一开始就交给模型" },
   { value: "deferred", label: "按需加载", hint: "模型用 tool_search 找到后才能用（默认）" },
@@ -48,7 +48,7 @@ interface McpLogin extends LoginProgress {
 type Entry = Record<string, unknown>;
 
 /**
- * Igor's MCP servers (the model gateway's mcp.json): enable, how their tools
+ * CapySpark's MCP servers (the model gateway's mcp.json): enable, how their tools
  * reach the model, approval, add / edit / delete, OAuth sign-in and a test
  * connection. Agents that use a changed server restart.
  */
