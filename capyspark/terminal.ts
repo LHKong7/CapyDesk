@@ -59,6 +59,8 @@ export interface AgentTerminalOptions {
 const NOTE_WINDOW_WAIT_MS = 3_000;
 /** How often a running command checks that the runner is still there. */
 const RUNNER_CHECK_MS = 1_000;
+/** Most output passed on per read of a job's output file before the job's checks run again. */
+const PUMP_BYTES = 4 * 1024 * 1024;
 
 export class AgentTerminal {
   private queue: Promise<unknown> = Promise.resolve();
@@ -250,20 +252,30 @@ export class AgentTerminal {
     await this.submit(id, signal);
 
     let offset = 0;
-    const pump = () => {
+    const buffer = Buffer.alloc(64 * 1024);
+    /**
+     * Pass on new output, at most PUMP_BYTES of it (a command can write
+     * faster than it is read: the loop must get back to its abort and
+     * timeout checks), waiting whenever onData asks to. Whether more is
+     * waiting in the file.
+     */
+    const pump = async (): Promise<boolean> => {
       let fd: number;
       try {
         fd = fs.openSync(file("out"), "r");
       } catch {
-        return; // Not started yet.
+        return false; // Not started yet.
       }
       try {
-        const buffer = Buffer.alloc(64 * 1024);
+        let total = 0;
         let read: number;
-        while ((read = fs.readSync(fd, buffer, 0, buffer.length, offset)) > 0) {
+        while (total < PUMP_BYTES && (read = fs.readSync(fd, buffer, 0, buffer.length, offset)) > 0) {
           offset += read;
-          onData(Buffer.from(buffer.subarray(0, read)));
+          total += read;
+          const waiting = onData(Buffer.from(buffer.subarray(0, read)));
+          if (waiting) await waiting;
         }
+        return total >= PUMP_BYTES;
       } finally {
         fs.closeSync(fd);
       }
@@ -294,9 +306,11 @@ export class AgentTerminal {
     let nextRunnerCheck = Date.now() + RUNNER_CHECK_MS;
     try {
       for (;;) {
-        pump();
-        if (fs.existsSync(file("exit"))) {
-          pump();
+        const more = await pump();
+        if ((!more || stopReason) && fs.existsSync(file("exit"))) {
+          // The rest of the output (all of it unless the command was stopped; a stopped one's is not waited for).
+          if (stopReason) await pump();
+          else while ((await pump()) && !signal?.aborted) { /* more */ }
           const code = Number(fs.readFileSync(file("exit"), "utf8").trim());
           this.reportChanged(file("changed"));
           if (stopReason) throw stopError(stopReason);
@@ -327,7 +341,9 @@ export class AgentTerminal {
             throw new Error("The Agent Terminal closed while the command was running; it is restarted for the next command.");
           }
         }
-        await sleep(80);
+        // Output still waiting: read on right away (after letting other work in).
+        if (more) await new Promise((resolve) => setImmediate(resolve));
+        else await sleep(80);
       }
     } finally {
       for (const ext of ["cmd", "show", "cwd", "out", "exit", "sandbox", "watch", "changed", "mark", "before", "pid"]) fs.rmSync(file(ext), { force: true });

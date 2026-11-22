@@ -156,7 +156,9 @@ export class WorkspaceActivity {
   noteRead(reader: string, workspaceId: string, file: string) {
     let reads = this.reads.get(reader);
     if (!reads) this.reads.set(reader, (reads = new Map()));
-    reads.set(`${workspaceId}\0${file}`, ++this.clock);
+    const key = `${workspaceId}\0${file}`;
+    reads.delete(key); // keep insertion order = recency, so the least recently read file goes first
+    reads.set(key, ++this.clock);
     if (reads.size > MAX_FILES) reads.delete(reads.keys().next().value!);
   }
 
@@ -176,9 +178,16 @@ export class WorkspaceActivity {
   /** Forget a deleted workspace. */
   forget(workspaceId: string) {
     this.latest.delete(workspaceId);
-    for (const reads of this.reads.values()) {
+    for (const [reader, reads] of this.reads) {
       for (const key of reads.keys()) if (key.startsWith(`${workspaceId}\0`)) reads.delete(key);
+      if (!reads.size) this.reads.delete(reader);
     }
+  }
+
+  /** Forget a deleted agent or member instance: what it read, and a run it was in. */
+  forgetReader(reader: string) {
+    this.reads.delete(reader);
+    this.runs.delete(reader);
   }
 }
 

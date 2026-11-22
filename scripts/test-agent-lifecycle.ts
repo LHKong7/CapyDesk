@@ -202,3 +202,39 @@ test("a second message right after the first queues behind the run CapySpark alr
   assert.deepEqual(prompts.map((entry) => [entry.message, entry.behavior]), [["first", "steer"], ["second", "steer"]]);
   assert.ok(!h.messages.some((m) => m.type === "error" || JSON.stringify(m).includes("Agent is busy")), "nothing was refused");
 });
+
+test("an idle stop and a new start at the same time: the new process keeps its token and its status", async (t) => {
+  const h = setup(t);
+  const issued: string[] = [];
+  const revoked: string[] = [];
+  Object.assign(h.registry.gateway as unknown as Record<string, unknown>, {
+    issueToken: async () => {
+      issued.push(`token-${issued.length + 1}`);
+      return issued.at(-1);
+    },
+    revokeToken: (token: string) => void revoked.push(token),
+  });
+  const alpha = await h.createAgent("Alpha");
+  process.env.FAKE_RUN_MS = "30";
+  await h.send({ type: "prompt", agentId: alpha, text: "first" });
+  const bridge = h.registry.get(alpha)!;
+  await until(() => bridge.status === "idle", "the first run to settle");
+  // The old process takes a while to stop (it gets 3 s before SIGKILL).
+  const old = (bridge as unknown as { agentProcess: { stop(): Promise<void> } }).agentProcess;
+  const stop = old.stop.bind(old);
+  old.stop = async () => {
+    await sleep(400);
+    await stop();
+  };
+
+  const stopping = bridge.stopIfIdle();
+  await sleep(50);
+  await h.send({ type: "prompt", agentId: alpha, text: "second" });
+  assert.equal(await stopping, true);
+  assert.deepEqual(issued, ["token-1", "token-2"]);
+  assert.deepEqual(revoked, ["token-1"], "only the stopped process's token was revoked");
+  assert.notEqual(bridge.status, "stopped", "the new process's status stands");
+  await until(() => bridge.status === "idle", "the second run to settle");
+  assert.equal(h.pids().filter(h.alive).length, 1, "one process, the new one");
+  assert.deepEqual(h.commands(alpha, "prompt").map((entry) => entry.message), ["first", "second"]);
+});

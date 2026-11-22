@@ -1,7 +1,7 @@
 "use client";
 
 import type RFB from "@novnc/novnc";
-import { useEffect, useEffectEvent, useImperativeHandle, useRef, type Ref } from "react";
+import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 export type ViewerState =
   | { kind: "connecting" }
@@ -30,10 +30,38 @@ interface VncViewerProps {
   onClipboard?(text: string): void;
 }
 
+/** How long the page may stay hidden before the connection closes (it opens again when the page is shown). */
+const HIDDEN_DISCONNECT_MS = 60_000;
+
+/**
+ * True once the page has been hidden (a background tab, a minimized window)
+ * for HIDDEN_DISCONNECT_MS: nobody sees the desktop, so neither x11vnc nor
+ * the browser need to keep encoding and decoding its frames.
+ */
+function useLongHidden(): boolean {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = () => {
+      clearTimeout(timer);
+      if (document.visibilityState === "hidden") timer = setTimeout(() => setHidden(true), HIDDEN_DISCONNECT_MS);
+      else setHidden(false);
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  return hidden;
+}
+
 /**
  * Renders a VNC session into a canvas using noVNC. The RFB client is created
  * on mount (noVNC is browser-only, so it is imported lazily) and torn down on
- * unmount or when `connectKey` changes.
+ * unmount or when `connectKey` changes; while the page is hidden for long,
+ * it is closed, and a new one connects when the page is shown again.
  */
 export function VncViewer({
   path,
@@ -46,6 +74,7 @@ export function VncViewer({
 }: VncViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<RFB | null>(null);
+  const paused = useLongHidden();
 
   const emitState = useEffectEvent((state: ViewerState) => onStateChange(state));
   const emitClipboard = useEffectEvent((text: string) => onClipboard?.(text));
@@ -64,7 +93,7 @@ export function VncViewer({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || paused) return;
 
     let cancelled = false;
     let rfb: RFB | null = null;
@@ -132,7 +161,7 @@ export function VncViewer({
       rfbRef.current = null;
       rfb?.disconnect();
     };
-  }, [path, connectKey]);
+  }, [path, connectKey, paused]);
 
   // Apply display settings to the live connection without reconnecting.
   useEffect(() => {

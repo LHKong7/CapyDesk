@@ -146,7 +146,7 @@ server.ts
 
 ### 启动和打包
 
-- 生产：`npm run build` 增加一步，用 esbuild（已经随 tsx 安装）把 `capyspark/worker.ts` 和 `capyspark/gateway.ts` 分别打包成 `build/capyspark/worker.mjs`、`build/capyspark/gateway.mjs`，开启摇树。服务器用 `process.execPath` 启动它们。
+- 生产：`npm run build` 增加一步，用 esbuild（已经随 tsx 安装）把 `capyspark/worker.ts` 和 `capyspark/gateway.ts` 分别打包成 `build/capyspark/worker.mjs`、`build/capyspark/gateway.mjs`，开启摇树。另有 `build/capyspark/image-worker.mjs`：worker 处理图片（用户发来的图片、`read` 读到的图片文件）时开的一次性线程，和 pi 一样，Photon 的 WASM 内存只增不减，放在线程里用完即还。服务器用 `process.execPath` 启动它们。
 - 开发：`node --import tsx capyspark/worker.ts`，省掉打包步骤，内存多占约 60 MB。
 - 和现在的 `ANYWHERE_PI_CLI` 一样，`ANYWHERE_CAPYSPARK_ENTRY`、`ANYWHERE_GATEWAY_ENTRY` 可以指定入口。
 

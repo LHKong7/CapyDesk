@@ -6,13 +6,15 @@
  *
  * Photon (`@silvia-odwyer/photon-node`) is loaded lazily, the way pi loads
  * it. Without it, images already under `maxBytes` pass unchanged, BMP files
- * and larger images are left out with pi's notes. Unlike pi, Photon runs in
- * this process, not in a worker thread.
+ * and larger images are left out with pi's notes. As in pi, `processImage`
+ * runs Photon in a thread of its own (image-worker.ts).
  *
  * Adapted from pi-coding-agent (MIT): dist/utils/mime.js, image-process.js,
  * image-resize.js, image-resize-core.js, image-convert.js, exif-orientation.js.
  */
+import { existsSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { isMainThread, Worker } from "node:worker_threads";
 
 import { DEFAULT_IMAGE_LIMITS, type ImageResizeLimits } from "./types";
 
@@ -494,11 +496,74 @@ async function convertToPng(bytes: Uint8Array, photonLoader: () => Promise<Photo
 }
 
 /**
+ * The thread's program: the bundle's (build/capyspark/image-worker.mjs, next
+ * to worker.mjs), or in development the source, which the thread runs
+ * through tsx (registered in the thread: node's `--import` loaders don't
+ * reach worker threads).
+ */
+function imageWorker(): { file: URL } | { code: string } | null {
+  const bundled = new URL("image-worker.mjs", import.meta.url);
+  if (existsSync(bundled)) return { file: bundled };
+  const source = new URL("image-worker.ts", import.meta.url);
+  if (!existsSync(source)) return null;
+  try {
+    const tsx = import.meta.resolve("tsx/esm/api");
+    return { code: `import(${JSON.stringify(tsx)}).then(({ register }) => { register(); return import(${JSON.stringify(source.href)}); })` };
+  } catch {
+    return null;
+  }
+}
+
+/** `processImageHere` in a thread of its own (image-worker.ts); null when the thread could not do it. */
+function processInThread(bytes: Uint8Array, mimeType: string, limits: ImageResizeLimits): Promise<ProcessedImage | null> {
+  const program = imageWorker();
+  if (!program) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let worker: Worker;
+    try {
+      const workerData = { bytes, mimeType, limits };
+      worker = "file" in program ? new Worker(program.file, { workerData }) : new Worker(program.code, { eval: true, workerData });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const settle = (result: ProcessedImage | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+      void worker.terminate();
+    };
+    worker.once("message", (result: ProcessedImage) => settle(result));
+    worker.once("error", () => settle(null));
+    worker.once("exit", () => settle(null));
+  });
+}
+
+/**
  * Prepare image bytes for the conversation: formats models don't take
  * inline (BMP) become PNG, then the image is fitted into `limits`. `hints`
  * are the notes to put next to it (conversion, original dimensions).
+ * With the default Photon, the work happens in a thread of its own, as in
+ * pi: Photon's memory (a decoded photo is width × height × 4 bytes, often
+ * more than 100 MB) is returned with the thread instead of staying with the
+ * agent's process.
  */
 export async function processImage(
+  bytes: Uint8Array,
+  mimeType: string,
+  limits: ImageResizeLimits = DEFAULT_IMAGE_LIMITS,
+  photonLoader: () => Promise<PhotonModule | null> = loadPhoton,
+): Promise<ProcessedImage> {
+  if (photonLoader === loadPhoton && isMainThread) {
+    const result = await processInThread(bytes, mimeType, limits);
+    if (result) return result;
+  }
+  return processImageHere(bytes, mimeType, limits, photonLoader);
+}
+
+/** `processImage` in this thread. */
+export async function processImageHere(
   bytes: Uint8Array,
   mimeType: string,
   limits: ImageResizeLimits = DEFAULT_IMAGE_LIMITS,

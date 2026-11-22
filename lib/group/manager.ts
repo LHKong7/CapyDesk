@@ -140,6 +140,8 @@ interface Job {
 }
 
 const KEEP_RECENT = 200;
+/** About how much memory a group's recent messages may take (older ones are read from disk when needed). */
+const KEEP_RECENT_BYTES = 2 * 1024 * 1024;
 const KEEP_ROUNDS = 20;
 const SNAPSHOT = { limit: 80, maxBytes: 512 * 1024 };
 const PAGE = { limit: 50, maxBytes: 512 * 1024 };
@@ -147,6 +149,20 @@ const PAGE = { limit: 50, maxBytes: 512 * 1024 };
 const DELIVERY = { messages: 30, chars: 24_000, perMessage: 4_000 };
 const MAX_POST_CHARS = 32_000;
 const MAX_GROUPS = 64;
+
+/** Keep the newest KEEP_RECENT messages, within about KEEP_RECENT_BYTES (always the newest one). */
+function trimRecent(recent: GroupMessage[]) {
+  if (recent.length > KEEP_RECENT) recent.splice(0, recent.length - KEEP_RECENT);
+  let bytes = 0;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    // A string takes up to two bytes a character; the rest of a message is small.
+    bytes += recent[i].text.length * 2 + 512;
+    if (bytes > KEEP_RECENT_BYTES && i < recent.length - 1) {
+      recent.splice(0, i + 1);
+      return;
+    }
+  }
+}
 
 export class GroupManager {
   private readonly states = new Map<string, GroupState>();
@@ -162,7 +178,7 @@ export class GroupManager {
   }
 
   private load(profile: GroupProfile) {
-    const { messages } = this.store.read(profile.id, { limit: KEEP_RECENT, maxBytes: 8 * 1024 * 1024 });
+    const { messages } = this.store.read(profile.id, { limit: KEEP_RECENT, maxBytes: KEEP_RECENT_BYTES });
     this.states.set(profile.id, {
       profile,
       recent: messages,
@@ -403,7 +419,7 @@ export class GroupManager {
     this.store.append(state.profile.id, full);
     state.lastSeq = full.seq;
     state.recent.push(full);
-    if (state.recent.length > KEEP_RECENT) state.recent.splice(0, state.recent.length - KEEP_RECENT);
+    trimRecent(state.recent);
     this.broadcast(state.profile.id, { type: "group_message", groupId: state.profile.id, message: full });
     return full;
   }
