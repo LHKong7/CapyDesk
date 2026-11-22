@@ -68,6 +68,10 @@ async function main() {
       // ourselves: an unanswered handshake makes the browser queue every other
       // WebSocket to this host behind it, including /agent.
       nextUpgrade(req, socket, head).catch(() => socket.destroy());
+    } else if (!pathname.startsWith("/_next/")) {
+      // Next leaves upgrades it has no route for open (for a server of ours that might want them):
+      // nothing here does, so close them instead of keeping the socket forever.
+      socket.destroy();
     }
   });
 

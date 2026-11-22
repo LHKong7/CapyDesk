@@ -8,6 +8,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 
 import { isDesktopId } from "../desktop/config";
+import { keepAlive } from "../desktop/heartbeat";
 import { isAllowedOrigin } from "../desktop/origin";
 import { isAgentId } from "./agent-config";
 import type { AgentHub } from "./registry";
@@ -309,6 +310,7 @@ export function createAgentSocket(
   { allowedOrigins = [], log = () => {} }: { allowedOrigins?: string[]; log?: (m: string) => void } = {},
 ) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
+  const stopHeartbeat = keepAlive(wss);
 
   wss.on("connection", (ws) => {
     let snapshotAllowance = 0;
@@ -365,6 +367,7 @@ export function createAgentSocket(
     path: AGENT_WEBSOCKET_PATH,
     handleUpgrade,
     close: () => {
+      stopHeartbeat();
       for (const client of wss.clients) client.terminate();
       wss.close();
     },

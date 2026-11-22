@@ -29,6 +29,7 @@ const EXCLUDES = ["node_modules/", ".venv/", "__pycache__/", ".cache/", ".next/"
 const KINDS = ["base", "run", "user", "undo", "restore"] as const;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const SIZE_TTL_MS = 60_000;
+const noop = () => {};
 export type VersionKind = (typeof KINDS)[number];
 
 export interface VersionInfo {
@@ -106,7 +107,12 @@ export class WorkspaceVersions {
   private serial<T>(id: string, task: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(id) ?? Promise.resolve();
     const next = previous.then(task, task);
-    this.queues.set(id, next.catch(() => {}));
+    // The queue keeps only the order, not the task's result (a file read from history can be 10 MiB),
+    // and an idle workspace's entry goes once its last task is done.
+    const tail: Promise<void> = next.then(noop, noop).then(() => {
+      if (this.queues.get(id) === tail) this.queues.delete(id);
+    });
+    this.queues.set(id, tail);
     return next;
   }
 

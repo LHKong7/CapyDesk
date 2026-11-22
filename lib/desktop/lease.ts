@@ -126,6 +126,12 @@ export class DesktopLease {
     if (changed) this.onChange();
   }
 
+  /** The agent (or member instance) was deleted: give up its turn and forget what it saw. */
+  forget(agentId: string) {
+    this.release(agentId);
+    this.seen.delete(agentId);
+  }
+
   /** The user took over the desktop: nobody acts until they hand it back. */
   pauseForUser() {
     this.userControl = true;

@@ -311,10 +311,11 @@ export class AgentRegistry implements AgentHub {
       state.tagged.delete(id);
     }
     this.bridges.delete(id);
-    this.lease.release(id);
+    this.lease.forget(id);
     // A member waiting for a run slot stops waiting, so it never starts after this.
     this.cancelWait(id);
     await bridge.shutdown();
+    this.activity.forgetReader(id);
     execFile("tmux", ["-L", memberPaths(this.stateDir, groupId, agentId).tmuxSocket, "kill-server"], () => {});
     new GroupStore(this.stateDir).trashMember(groupId, agentId);
   }
@@ -394,6 +395,7 @@ export class AgentRegistry implements AgentHub {
           return;
         }
         this.workspaces.delete(id);
+        this.activity.forget(id);
         this.broadcastWorkspaces();
       },
       storeImage: (image) => {
@@ -446,6 +448,9 @@ export class AgentRegistry implements AgentHub {
     client.send({ type: "groups", groups: this.groups.summaries() });
     for (const report of this.testReports.values()) client.send({ type: "agent_test", agentId: report.agentId, report });
     return () => {
+      // Once: a socket that fails reports both an error and its close, and the
+      // desktop's watcher count must go down only once.
+      if (this.clients.get(client) !== state) return;
       this.groups.unsubscribe(client);
       for (const remove of state.subscriptions.values()) remove();
       if (state.watchingDesktop) this.windows.setWatching(false);
@@ -810,12 +815,13 @@ export class AgentRegistry implements AgentHub {
       state.tagged.delete(id);
     }
     this.bridges.delete(id);
-    this.lease.release(id);
+    this.lease.forget(id);
     this.cancelWait(id);
     // A test in progress stops first: its instance works in the agent's directory.
     await this.tests.get(id)?.cancel();
     if (this.testReports.delete(id)) this.broadcast({ type: "agent_test", agentId: id, report: null });
     await bridge.shutdown();
+    this.activity.forgetReader(id);
     if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
     // The agent's Agent Terminal (its own tmux server) outlives the agent process; close it too.
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});

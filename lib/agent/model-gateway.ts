@@ -196,7 +196,13 @@ export class ModelGateway {
     const token = randomBytes(24).toString("base64url");
     const identity: TokenIdentity = { agentId, ...(groupId ? { groupId } : {}), ...(mcpServers ? { mcpServers: [...mcpServers] } : {}) };
     this.tokens.set(token, identity);
-    await this.request({ type: "register_token", token, ...identity });
+    try {
+      await this.request({ type: "register_token", token, ...identity });
+    } catch (error) {
+      // Nobody got the token: it must not be registered again with every restart of the gateway.
+      this.tokens.delete(token);
+      throw error;
+    }
     return token;
   }
 

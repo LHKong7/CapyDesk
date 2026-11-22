@@ -155,6 +155,8 @@ export class AgentBridge {
   lastActiveAt = Date.now();
   private agentProcess: AgentProcess | null = null;
   private starting: Promise<AgentProcess> | null = null;
+  /** A detached process being stopped (an idle stop, a new topic): a start waits for it (stopDetached). */
+  private stopping: Promise<void> | null = null;
   /** Deleted (or the server stopping): no start may finish. */
   private disposed = false;
   /** Runs settled so far: a prompt's "started" counts only if its run hasn't already settled. */
@@ -382,15 +384,34 @@ export class AgentBridge {
 
   /** Stop the agent process to free memory if the agent is idle. The conversation resumes on the next message. */
   async stopIfIdle(): Promise<boolean> {
-    if (!this.agentProcess || this.starting || this.meta.status !== "idle" || this.hasPendingRequests) return false;
+    if (!this.agentProcess || this.starting || this.stopping || this.meta.status !== "idle" || this.hasPendingRequests) return false;
     const agent = this.agentProcess;
     this.agentProcess = null;
-    await agent.stop();
-    this.revokeToken();
+    await this.stopDetached(agent);
     this.onRunEnded?.();
-    this.setMeta({ status: "stopped" });
+    // A start asked for meanwhile waited for the stop and has the status now.
+    if (!this.agentProcess && !this.starting) this.setMeta({ status: "stopped" });
     this.log(`agent ${this.id} stopped to free memory`);
     return true;
+  }
+
+  /**
+   * Stop a process already detached from the bridge, and revoke its token.
+   * A start asked for meanwhile waits until it has stopped (ensureStarted),
+   * so the two processes never overlap and the token revoked is never the
+   * new process's.
+   */
+  private stopDetached(agent: AgentProcess): Promise<void> {
+    const token = this.gatewayToken;
+    this.gatewayToken = null;
+    const gate: Promise<void> = agent.stop()
+      .catch(() => {})
+      .finally(() => {
+        if (token) this.gateway?.revokeToken(token);
+        if (this.stopping === gate) this.stopping = null;
+      });
+    this.stopping = gate;
+    return gate;
   }
 
   private broadcast(message: ServerMessage) {
@@ -420,6 +441,7 @@ export class AgentBridge {
   private ensureStarted(): Promise<AgentProcess> {
     if (this.disposed) return Promise.reject(new AdmitCancelled("这个 agent 已不存在。"));
     if (this.starting) return this.starting;
+    if (this.stopping) return this.stopping.then(() => this.ensureStarted());
     if (this.agentProcess?.alive) return Promise.resolve(this.agentProcess);
     if (!this.starting) {
       this.starting = this.startAgent().finally(() => {
@@ -571,6 +593,7 @@ export class AgentBridge {
 
   private async restartAgent() {
     while (this.starting) await this.starting;
+    if (this.stopping) await this.stopping;
     const old = this.agentProcess;
     const running = Boolean(old) && this.meta.status === "running";
     this.agentProcess = null;
@@ -1089,12 +1112,13 @@ export class AgentBridge {
    */
   async startOver(clear: () => void) {
     while (this.starting) await this.starting.catch(() => {});
+    if (this.stopping) await this.stopping;
     this.cancelPendingRequests();
     const agent = this.agentProcess;
     this.agentProcess = null;
     if (agent) {
-      await agent.stop();
-      this.revokeToken();
+      // A start asked for meanwhile waits for the stop; this continues first, so it finds the old session gone.
+      await this.stopDetached(agent);
       this.onRunEnded?.();
     }
     clear();
@@ -1126,6 +1150,7 @@ export class AgentBridge {
     this.cancelPendingRequests();
     // A start in progress sees `disposed` at its next step and stops what it started.
     await this.starting?.catch(() => {});
+    await this.stopping;
     const agent = this.agentProcess;
     this.agentProcess = null;
     await agent?.stop();

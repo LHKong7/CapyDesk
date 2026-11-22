@@ -61,6 +61,27 @@ test("read before write: overwriting what someone else changed since your read i
   assert.equal(activity.checkWrite("agent-a", A, "ws", "f.md")?.by.kind, "user");
 });
 
+test("activity forgets deleted readers and workspaces, and keeps the most recently read files", (t) => {
+  const activity = new WorkspaceActivity((id) => path.join(temp(t), id));
+  const state = activity as unknown as { reads: Map<string, Map<string, number>>; runs: Map<string, unknown>; latest: Map<string, unknown> };
+  activity.noteRead("agent-a", "ws", "f.md");
+  activity.noteRead("agent-b", "other", "g.md");
+  activity.beginRun("agent-a");
+  activity.forgetReader("agent-a");
+  assert.ok(!state.reads.has("agent-a") && !state.runs.has("agent-a"), "a deleted agent's reads and run go");
+  activity.record("other", ["g.md"], A, "write", 100);
+  activity.forget("other");
+  assert.ok(!state.latest.has("other") && !state.reads.has("agent-b"), "a deleted workspace's records go, and a reader left with nothing");
+
+  // Reading a file again makes it the newest read: the oldest read is the one dropped at the limit.
+  for (let i = 0; i < 20_000; i++) activity.noteRead("agent-c", "ws", `file-${i}`);
+  activity.noteRead("agent-c", "ws", "file-0");
+  activity.noteRead("agent-c", "ws", "one-more");
+  const reads = state.reads.get("agent-c")!;
+  assert.equal(reads.size, 20_000);
+  assert.ok(reads.has("ws\0file-0") && !reads.has("ws\0file-1"));
+});
+
 test("registry: two agents write the same file; the later one must read again first", async (t) => {
   const dir = temp(t);
   saveProfile(dir, { id: "agent-a", name: "研究员", desktop: { mode: "none" }, createdAt: 1 });
