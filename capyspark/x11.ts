@@ -165,7 +165,7 @@ export function launchApp(command: string, stateDir: string) {
   const logs = path.join(stateDir, "logs");
   fs.mkdirSync(logs, { recursive: true });
   const fd = fs.openSync(path.join(logs, "apps.log"), "a");
-  fs.writeSync(fd, `\n[anywhere] ${new Date().toISOString()} $ ${command}\n`);
+  fs.writeSync(fd, `\n[capydesk] ${new Date().toISOString()} $ ${command}\n`);
   const child = spawn("sh", ["-c", command], {
     detached: true,
     stdio: ["ignore", fd, fd],

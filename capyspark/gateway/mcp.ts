@@ -335,7 +335,7 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${cha
 /** The browser page after the OAuth redirect to the loopback callback. */
 function callbackPage(page: OAuthCallbackPage): string {
   const [title, body] = page.ok
-    ? ["已登录 MCP 服务器", "可以关闭这个页面，回到 anywhere。"]
+    ? ["已登录 MCP 服务器", "可以关闭这个页面，回到 CapyDesk。"]
     : ["登录失败", `${page.message}${page.details ? `\n${page.details}` : ""}`];
   return `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>`
     + `<body style="font-family:system-ui,sans-serif;margin:3rem auto;max-width:32rem;color:#222"><h1 style="font-size:1.25rem">${escapeHtml(title)}</h1>`
@@ -355,7 +355,7 @@ export class McpService {
 
   constructor(private readonly options: {
     capySparkDir: string;
-    /** anywhere's state directory: hidden from the sandbox "测试连接" runs stdio servers in. */
+    /** CapyDesk's state directory: hidden from the sandbox "测试连接" runs stdio servers in. */
     stateDir?: string;
     version: string;
     log(message: string): void;

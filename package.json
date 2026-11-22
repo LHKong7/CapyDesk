@@ -1,5 +1,5 @@
 {
-  "name": "anywhere",
+  "name": "capydesk",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -14,11 +14,11 @@
     "test:memory": "node --import tsx --test scripts/test-memory.ts scripts/test-ui-events.ts lib/agent/message-batcher.test.ts",
     "test:history": "node --import tsx --test scripts/test-history-*.ts lib/agent/history-controller.test.ts",
     "test:agents": "node --import tsx --test scripts/test-agent-*.ts",
-    "desktop": "tsx cli/anywhere.ts",
-    "desktop:start": "tsx cli/anywhere.ts start",
-    "desktop:stop": "tsx cli/anywhere.ts stop",
-    "desktop:status": "tsx cli/anywhere.ts status",
-    "desktop:doctor": "tsx cli/anywhere.ts doctor",
+    "desktop": "tsx cli/capydesk.ts",
+    "desktop:start": "tsx cli/capydesk.ts start",
+    "desktop:stop": "tsx cli/capydesk.ts stop",
+    "desktop:status": "tsx cli/capydesk.ts status",
+    "desktop:doctor": "tsx cli/capydesk.ts doctor",
     "mock:llm": "node scripts/mock-llm.mjs",
     "agent:test": "tsx scripts/agent-test.ts",
     "test:capyspark": "node --import tsx --test scripts/test-capyspark-*.ts capyspark/*.test.ts",

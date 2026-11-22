@@ -1,4 +1,4 @@
-// A stand-in for capyspark/worker.ts (ANYWHERE_CAPYSPARK_ENTRY) for scripts/test-agent-lifecycle.ts:
+// A stand-in for capyspark/worker.ts (CAPYDESK_CAPYSPARK_ENTRY) for scripts/test-agent-lifecycle.ts:
 // it speaks CapySpark's JSONL protocol and answers each prompt with a fixed text, like CapySpark:
 // `prompt` is answered ("started") before the run's first event, and a prompt without
 // `streamingBehavior` while a run is going is refused.

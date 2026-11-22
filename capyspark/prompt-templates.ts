@@ -2,7 +2,7 @@
  * Prompt templates, as pi has them (pi-coding-agent's prompt-templates.js,
  * MIT): Markdown files in `<capySparkDir>/prompts/`; a prompt `/name args` becomes
  * the file's text with the arguments put in ($1, $@, $ARGUMENTS,
- * ${N:-default}, ${@:N}, ${@:N:L}). Like pi as anywhere ran it
+ * ${N:-default}, ${@:N}, ${@:N:L}). Like pi as CapyDesk ran it
  * (`--no-approve`), a working directory's own `.pi/prompts` are not read.
  */
 import fs from "node:fs";

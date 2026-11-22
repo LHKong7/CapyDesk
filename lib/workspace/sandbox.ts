@@ -3,7 +3,7 @@
  * boundary (docs/agent-team-design.md, "终端命令"). Node-only.
  *
  * The whole system is mounted read-only; the writable workspaces and the
- * agent's own temporary directory (as /tmp) are writable; anywhere's state
+ * agent's own temporary directory (as /tmp) are writable; CapyDesk's state
  * directory (and in strict mode the home directory) is covered with an empty
  * tmpfs, then the granted workspaces are mounted back. A later mount hides
  * what is below it, so mounts go from shallow to deep. Network access stays.
@@ -21,7 +21,7 @@ import type { BoundaryMode, LaunchWorkspace } from "./workspace-config";
 export interface SandboxSpec {
   mode: BoundaryMode;
   workspaces: Pick<LaunchWorkspace, "path" | "access">[];
-  /** anywhere's state directory (real path), hidden. */
+  /** CapyDesk's state directory (real path), hidden. */
   stateDir: string;
   /** The real home directory, hidden in strict mode. */
   home: string;
@@ -91,8 +91,8 @@ let available: boolean | undefined;
  */
 export function sandboxAvailable(): boolean {
   if (available === undefined) {
-    // ANYWHERE_SANDBOX=off on the server turns the sandbox off (e.g. to compare behavior).
-    if (process.env.ANYWHERE_SANDBOX === "off") return (available = false);
+    // CAPYDESK_SANDBOX=off on the server turns the sandbox off (e.g. to compare behavior).
+    if (process.env.CAPYDESK_SANDBOX === "off") return (available = false);
     const result = spawnSync("bwrap", ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], { timeout: 5_000, stdio: "ignore" });
     available = result.status === 0;
   }

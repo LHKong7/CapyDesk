@@ -212,19 +212,19 @@ test("in user approval mode a denied call is blocked and recorded", async (t) =>
   const end = events.find((event) => event.type === "tool_execution_end") as Json;
   assert.equal(end.isError, true);
   const review = events.find((event) => event.type === "entry_appended")?.entry as Json;
-  assert.equal(review.customType, "anywhere-review");
+  assert.equal(review.customType, "capydesk-review");
   assert.equal((review.data as Json).decision, "deny");
 });
 
 test("injected messages: context is stored at once, followUp starts a run", async (t) => {
   const { session, faux, events, nextSettle } = setup(t);
   await session.init();
-  session.inject([{ customType: "anywhere-group", content: "group says hi", display: true }], "context");
+  session.inject([{ customType: "capydesk-group", content: "group says hi", display: true }], "context");
   assert.equal(session.messages.at(-1)?.role, "custom");
   assert.ok(!types(events).includes("agent_start"), "no run");
   faux.setResponses([fauxAssistantMessage([fauxText("Answering the group.")])]);
   const settled = nextSettle();
-  session.inject([{ customType: "anywhere-group", content: "@Tester answer", display: true }], "followUp");
+  session.inject([{ customType: "capydesk-group", content: "@Tester answer", display: true }], "followUp");
   await settled;
   assert.equal(report(events).lastAssistantText, "Answering the group.");
   assert.ok(session.entries().entries.filter((entry) => entry.type === "custom_message").length === 2);

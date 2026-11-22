@@ -451,7 +451,7 @@ test("the conversation is serialized as [User] / [Assistant] / [Assistant tool c
     result("1", "read", "y".repeat(2500)),
     result("2", "bash", ""),
     assistant([call("3", "ls", {})], { stopReason: "toolUse" }),
-    { role: "custom", customType: "anywhere-group", content: "from the group", display: true, timestamp: 0 },
+    { role: "custom", customType: "capydesk-group", content: "from the group", display: true, timestamp: 0 },
   ]);
   const text = serializeConversation(messages);
   assert.equal(text, [

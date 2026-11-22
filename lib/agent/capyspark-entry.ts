@@ -33,12 +33,12 @@ function resolveEntry(name: "worker" | "gateway", override: string | undefined):
   return { entry: source, nodeArgs: tsxLoader() };
 }
 
-/** The CapySpark process run for each agent (capyspark/worker.ts). ANYWHERE_CAPYSPARK_ENTRY overrides. */
+/** The CapySpark process run for each agent (capyspark/worker.ts). CAPYDESK_CAPYSPARK_ENTRY overrides. */
 export function capySparkWorkerEntry(): NodeEntry {
-  return resolveEntry("worker", process.env.ANYWHERE_CAPYSPARK_ENTRY);
+  return resolveEntry("worker", process.env.CAPYDESK_CAPYSPARK_ENTRY);
 }
 
-/** The model gateway (capyspark/gateway.ts). ANYWHERE_GATEWAY_ENTRY overrides. */
+/** The model gateway (capyspark/gateway.ts). CAPYDESK_GATEWAY_ENTRY overrides. */
 export function gatewayEntry(): NodeEntry {
-  return resolveEntry("gateway", process.env.ANYWHERE_GATEWAY_ENTRY);
+  return resolveEntry("gateway", process.env.CAPYDESK_GATEWAY_ENTRY);
 }

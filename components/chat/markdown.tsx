@@ -3,8 +3,8 @@ import { useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-/** Marks a link the file-link plugin made: "#anywhere-file=<encoded path>" (a fragment survives URL sanitizing). */
-const FILE_LINK = "#anywhere-file=";
+/** Marks a link the file-link plugin made: "#capydesk-file=<encoded path>" (a fragment survives URL sanitizing). */
+const FILE_LINK = "#capydesk-file=";
 
 /** File extensions worth linking in plain text (so "e.g." or "v1.2" stay text). */
 const EXTENSIONS = [

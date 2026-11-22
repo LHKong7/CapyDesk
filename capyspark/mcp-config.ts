@@ -5,7 +5,7 @@
  * (docs/agent-runtime-design.md, "MCP").
  *
  * The `mcpServers` shape is pi-mcp's; pi's own fields (`exposure`,
- * `toolExposure`, `auth`) are checked as pi checks them, and anywhere adds
+ * `toolExposure`, `auth`) are checked as pi checks them, and CapyDesk adds
  * `approval` and `toolApproval`. Adapted from pi-coding-agent (MIT):
  * dist/core/mcp-servers.js.
  */
@@ -20,13 +20,13 @@ const EXPOSURE_ALIASES: Record<string, McpExposure> = { "codemode-deferred": "co
 /** Server names: letters, digits, `_` and `-` (pi-mcp's rule), as the settings page may write them. */
 export const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** pi's and anywhere's fields on top of pi-mcp's shared shape. */
+/** pi's and CapyDesk's fields on top of pi-mcp's shared shape. */
 export interface McpEntryFields {
   exposure?: McpExposure;
   toolExposure?: Record<string, McpExposure>;
-  /** anywhere: `never` lets the server's tools run without approval. */
+  /** CapyDesk: `never` lets the server's tools run without approval. */
   approval?: McpApproval;
-  /** anywhere: per tool name or `*` pattern. */
+  /** CapyDesk: per tool name or `*` pattern. */
   toolApproval?: Record<string, McpApproval>;
   /** pi: an HTTP server that gets the credential of a model provider. */
   auth?: { provider: string };
@@ -175,7 +175,7 @@ function checkAuth(auth: unknown, url: string): string | undefined {
 
 /**
  * Validate one `mcpServers` entry: pi-mcp's shared fields, pi's `exposure`,
- * `toolExposure` and `auth`, and anywhere's `approval` and `toolApproval`.
+ * `toolExposure` and `auth`, and CapyDesk's `approval` and `toolApproval`.
  * Returns the entry with exposure aliases resolved, or an error message.
  */
 export function validateServerEntry(name: string, raw: unknown): ValidatedEntry | string {

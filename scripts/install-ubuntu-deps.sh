@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the system packages anywhere needs on Ubuntu / Debian.
+# Install the system packages CapyDesk needs on Ubuntu / Debian.
 #
 #   sudo ./scripts/install-ubuntu-deps.sh            # Xfce desktop (default)
 #   sudo ./scripts/install-ubuntu-deps.sh --minimal  # Openbox + xterm, much smaller

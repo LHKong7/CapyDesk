@@ -10,7 +10,7 @@
  *   CapySpark ⇄ Unix socket (JSONL)      models.list / models.get / llm.stream / llm.complete,
  *                                        mcp.config / mcp.authorize (capyspark/gateway/mcp.ts)
  *
- * Usage: node gateway.mjs --socket <path> --capyspark-dir <dir> [--state-dir <dir>] [--version <anywhere version>]
+ * Usage: node gateway.mjs --socket <path> --capyspark-dir <dir> [--state-dir <dir>] [--version <CapyDesk version>]
  */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -38,7 +38,7 @@ function parseArgs(argv: string[]): Record<string, string> {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const capySparkDir = path.resolve(args["capyspark-dir"] ?? path.join(process.cwd(), ".anywhere", "capyspark"));
+const capySparkDir = path.resolve(args["capyspark-dir"] ?? path.join(process.cwd(), ".capydesk", "capyspark"));
 const socketPath = args.socket;
 const version = args.version ?? "0.0.0";
 if (!socketPath) {

@@ -30,6 +30,8 @@ const KINDS = ["base", "run", "user", "undo", "restore"] as const;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const SIZE_TTL_MS = 60_000;
 const noop = () => {};
+/** The commit message trailer that says what made a version. */
+const KIND_TRAILER = "CapyDesk-Kind";
 export type VersionKind = (typeof KINDS)[number];
 
 export interface VersionInfo {
@@ -154,12 +156,12 @@ export class WorkspaceVersions {
     if (this.has(scope.id)) return;
     await run(["init", "--quiet", "--bare", this.gitDir(scope.id)]);
     await this.git(scope, ["config", "core.bare", "false"]);
-    await this.git(scope, ["config", "user.name", "anywhere"]);
-    await this.git(scope, ["config", "user.email", "anywhere@localhost"]);
+    await this.git(scope, ["config", "user.name", "CapyDesk"]);
+    await this.git(scope, ["config", "user.email", "capydesk@localhost"]);
     await this.git(scope, ["config", "gc.auto", "256"]);
     this.writeExcludes(scope, this.largeFiles(scope));
     await this.git(scope, ["add", "-A"]);
-    await this.git(scope, ["commit", "--quiet", "--allow-empty", "-m", "初始版本", "-m", "Anywhere-Kind: base"]);
+    await this.git(scope, ["commit", "--quiet", "--allow-empty", "-m", "初始版本", "-m", `${KIND_TRAILER}: base`]);
     this.log(`workspace ${scope.id}: version history started`);
   }
 
@@ -204,11 +206,11 @@ export class WorkspaceVersions {
       await this.git(scope, ["add", "-A", "--", ...(list ?? ["."])]);
       const staged = (await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim();
       if (!staged) return null;
-      const author = meta.author.replace(/[<>\n]/g, " ").slice(0, 80) || "anywhere";
+      const author = meta.author.replace(/[<>\n]/g, " ").slice(0, 80) || "CapyDesk";
       await this.git(scope, [
-        "commit", "--quiet", `--author=${author} <agent@anywhere>`,
+        "commit", "--quiet", `--author=${author} <agent@capydesk>`,
         "-m", meta.message.split("\n")[0].slice(0, 200) || "（无说明）",
-        "-m", `Anywhere-Kind: ${meta.kind}`,
+        "-m", `${KIND_TRAILER}: ${meta.kind}`,
       ]);
       const version = (await this.listNow(scope, { limit: 1 }))[0] ?? null;
       this.sizes.delete(scope.id);
@@ -308,7 +310,7 @@ export class WorkspaceVersions {
       if (!record.trim()) continue;
       const [head, tail = ""] = record.split("\x1d");
       const [commit, at, author, message, body] = head.split("\x1f");
-      const kind = /Anywhere-Kind: (\w+)/.exec(body ?? "")?.[1] as VersionKind | undefined;
+      const kind = /CapyDesk-Kind: (\w+)/.exec(body ?? "")?.[1] as VersionKind | undefined;
       const files = tail.split("\n").flatMap((line) => {
         const match = /^([AMD])\t(.+)$/.exec(line);
         return match ? [{ status: match[1] as "A" | "M" | "D", path: match[2] }] : [];
@@ -361,11 +363,11 @@ export class WorkspaceVersions {
       const current = await this.addable(scope, [file]);
       if (current.length) await this.git(scope, ["add", "-A", "--", ...current]);
       if ((await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) {
-        await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `恢复前的 ${file}`, "-m", "Anywhere-Kind: user"]);
+        await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@capydesk>`, "-m", `恢复前的 ${file}`, "-m", `${KIND_TRAILER}: user`]);
       }
       await this.restorePaths(scope, ref, [file]);
       if (!(await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) return null;
-      await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `恢复 ${file} 到 ${ref.slice(0, 8)} 的版本`, "-m", "Anywhere-Kind: restore"]);
+      await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@capydesk>`, "-m", `恢复 ${file} 到 ${ref.slice(0, 8)} 的版本`, "-m", `${KIND_TRAILER}: restore`]);
       return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
     });
   }
@@ -432,11 +434,11 @@ export class WorkspaceVersions {
       const current = await this.addable(scope, changed);
       if (current.length) await this.git(scope, ["add", "-A", "--", ...current]);
       if ((await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) {
-        await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", "撤销前的状态", "-m", "Anywhere-Kind: user"]);
+        await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@capydesk>`, "-m", "撤销前的状态", "-m", `${KIND_TRAILER}: user`]);
       }
       await this.restorePaths(scope, parent, changed);
       if (!(await this.git(scope, ["diff", "--cached", "--name-only"])).toString().trim()) return null;
-      await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@anywhere>`, "-m", `撤销：${subject}`, "-m", "Anywhere-Kind: undo"]);
+      await this.git(scope, ["commit", "--quiet", `--author=${author} <agent@capydesk>`, "-m", `撤销：${subject}`, "-m", `${KIND_TRAILER}: undo`]);
       this.sizes.delete(scope.id);
       return (await this.listNow(scope, { limit: 1 }))[0] ?? null;
     });

@@ -1,5 +1,5 @@
 /**
- * Test an agent from the command line: asks the running anywhere server (the
+ * Test an agent from the command line: asks the running CapyDesk server (the
  * same `test_agent` request as the 测试 dialog, lib/agent/agent-test.ts) and
  * prints the report as it comes in. Exits 1 when a check failed.
  *
@@ -10,6 +10,8 @@
  *   npm run agent:test -- --json main        # the final report as JSON
  *
  * Options: --url <http://127.0.0.1:3000> (or PORT/HOST as the server uses them).
+ * A server that asks for an access code (docs/remote-access.md): put it in
+ * CAPYDESK_ACCESS_CODE for this command, and it signs in first.
  */
 import { parseArgs } from "node:util";
 
@@ -36,9 +38,32 @@ const MARK: Record<TestCheckStatus, string> = {
   pending: color(90, "·"), running: color(36, "…"), pass: color(32, "✓"), warn: color(33, "!"), fail: color(31, "✗"), skip: color(90, "-"),
 };
 
-function connect(): Promise<{ socket: WebSocket; agents: AgentSummary[]; reports: Map<string, AgentTestReport>; on: (listener: (message: ServerMessage) => void) => void }> {
+/**
+ * The session cookie when the server asks for an access code: signs in with
+ * CAPYDESK_ACCESS_CODE (lib/auth/access.ts). None when it asks for none.
+ */
+async function signIn(): Promise<string | undefined> {
+  const status = await fetch(`${base.replace(/\/$/, "")}/api/auth/status`).then((response) => response.json() as Promise<{ enabled?: boolean }>).catch(() => null);
+  if (!status?.enabled) return undefined;
+  const code = process.env.CAPYDESK_ACCESS_CODE;
+  if (!code) throw new Error("这台服务器需要访问码：用 CAPYDESK_ACCESS_CODE=<访问码> npm run agent:test … 运行。");
+  const response = await fetch(`${base.replace(/\/$/, "")}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  const cookie = response.headers.getSetCookie().find((value) => value.startsWith("capydesk_session="))?.split(";")[0];
+  if (!response.ok || !cookie) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(`登录失败：${body.error ?? response.status}`);
+  }
+  return cookie;
+}
+
+async function connect(): Promise<{ socket: WebSocket; agents: AgentSummary[]; reports: Map<string, AgentTestReport>; on: (listener: (message: ServerMessage) => void) => void }> {
+  const cookie = await signIn();
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(wsUrl);
+    const socket = new WebSocket(wsUrl, cookie ? { headers: { Cookie: cookie } } : {});
     const reports = new Map<string, AgentTestReport>();
     const listeners = new Set<(message: ServerMessage) => void>();
     let agents: AgentSummary[] | null = null;

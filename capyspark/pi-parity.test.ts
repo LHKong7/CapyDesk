@@ -73,7 +73,7 @@ interface Scenario {
   onEvent?(event: Json, driver: Driver): void;
   /** Files in the agent directory (pi's agentDir, CapySpark's capySparkDir), e.g. prompts/x.md. */
   agentFiles?: Record<string, string>;
-  /** Files in the working directory (a project's own .pi/ or .agents/skills), which both ignore, as anywhere ran pi (--no-approve). */
+  /** Files in the working directory (a project's own .pi/ or .agents/skills), which both ignore, as CapyDesk ran pi (--no-approve). */
   projectFiles?: Record<string, string>;
   /** Hold compaction's summary requests until they are aborted. */
   holdSummary?: boolean;
@@ -581,7 +581,7 @@ async function runPi(scenario: Scenario): Promise<Run> {
         compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, ...settings.compaction },
         ...(settings.steeringMode ? { steeringMode: settings.steeringMode } : {}),
         ...(settings.followUpMode ? { followUpMode: settings.followUpMode } : {}),
-        // anywhere ran pi with --no-approve: a working directory's own resources are not loaded.
+        // CapyDesk ran pi with --no-approve: a working directory's own resources are not loaded.
       } as never, { projectTrusted: false } as never),
       noTools: "builtin",
       customTools: (scenario.tools ?? []).map((spec) => ({

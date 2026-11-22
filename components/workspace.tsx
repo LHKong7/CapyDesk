@@ -3,6 +3,7 @@
 import { ArrowLeft, FlaskConical, FolderTree, Monitor, Settings2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { signOut, useAccessStatus } from "@/components/access";
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
@@ -28,6 +29,8 @@ import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 /** Agents and groups on the left (wide screens), the selected chat, and the live desktop or files on the right. */
 export function Workspace() {
   const hub = useAgents();
+  /** The server asks for an access code: offer to sign out. */
+  const onSignOut = useAccessStatus()?.enabled ? () => void signOut() : undefined;
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
@@ -158,6 +161,7 @@ export function Workspace() {
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
       onCreateGroup={() => setDialog("create-group")}
+      onSignOut={onSignOut}
     />
   );
   const inbox = (
@@ -254,6 +258,7 @@ export function Workspace() {
           unread={unread}
           onSelectGroup={openGroup}
           onCreateGroup={() => setDialog("create-group")}
+          onSignOut={onSignOut}
         />
       </div>
       <aside
@@ -417,13 +422,13 @@ function SandboxBanner({ group }: { group: boolean }) {
           <li>在 Docker 里：容器需要 <code>--security-opt seccomp=unconfined</code>（有 AppArmor 时再加 <code>--security-opt apparmor=unconfined</code>）</li>
           <li>Ubuntu 23.10 以后的主机默认限制用户命名空间，见 README 的“Sandbox”一节</li>
         </ul>
-        <p>改好后重启 anywhere 服务。严格模式下，没有沙箱时每条命令都需要你批准。</p>
+        <p>改好后重启 CapyDesk 服务。严格模式下，没有沙箱时每条命令都需要你批准。</p>
       </div>
     </details>
   );
 }
 
-const SEEN_KEY = "anywhere:group-seen";
+const SEEN_KEY = "capydesk:group-seen";
 
 /**
  * Unread messages per group, for this browser: messages after the last one

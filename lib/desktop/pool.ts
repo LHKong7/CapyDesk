@@ -5,7 +5,7 @@
  * The shared desktop ("main") stays where it always was.
  *
  * Dedicated desktops default to a light session (Openbox when installed)
- * at 1280x800; ANYWHERE_DEDICATED_SESSION / ANYWHERE_DEDICATED_RESOLUTION
+ * at 1280x800; CAPYDESK_DEDICATED_SESSION / CAPYDESK_DEDICATED_RESOLUTION
  * change that.
  */
 import fs from "node:fs";
@@ -31,7 +31,7 @@ export function isKnownDesktopId(id: string, stateDir = resolveStateDir()): bool
 }
 
 function dedicatedSession(): string {
-  return process.env.ANYWHERE_DEDICATED_SESSION || (which("openbox-session") ? "openbox" : "auto");
+  return process.env.CAPYDESK_DEDICATED_SESSION || (which("openbox-session") ? "openbox" : "auto");
 }
 
 /** Displays recorded by other dedicated desktops, so two never pick the same one. */
@@ -82,7 +82,7 @@ export function startDedicatedDesktop(
     const previous = current.state?.display;
     const options = {
       stateDir: dir,
-      resolution: resolution ?? process.env.ANYWHERE_DEDICATED_RESOLUTION ?? DEFAULT_RESOLUTION,
+      resolution: resolution ?? process.env.CAPYDESK_DEDICATED_RESOLUTION ?? DEFAULT_RESOLUTION,
       session: session ?? dedicatedSession(),
     };
     // Prefer the display it had before; otherwise the first free one. A display

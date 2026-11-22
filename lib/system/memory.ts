@@ -93,7 +93,7 @@ function override(value: string | undefined): number | null {
   return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
-/** Limits for a machine with `total` bytes; ANYWHERE_MAX_RUNNING_AGENTS / ANYWHERE_MAX_DESKTOPS override them. */
+/** Limits for a machine with `total` bytes; CAPYDESK_MAX_RUNNING_AGENTS / CAPYDESK_MAX_DESKTOPS override them. */
 export function memoryLimits(
   total = machineMemory(),
   env: Record<string, string | undefined> = process.env,
@@ -104,8 +104,8 @@ export function memoryLimits(
   const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, 8);
   return {
     total,
-    maxRunningAgents: Math.max(1, override(env.ANYWHERE_MAX_RUNNING_AGENTS) ?? agents),
-    maxDesktops: override(env.ANYWHERE_MAX_DESKTOPS) ?? desktops,
+    maxRunningAgents: Math.max(1, override(env.CAPYDESK_MAX_RUNNING_AGENTS) ?? agents),
+    maxDesktops: override(env.CAPYDESK_MAX_DESKTOPS) ?? desktops,
   };
 }
 

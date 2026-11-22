@@ -57,7 +57,7 @@ test("templates load from <capySparkDir>/prompts and expand as pi's do; a projec
   assert.equal(templates.find((template) => template.name === "review")?.description, "Review a file");
   assert.equal(templates.find((template) => template.name === "review")?.argumentHint, "<file>");
 
-  // pi as anywhere ran it: the user's templates, not the project's (--no-approve).
+  // pi as CapyDesk ran it: the user's templates, not the project's (--no-approve).
   const piLoaded = pi.loadPromptTemplates({ cwd: project, agentDir: capySparkDir, promptPaths: [], includeDefaults: true }).templates
     .filter((template: Json) => !String(template.filePath).startsWith(project));
   for (const text of ["/review a.ts be strict", "/plain", "/plain Ann", "/deploy web api", "/unknown x", "not a command", "/review"]) {

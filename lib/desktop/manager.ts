@@ -229,7 +229,7 @@ async function withLock<T>(stateDir: string, fn: () => Promise<T>): Promise<T> {
       }
       if (Date.now() > deadline) {
         throw new DesktopError(
-          `Another anywhere process (pid ${owner}) is starting or stopping the desktop.`,
+          `Another CapyDesk process (pid ${owner}) is starting or stopping the desktop.`,
         );
       }
       await sleep(200);
@@ -265,7 +265,7 @@ function spawnDaemon(
   fs.mkdirSync(dir, { recursive: true });
   const logFile = path.join(dir, `${name}.log`);
   const fd = fs.openSync(logFile, "w");
-  fs.writeSync(fd, `[anywhere] ${new Date().toISOString()} $ ${command.join(" ")}\n`);
+  fs.writeSync(fd, `[capydesk] ${new Date().toISOString()} $ ${command.join(" ")}\n`);
 
   // detached => the process becomes the leader of a new process group, so we
   // can later signal it together with everything it spawned.
@@ -450,7 +450,7 @@ function resolveSession(session: string): ResolvedSession {
     return resolved;
   }
 
-  // Anything else is a custom command, e.g. ANYWHERE_SESSION="xterm -fa Mono".
+  // Anything else is a custom command, e.g. CAPYDESK_SESSION="xterm -fa Mono".
   return { name: "custom", label: session, command: ["sh", "-c", session] };
 }
 
@@ -531,7 +531,7 @@ export async function startDesktop(overrides: ConfigOverrides = {}): Promise<Des
     if (lockOwner && isAlive(lockOwner)) {
       throw new DesktopError(
         `Display :${display} is already used by another X server (pid ${lockOwner}).`,
-        "Choose another display with --display or ANYWHERE_DISPLAY.",
+        "Choose another display with --display or CAPYDESK_DISPLAY.",
       );
     }
     // A stale socket would make the readiness probe below misleading.
@@ -543,7 +543,7 @@ export async function startDesktop(overrides: ConfigOverrides = {}): Promise<Des
     if (await isPortListening(vncPort)) {
       throw new DesktopError(
         `Port ${vncPort} is already in use.`,
-        "Choose another VNC port with --vnc-port or ANYWHERE_VNC_PORT.",
+        "Choose another VNC port with --vnc-port or CAPYDESK_VNC_PORT.",
       );
     }
 
@@ -602,7 +602,7 @@ export async function startDesktop(overrides: ConfigOverrides = {}): Promise<Des
           "-shared",
           "-noxdamage",
           "-xkb",
-          "-desktop", `anywhere :${display}`,
+          "-desktop", `CapyDesk :${display}`,
           ...authArgs,
         ],
         env,

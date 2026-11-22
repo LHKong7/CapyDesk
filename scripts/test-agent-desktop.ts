@@ -203,7 +203,7 @@ test("windows: owners come from terminal titles, launched processes, then launch
 });
 
 test("registry: desktop requests take turns and show in the agent summaries", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-desktop-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-desktop-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   saveProfile(dir, { id: "b", name: "B" });
   saveProfile(dir, { id: "offline", name: "Shell only", desktop: { mode: "none" } });

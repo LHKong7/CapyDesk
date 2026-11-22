@@ -1,5 +1,5 @@
 /**
- * Computer-use tools and the desktop guide, as anywhere's pi extension gave
+ * Computer-use tools and the desktop guide, as CapyDesk's pi extension gave
  * them: the agent sees the virtual desktop
  * through screenshots and drives it with the mouse and keyboard (capyspark/x11.ts:
  * ImageMagick and xdotool). On the shared desktop each action first waits for
@@ -257,9 +257,9 @@ export function desktopModule(context: ModuleContext): CapySparkModule {
     name: "desktop",
     tools: () => (hasDesktop ? tools : []),
     async promptSections() {
-      if (!hasDesktop) return { anywhere_desktop: noDesktopGuide() };
+      if (!hasDesktop) return { capydesk_desktop: noDesktopGuide() };
       const size = await desktop.displaySize().catch(() => null);
-      return { anywhere_desktop: desktopGuide(config.desktop.display, size) };
+      return { capydesk_desktop: desktopGuide(config.desktop.display, size) };
     },
   };
 }

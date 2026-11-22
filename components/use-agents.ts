@@ -22,6 +22,8 @@ import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
+import { redirectIfSignedOut } from "@/components/access";
+
 /** Client messages that get a `reply`; their requestId is filled in by `request`. */
 export type RequestMessage =
   | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
@@ -109,8 +111,8 @@ export interface AgentsConnection {
   cancelAgentTest(agentId: string): boolean;
 }
 
-const SELECTED_KEY = "anywhere:selected-agent";
-const GROUP_KEY = "anywhere:open-group";
+const SELECTED_KEY = "capydesk:selected-agent";
+const GROUP_KEY = "capydesk:open-group";
 /** The desktop agents share (lib/desktop/config.ts DEFAULT_DESKTOP_ID). */
 const SHARED_DESKTOP_ID = "main";
 /** Group messages kept as they arrive; beyond that the oldest go (and can be loaded again). */
@@ -353,6 +355,10 @@ export function useAgents(): AgentsConnection {
         setConnection("lost");
         const delay = Math.min(10_000, 500 * 2 ** retry++);
         retryTimer = setTimeout(connect, delay);
+        // The session may have ended (expired, signed out in another tab): then the login page, not retries.
+        void redirectIfSignedOut().then((left) => {
+          if (left) clearTimeout(retryTimer);
+        });
       };
     };
 

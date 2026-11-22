@@ -84,7 +84,7 @@ let terminals = 0;
 async function startCapySpark(approvalMode: "auto" | "user", options: { work?: string; model?: { provider: string; id: string } } = {}) {
   const work = options.work ?? fs.mkdtempSync(path.join(root, "work-"));
   const profile = defaultAgentProfile();
-  // Never main's tmux socket ("anywhere-agent"): a real server on this machine may be using it.
+  // Never main's tmux socket ("capydesk-agent"): a real server on this machine may be using it.
   const tmuxSocket = `capyspark-test-${process.pid}-${terminals++}`;
   const paths = { ...agentPaths(root, "main"), settingsFile: path.join(work, "agent.json"), tmuxSocket };
   fs.writeFileSync(paths.settingsFile, JSON.stringify({ approvalMode }));

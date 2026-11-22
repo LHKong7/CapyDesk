@@ -1,5 +1,5 @@
 /**
- * anywhere CLI — manage the headless, CPU-rendered Ubuntu desktop.
+ * CapyDesk CLI — manage the headless, CPU-rendered Ubuntu desktop.
  *
  *   npm run desktop -- start [--resolution 1600x900] [--session xfce]
  *   npm run desktop -- status
@@ -20,7 +20,7 @@ import {
 } from "../lib/desktop/manager";
 import { sandboxAvailable } from "../lib/workspace/sandbox";
 
-const HELP = `anywhere — headless Ubuntu desktop rendered on the CPU
+const HELP = `CapyDesk — headless Ubuntu desktop rendered on the CPU
 
 Usage: npm run desktop -- <command> [options]
 
@@ -33,12 +33,12 @@ Commands:
   doctor      Check that the required system packages are installed
 
 Options:
-  --display <:N>            X display number              (default :99,  env ANYWHERE_DISPLAY)
-  --resolution <WxH[xD]>    Screen size and color depth   (default 1920x1080x24, env ANYWHERE_RESOLUTION)
+  --display <:N>            X display number              (default :99,  env CAPYDESK_DISPLAY)
+  --resolution <WxH[xD]>    Screen size and color depth   (default 1920x1080x24, env CAPYDESK_RESOLUTION)
   --session <name|command>  auto | ${Object.keys(KNOWN_SESSIONS).join(" | ")} | "<command>"
-                            (default auto,  env ANYWHERE_SESSION)
-  --vnc-port <port>         Local VNC port                (default 5900 + display, env ANYWHERE_VNC_PORT)
-  --password <password>     Require a VNC password        (env ANYWHERE_VNC_PASSWORD)
+                            (default auto,  env CAPYDESK_SESSION)
+  --vnc-port <port>         Local VNC port                (default 5900 + display, env CAPYDESK_VNC_PORT)
+  --password <password>     Require a VNC password        (env CAPYDESK_VNC_PASSWORD)
   --lines <n>               Lines to show for \`logs\`      (default 40)
   --json                    Machine-readable output for \`status\`
   -h, --help                Show this help

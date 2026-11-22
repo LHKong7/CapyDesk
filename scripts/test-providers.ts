@@ -14,13 +14,13 @@ import {
 import { readCustomProviders, saveApiKey, saveCustomProvider } from "../lib/agent/settings";
 
 let stateDir: string;
-const DIR_VARIABLES = ["ANYWHERE_CAPYSPARK_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
+const DIR_VARIABLES = ["CAPYDESK_CAPYSPARK_DIR"] as const;
 let previousDirs: Record<string, string | undefined> = {};
 
 beforeEach(() => {
   previousDirs = Object.fromEntries(DIR_VARIABLES.map((name) => [name, process.env[name]]));
   for (const name of DIR_VARIABLES) delete process.env[name];
-  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-providers-"));
+  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-providers-"));
 });
 
 afterEach(() => {

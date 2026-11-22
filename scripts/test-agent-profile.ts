@@ -17,7 +17,7 @@ import { desktopStateDir } from "../lib/desktop/config";
 import { isKnownDesktopId } from "../lib/desktop/pool";
 import { requestedDesktop } from "../lib/desktop/vnc-proxy";
 
-const STATE = "/srv/anywhere/.anywhere";
+const STATE = "/srv/capydesk/.capydesk";
 const CAPYSPARK = `${STATE}/capyspark`;
 const SKILLS = `${STATE}/skills`;
 const CWD = "/home/user";
@@ -35,7 +35,7 @@ function config(profile: AgentProfile, sessionFile?: string) {
     sandbox: true,
     sessionFile,
     gateway: { socket: "/run/gateway.sock", token: "t" },
-    terminalRunner: "/srv/anywhere/capyspark/terminal-runner.sh",
+    terminalRunner: "/srv/capydesk/capyspark/terminal-runner.sh",
   });
 }
 
@@ -46,7 +46,7 @@ test("the default agent keeps every pre-existing location", () => {
     sessionDir: undefined,
     instructionsFile: `${STATE}/agents/main/instructions.md`,
     terminalDir: `${STATE}/agent-terminal`,
-    tmuxSocket: "anywhere-agent",
+    tmuxSocket: "capydesk-agent",
   });
   assert.equal(agentSettingsPath(STATE), `${STATE}/agent.json`);
   assert.equal(terminalTitle("main", "anything"), "Agent Terminal");
@@ -60,7 +60,7 @@ test("the default agent continues its sessions where pi kept them, with every de
   assert.deepEqual(config(defaultAgentProfile(), "/s/1.jsonl").session, { mode: "open", file: "/s/1.jsonl" });
   assert.equal(main.paths.settingsFile, `${STATE}/agent.json`);
   assert.equal(main.paths.terminalDir, `${STATE}/agent-terminal`);
-  assert.equal(main.paths.tmuxSocket, "anywhere-agent");
+  assert.equal(main.paths.tmuxSocket, "capydesk-agent");
   assert.equal(main.desktop.terminalTitle, "Agent Terminal");
   assert.equal(main.desktop.mode, "shared");
   assert.deepEqual(main.boundary, { mode: "off", allowedApps: [], sandbox: false });
@@ -79,7 +79,7 @@ test("other agents get their own settings, sessions, terminal and tmux socket", 
     sessionDir: `${STATE}/agents/researcher/sessions`,
     instructionsFile: `${STATE}/agents/researcher/instructions.md`,
     terminalDir: `${STATE}/agents/researcher/agent-terminal`,
-    tmuxSocket: "anywhere-agent-researcher",
+    tmuxSocket: "capydesk-agent-researcher",
   });
   const researcher = config({ id: "researcher", name: "研究员", boundary: "confirm" });
   assert.equal(researcher.paths.sessionDir, paths.sessionDir);
@@ -134,7 +134,7 @@ test("thinking level, context files, MCP servers and the turn limit", () => {
 });
 
 test("settings are per file and keep fields they don't manage", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-agent-settings-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-agent-settings-"));
   try {
     const file = path.join(dir, "agents", "dev", "agent.json");
     assert.deepEqual(readAgentSettings(file), { approvalMode: "user" });
@@ -161,7 +161,7 @@ test("desktop ids: main keeps the state directory; dedicated desktops belong to 
   assert.ok(isKnownDesktopId("main", STATE));
   assert.ok(!isKnownDesktopId("d2", STATE)); // no such agent
   assert.ok(!isKnownDesktopId("../x", STATE));
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-desktop-ids-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-desktop-ids-"));
   try {
     fs.mkdirSync(path.join(dir, "agents", "solo"), { recursive: true });
     fs.writeFileSync(path.join(dir, "agents", "solo", "agent.json"), JSON.stringify({ profile: { name: "Solo", desktop: { mode: "dedicated" } } }));

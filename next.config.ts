@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-const lowMemoryBuild = process.env.ANYWHERE_LOW_MEMORY_BUILD === "1";
+const lowMemoryBuild = process.env.CAPYDESK_LOW_MEMORY_BUILD === "1";
 
 const nextConfig: NextConfig = {
   /* config options here */
@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   // Only the sequential runner may skip the duplicate check after tsc succeeds.
   typescript: {
     ignoreBuildErrors:
-      lowMemoryBuild && process.env.ANYWHERE_BUILD_TYPECHECKED === "1",
+      lowMemoryBuild && process.env.CAPYDESK_BUILD_TYPECHECKED === "1",
   },
   ...(lowMemoryBuild
     ? {

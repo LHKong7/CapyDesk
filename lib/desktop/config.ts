@@ -1,7 +1,7 @@
 import path from "node:path";
 
 /**
- * Desktop sessions anywhere knows how to launch. `auto` picks the first one
+ * Desktop sessions CapyDesk knows how to launch. `auto` picks the first one
  * that is installed. Anything else passed as a session is treated as a raw
  * shell command (e.g. `--session "xterm -maximized"`).
  */
@@ -83,17 +83,17 @@ export interface ConfigOverrides {
 
 /**
  * Resolve the desktop configuration from (in priority order) explicit
- * overrides, ANYWHERE_* environment variables and defaults.
+ * overrides, CAPYDESK_* environment variables and defaults.
  */
 export function resolveConfig(overrides: ConfigOverrides = {}): DesktopConfig {
   const env = process.env;
   const display = parseDisplay(
-    overrides.display ?? env.ANYWHERE_DISPLAY ?? DEFAULT_DISPLAY,
+    overrides.display ?? env.CAPYDESK_DISPLAY ?? DEFAULT_DISPLAY,
   );
   const { width, height, depth } = parseResolution(
-    overrides.resolution ?? env.ANYWHERE_RESOLUTION ?? DEFAULT_RESOLUTION,
+    overrides.resolution ?? env.CAPYDESK_RESOLUTION ?? DEFAULT_RESOLUTION,
   );
-  const portValue = overrides.vncPort ?? env.ANYWHERE_VNC_PORT;
+  const portValue = overrides.vncPort ?? env.CAPYDESK_VNC_PORT;
   const vncPort =
     portValue !== undefined && portValue !== ""
       ? parsePort(String(portValue))
@@ -105,13 +105,13 @@ export function resolveConfig(overrides: ConfigOverrides = {}): DesktopConfig {
     height,
     depth,
     vncPort,
-    session: (overrides.session ?? env.ANYWHERE_SESSION ?? "auto").trim(),
-    vncPassword: overrides.vncPassword ?? (env.ANYWHERE_VNC_PASSWORD || undefined),
+    session: (overrides.session ?? env.CAPYDESK_SESSION ?? "auto").trim(),
+    vncPassword: overrides.vncPassword ?? (env.CAPYDESK_VNC_PASSWORD || undefined),
     stateDir: resolveStateDir(overrides.stateDir),
   };
 }
 
-/** The desktop anywhere has always started (`<stateDir>/desktop.json`, ANYWHERE_DISPLAY). */
+/** The desktop CapyDesk has always started (`<stateDir>/desktop.json`, CAPYDESK_DISPLAY). */
 export const DEFAULT_DESKTOP_ID = "main";
 
 const DESKTOP_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -131,10 +131,10 @@ export function desktopStateDir(id: string = DEFAULT_DESKTOP_ID, stateDir = reso
  * the config because status/stop only need this and must not fail on bad env.
  */
 export function resolveStateDir(override?: string): string {
-  const dir = override ?? process.env.ANYWHERE_STATE_DIR;
+  const dir = override ?? process.env.CAPYDESK_STATE_DIR;
   // These are runtime paths; `turbopackIgnore` stops the build from tracing
   // the whole project into the server output because of them.
   return dir
     ? path.resolve(/*turbopackIgnore: true*/ dir)
-    : path.join(/*turbopackIgnore: true*/ process.cwd(), ".anywhere");
+    : path.join(/*turbopackIgnore: true*/ process.cwd(), ".capydesk");
 }

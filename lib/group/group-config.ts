@@ -95,7 +95,7 @@ export interface GroupImage {
   mimeType: string;
 }
 
-/** One message in a group: from the user, a member (agent id) or anywhere itself ("system"). */
+/** One message in a group: from the user, a member (agent id) or CapyDesk itself ("system"). */
 export interface GroupMessage {
   /** Position in the group, from 1. */
   seq: number;

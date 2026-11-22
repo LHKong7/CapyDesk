@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, ChevronDown, FolderTree, Plus, Users } from "lucide-react";
+import { BookOpen, ChevronDown, FolderTree, LogOut, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
@@ -21,6 +21,7 @@ export function AgentSwitcher({
   selectedGroup,
   onSelectGroup,
   onCreateGroup,
+  onSignOut,
 }: {
   agents: AgentSummary[] | null;
   selectedId: string;
@@ -33,6 +34,8 @@ export function AgentSwitcher({
   selectedGroup?: GroupSummary | null;
   onSelectGroup?: (id: string) => void;
   onCreateGroup?: () => void;
+  /** Shown when the server asks for an access code (components/access.ts). */
+  onSignOut?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -53,7 +56,7 @@ export function AgentSwitcher({
     };
   }, [open]);
 
-  if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">anywhere</span>;
+  if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">CapyDesk</span>;
   const others = (agents ?? []).filter((agent) => !agent.group && (selectedGroup || agent.id !== selectedId));
   const waiting = others.some((agent) => agent.requests.length > 0);
 
@@ -169,6 +172,19 @@ export function AgentSwitcher({
           >
             <FolderTree className="size-4" /> 工作区
           </button>
+          {onSignOut && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onSignOut();
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-400 hover:bg-white/5"
+            >
+              <LogOut className="size-4" /> 退出登录
+            </button>
+          )}
         </div>
       )}
     </div>

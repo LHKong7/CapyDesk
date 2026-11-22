@@ -16,7 +16,7 @@ import { formatSkillsForPrompt, type Skill } from "./skills";
 import type { ToolDef } from "./tools/types";
 
 export const CAPYSPARK_PREAMBLE =
-  "You are CapySpark, an agent running inside anywhere on the user's Ubuntu computer. Help users get things done with the shell, files and, when you have one, the graphical desktop.";
+  "You are CapySpark, an agent running inside CapyDesk on the user's Ubuntu computer. Help users get things done with the shell, files and, when you have one, the graphical desktop.";
 
 const SECTION_NAME = /^[a-z][a-z0-9_-]*$/;
 
@@ -51,10 +51,10 @@ function within(dir: string, root: string): boolean {
  * directory from the root down to the working directory.
  * (pi also skips a git worktree's copy of its main repository's file; CapySpark does not.)
  *
- * A working directory inside anywhere's state directory (a managed
+ * A working directory inside CapyDesk's state directory (a managed
  * workspace, `<stateDir>/workspaces/<id>/files`) is a project of its own:
  * the search stops below the state directory, so the folders around it
- * (e.g. the anywhere checkout holding `.anywhere/`) are not read.
+ * (e.g. the CapyDesk checkout holding `.capydesk/`) are not read.
  */
 export function loadContextFiles(capySparkDir: string, cwd: string, stateDir?: string): ContextFile[] {
   const files: ContextFile[] = [];
@@ -109,7 +109,7 @@ export interface PromptInput {
   contextFiles: ContextFile[];
   skills: Skill[];
   cwd: string;
-  /** Sections from modules (mcp_servers, anywhere_*), in order; null or empty leaves them out. */
+  /** Sections from modules (mcp_servers, capydesk_*), in order; null or empty leaves them out. */
   sections: Record<string, string | null | undefined>;
 }
 

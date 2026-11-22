@@ -2,13 +2,13 @@
  * Workspaces shared by the browser, the server and CapySpark: the
  * types, id rules and validation. Client-safe: no imports.
  *
- * A workspace is a named folder on the server where agents work. anywhere
+ * A workspace is a named folder on the server where agents work. CapyDesk
  * either creates it (`managed`, under `<stateDir>/workspaces/<id>/files`) or
  * the user attaches an existing directory (`attached`, e.g. a git checkout).
  * See docs/agent-team-design.md ("工作区管理").
  */
 
-/** The workspace agents without their own setting work in: ANYWHERE_AGENT_CWD or the home directory. */
+/** The workspace agents without their own setting work in: CAPYDESK_AGENT_CWD or the home directory. */
 export const HOME_WORKSPACE_ID = "home";
 
 const WORKSPACE_ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -22,7 +22,7 @@ export type WorkspaceAccess = "read" | "write";
  * How strictly an agent is kept to its workspaces (docs: "边界"):
  * - `off`: no checks (agents from before workspaces, and the default agent);
  * - `confirm`: writes outside writable workspaces need the user's approval,
- *   anywhere's state directory is off limits, shell commands run in a sandbox;
+ *   CapyDesk's state directory is off limits, shell commands run in a sandbox;
  * - `strict`: only the workspaces can be read or written.
  */
 export const BOUNDARY_MODES = ["off", "confirm", "strict"] as const;

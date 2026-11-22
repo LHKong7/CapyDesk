@@ -27,7 +27,7 @@ jobpid=
 trap '[ -n "$jobpid" ] && kill -INT -- "-$jobpid" 2>/dev/null; true' INT
 
 printf '\033]0;%s\007' "$title"
-printf '\033[2m%s\033[0m\n' "anywhere - $title: commands run by the agent appear here."
+printf '\033[2m%s\033[0m\n' "CapyDesk - $title: commands run by the agent appear here."
 
 # Keep the queue open (read-write, so it never hits EOF) for the runner's whole
 # life. Reopening it for every read would drop an id written while the previous

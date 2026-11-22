@@ -47,7 +47,7 @@ test("reopening reads back only the images still in the context, byte for byte",
   const old = [1, 2, 3].map((n) => session.appendMessage({ role: "user", content: [{ type: "text", text: `截图 ${n} é` }, image(n)], timestamp: n }));
   const kept = session.appendMessage({ role: "user", content: [{ type: "text", text: "还在上下文里 ✓" }, image(4)], timestamp: 4 });
   session.appendCompaction({ summary: "earlier work", firstKeptEntryId: kept, tokensBefore: 100 });
-  const custom = session.appendCustomMessage("anywhere-group", [{ type: "text", text: "群消息 ü" }, image(5)], true);
+  const custom = session.appendCustomMessage("capydesk-group", [{ type: "text", text: "群消息 ü" }, image(5)], true);
   const after = session.appendMessage({ role: "user", content: [{ type: "text", text: "x".repeat(1024 * 1024 - 40) }, image(6)], timestamp: 6 });
 
   const reopened = SessionFile.open(session.file);
@@ -103,11 +103,11 @@ test("continuing passes over files that aren't sessions", (t) => {
 
 test("a managed workspace inside the state directory reads no context files from around the state directory", (t) => {
   const root = temp(t);
-  const stateDir = path.join(root, "checkout", ".anywhere");
+  const stateDir = path.join(root, "checkout", ".capydesk");
   const workspace = path.join(stateDir, "workspaces", "w1", "files");
   const capySparkDir = path.join(stateDir, "capyspark");
   for (const dir of [workspace, capySparkDir]) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(root, "checkout", "AGENTS.md"), "anywhere's own notes");
+  fs.writeFileSync(path.join(root, "checkout", "AGENTS.md"), "CapyDesk's own notes");
   fs.writeFileSync(path.join(workspace, "AGENTS.md"), "the workspace's notes");
   fs.writeFileSync(path.join(capySparkDir, "AGENTS.md"), "the user's global notes");
 
@@ -115,7 +115,7 @@ test("a managed workspace inside the state directory reads no context files from
   // An attached folder outside the state directory keeps pi's full walk.
   const attached = path.join(root, "checkout", "src");
   fs.mkdirSync(attached);
-  assert.deepEqual(loadContextFiles(capySparkDir, attached, stateDir).map((file) => file.content), ["the user's global notes", "anywhere's own notes"]);
+  assert.deepEqual(loadContextFiles(capySparkDir, attached, stateDir).map((file) => file.content), ["the user's global notes", "CapyDesk's own notes"]);
 });
 
 test("a skill whose file can't be read leaves the message as written, and says why", (t) => {

@@ -17,7 +17,7 @@ import type { DirListing } from "../lib/workspace/files";
 const GiB = 1024 ** 3;
 
 function temp(t: TestContext) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-activity-")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-activity-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -133,7 +133,7 @@ test("the Agent Terminal reports the files a command changed in the watched fold
   fs.mkdirSync(path.join(work, "node_modules"), { recursive: true });
   fs.writeFileSync(path.join(work, "old.txt"), "old");
   fs.writeFileSync(path.join(work, "doomed.txt"), "doomed");
-  const socket = `anywhere-test-${process.pid}-w`;
+  const socket = `capydesk-test-${process.pid}-w`;
   t.after(() => spawnSync("tmux", ["-L", socket, "kill-server"]));
   const changed: string[][] = [];
   const terminal = new AgentTerminal(path.join(dir, "jobs"), path.join(import.meta.dirname, "..", "capyspark", "terminal-runner.sh"), {

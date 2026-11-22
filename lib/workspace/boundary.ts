@@ -5,7 +5,7 @@
  *
  * A path is judged by its real location (symlinks resolved, a file to be
  * created by its deepest existing folder): the deepest of the agent's
- * workspaces or anywhere's state directory that contains it decides.
+ * workspaces or CapyDesk's state directory that contains it decides.
  * Managed workspaces live inside the state directory, and an attached one
  * may contain it, so depth, not order, settles which applies.
  */
@@ -22,7 +22,7 @@ export interface BoundaryRules {
   allowedApps?: string[];
   /** The agent's workspaces, with real paths. */
   workspaces: Pick<LaunchWorkspace, "name" | "path" | "access">[];
-  /** anywhere's state directory (real path): credentials, other agents' sessions. */
+  /** CapyDesk's state directory (real path): credentials, other agents' sessions. */
   stateDir: string;
   /** The home directory "~" expands to. */
   home?: string;
@@ -102,7 +102,7 @@ export function checkFileTool(rules: BoundaryRules, toolName: string, input: Rec
   if (zone.kind === "state") {
     return {
       action: "deny",
-      reason: `${shown} is inside anywhere's own state directory (credentials and other agents' data), which is off limits. Work inside your workspaces.`,
+      reason: `${shown} is inside CapyDesk's own state directory (credentials and other agents' data), which is off limits. Work inside your workspaces.`,
     };
   }
   if (zone.kind === "readonly") {

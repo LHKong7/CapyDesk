@@ -27,19 +27,19 @@ const capySpark = async () => ({
 const piAi = () => import("@earendil-works/pi-ai");
 
 function temp(t: TestContext) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-boundary-tools-")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-boundary-tools-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
 /**
  * root/project/            attached workspace (writable) that contains the state directory
- *        .anywhere/        state directory: capyspark/auth.json, agents/a/tmp/
+ *        .capydesk/        state directory: capyspark/auth.json, agents/a/tmp/
  */
 function layout(t: TestContext) {
   const root = temp(t);
   const project = path.join(root, "project");
-  const state = path.join(project, ".anywhere");
+  const state = path.join(project, ".capydesk");
   const tmp = path.join(state, "agents", "a", "tmp");
   for (const dir of [path.join(state, "capyspark"), tmp]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(state, "capyspark", "auth.json"), "{\"key\":\"sk-secret-value\"}");

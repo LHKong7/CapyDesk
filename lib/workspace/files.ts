@@ -4,7 +4,7 @@
  *
  * Every path arrives relative to the workspace root and is resolved on the
  * server (lib/workspace/paths.ts): no "..", no absolute paths, and symlinks
- * that point outside the root are refused. anywhere's state directory is
+ * that point outside the root are refused. CapyDesk's state directory is
  * never reachable, even when a workspace contains it.
  */
 import fs from "node:fs";
@@ -49,7 +49,7 @@ export type FileContent =
 export interface FileScope {
   /** Real path of the workspace root. */
   root: string;
-  /** Real path of anywhere's state directory. */
+  /** Real path of CapyDesk's state directory. */
   stateDir: string;
   /** Where deleted files go. */
   trashDir: string;

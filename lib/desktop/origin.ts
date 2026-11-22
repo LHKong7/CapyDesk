@@ -24,7 +24,7 @@ function hostnameOf(host: string): string {
 /**
  * Whether `host` (a Host header) names this server. IP addresses and
  * localhost can't be rebound by a website; other names must be listed in
- * ANYWHERE_ALLOWED_HOSTS or be the host of an allowed origin.
+ * CAPYDESK_ALLOWED_HOSTS or be the host of an allowed origin.
  */
 export function isAllowedHost(host: string | undefined, allowedOrigins: string[] = []): boolean {
   if (!host) return false;
@@ -61,12 +61,12 @@ const list = (value: string | undefined) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-/** Extra allowed origins from ANYWHERE_ALLOWED_ORIGINS (comma separated). */
+/** Extra allowed origins from CAPYDESK_ALLOWED_ORIGINS (comma separated). */
 export function allowedOriginsFromEnv(): string[] {
-  return list(process.env.ANYWHERE_ALLOWED_ORIGINS);
+  return list(process.env.CAPYDESK_ALLOWED_ORIGINS);
 }
 
-/** Extra host names this server answers to, from ANYWHERE_ALLOWED_HOSTS (comma separated). */
+/** Extra host names this server answers to, from CAPYDESK_ALLOWED_HOSTS (comma separated). */
 export function allowedHostsFromEnv(): string[] {
-  return list(process.env.ANYWHERE_ALLOWED_HOSTS).map((host) => hostnameOf(host));
+  return list(process.env.CAPYDESK_ALLOWED_HOSTS).map((host) => hostnameOf(host));
 }

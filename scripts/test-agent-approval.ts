@@ -49,7 +49,7 @@ function permission(path: string, id = "h1"): HostRequestRecord {
 }
 
 async function setup(t: TestContext) {
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "anywhere-approval-"));
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "capydesk-approval-"));
   const bridge = new AgentBridge({ stateDir, profile: { id: "test", name: "Test", desktop: { mode: "none" } } });
   const internal = bridge as unknown as Internals;
   t.after(async () => {

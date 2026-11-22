@@ -119,9 +119,9 @@ interface RegistryOptions {
   limits?: MemoryLimits;
   /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
   idleStopMs?: number;
-  /** Where existing folders may be attached as workspaces (default ANYWHERE_WORKSPACE_ROOTS or the home directory). */
+  /** Where existing folders may be attached as workspaces (default CAPYDESK_WORKSPACE_ROOTS or the home directory). */
   workspaceRoots?: string[];
-  /** The home workspace's directory (default ANYWHERE_AGENT_CWD or the home directory). */
+  /** The home workspace's directory (default CAPYDESK_AGENT_CWD or the home directory). */
   homePath?: string;
 }
 
@@ -1045,7 +1045,7 @@ export class AgentRegistry implements AgentHub {
         const userName = (name: string) => (name === "用户" ? "你" : name);
         for (const item of versions) later.set(item.path, { path: item.path, by: item.authors.map(userName), at: item.at });
         // Not recorded as a version yet: who changed it last, from the change records, if that came after
-        // the version (git keeps whole seconds); otherwise something anywhere doesn't see changed it.
+        // the version (git keeps whole seconds); otherwise something CapyDesk doesn't see changed it.
         for (const file of pending) {
           const record = this.activity.last(message.workspaceId, file);
           const change = record && record.at >= at + 1000 ? record : undefined;
@@ -1641,7 +1641,7 @@ function writeTestReport(stateDir: string, report: AgentTestReport, log: (messag
   }
 }
 
-/** anywhere's version (package.json), for CapySpark's User-Agent. */
+/** CapyDesk's version (package.json), for CapySpark's User-Agent. */
 function appVersion(): string {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8")).version;

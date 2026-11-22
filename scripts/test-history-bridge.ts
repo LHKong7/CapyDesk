@@ -44,12 +44,12 @@ function client() {
 }
 
 async function setup(t: TestContext, log?: (message: string) => void) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "anywhere-history-bridge-"));
-  const previous = process.env.ANYWHERE_STATE_DIR;
-  process.env.ANYWHERE_STATE_DIR = directory;
+  const directory = await mkdtemp(path.join(os.tmpdir(), "capydesk-history-bridge-"));
+  const previous = process.env.CAPYDESK_STATE_DIR;
+  process.env.CAPYDESK_STATE_DIR = directory;
   t.after(async () => {
-    if (previous === undefined) delete process.env.ANYWHERE_STATE_DIR;
-    else process.env.ANYWHERE_STATE_DIR = previous;
+    if (previous === undefined) delete process.env.CAPYDESK_STATE_DIR;
+    else process.env.CAPYDESK_STATE_DIR = previous;
     await rm(directory, { recursive: true, force: true });
   });
   const bridge = new AgentBridge({ log });

@@ -1,13 +1,13 @@
-# anywhere
+# CapyDesk
 
 A general-purpose AI agent that works on a real Ubuntu desktop while you watch
 and steer it from a chat.
 
-`anywhere` is a Next.js app. On an Ubuntu machine it starts a virtual desktop
+`CapyDesk` is a Next.js app. On an Ubuntu machine it starts a virtual desktop
 with no monitor or GPU (Xvfb draws into RAM, Xfce runs on top, x11vnc serves the
 framebuffer) and streams it to your browser with
 [noVNC](https://github.com/novnc/noVNC). Next to it is a chat with the agent,
-which runs on CapySpark, anywhere's own agent runtime modeled on the
+which runs on CapySpark, CapyDesk's own agent runtime modeled on the
 [pi](https://github.com/earendil-works/pi) agent. The agent's shell commands run
 in a visible "Agent Terminal" window, and it can see the screen and use the
 mouse and keyboard. You see every step live, can interrupt or redirect it, and
@@ -51,7 +51,7 @@ npm run desktop:doctor
 npm run dev
 ```
 
-On first use the chat asks for an API key (stored in `.anywhere/capyspark/auth.json`,
+On first use the chat asks for an API key (stored in `.capydesk/capyspark/auth.json`,
 mode 600). You can instead export the provider's variable before starting, for
 example `ANTHROPIC_API_KEY`. The desktop starts automatically with the agent.
 
@@ -66,7 +66,7 @@ Choose **自定义接口** for an OpenAI Chat Completions, OpenAI Responses,
 Anthropic Messages or Google Gemini compatible endpoint. Enter a unique
 provider ID, its Base URL and the exact model ID. For example, Ollama can use
 `http://127.0.0.1:11434/v1` with an installed model ID and **无需 API Key**.
-The URL must be reachable from the server running anywhere: `127.0.0.1`
+The URL must be reachable from the server running CapyDesk: `127.0.0.1`
 refers to that server, not to the computer viewing the page. The local model
 server must already be running and support tool calls. Enable image input
 only for vision-capable models; desktop screenshots require that capability.
@@ -96,7 +96,7 @@ CapySpark's mascot is the default agent avatar. Custom emoji still take preceden
 clear the avatar field in agent settings to use CapySpark again.
 The [brand assets](docs/brand/README.md) include transparent PNGs and terminal-friendly ASCII art.
 
-Each agent is a CapySpark process (`capyspark/`). CapySpark is anywhere's own agent
+Each agent is a CapySpark process (`capyspark/`). CapySpark is CapyDesk's own agent
 runtime, modeled on [pi](https://github.com/earendil-works/pi): the same agent
 loop, file and shell tools, skills, session files and compaction, and pi's
 model layer, so the same providers and models work. One model gateway process
@@ -115,10 +115,10 @@ the agent processes don't load them. Its tools:
 Screenshots are scaled to fit 1280×800. The model gives coordinates in
 screenshot pixels and the tools map them back to the desktop.
 
-Earlier versions ran the pi agent itself (with an extension for anywhere).
+Earlier versions ran the pi agent itself (with an extension for CapyDesk).
 CapySpark replaced it and pi was removed; conversations, settings, keys and skills
-carry over (a `.anywhere/pi` directory, or `.anywhere/igor` from when
-CapySpark was called Igor, is moved to `.anywhere/capyspark` on the first
+carry over (a `.capydesk/pi` directory, or `.capydesk/igor` from when
+CapySpark was called Igor, is moved to `.capydesk/capyspark` on the first
 start). Before the switch, every scenario of the app was run on both
 and gave the same results; those results are kept as the tests' reference
 (`npm run test:app`).
@@ -149,20 +149,20 @@ The **技能库** (skill library) holds [Agent Skills](https://agentskills.io/sp
 write one in the editor or upload a `.zip` with a skill folder (or a single
 `SKILL.md`), then tick it in an agent's settings. How many agents can run at
 once follows the machine's memory (5 on a 2 GiB server); set
-`ANYWHERE_MAX_RUNNING_AGENTS` to override.
+`CAPYDESK_MAX_RUNNING_AGENTS` to override.
 
 **工作区** (workspaces) are the folders agents work in. A new agent gets a
-folder of its own under `.anywhere/workspaces/`; you can also attach an
+folder of its own under `.capydesk/workspaces/`; you can also attach an
 existing directory (a git checkout, say) under your home directory, give an
 agent extra workspaces read-only or writable, and share one workspace between
 agents. The **文件** tab next to the desktop browses the selected agent's
 workspaces: view text, Markdown and images, drag files in to upload, create
 folders, rename and delete (into the workspace's trash). The default agent
-keeps working in `ANYWHERE_AGENT_CWD` (your home directory) as before.
+keeps working in `CAPYDESK_AGENT_CWD` (your home directory) as before.
 
 Each agent has a **边界** (boundary). New agents use 越界写需确认: writing
 outside their writable workspaces needs your approval every time (even in
-完全放行 mode), anywhere's own state directory (API keys, other agents'
+完全放行 mode), CapyDesk's own state directory (API keys, other agents'
 sessions) is off limits, and shell commands run in a
 [bubblewrap](https://github.com/containers/bubblewrap) sandbox where only the
 workspaces can be written. 严格 also refuses reading anything outside the
@@ -175,7 +175,7 @@ another mode or keep each agent's own. Without a usable
 the settings show that commands aren't sandboxed. Apps opened on the desktop
 are never sandboxed, so with a boundary opening an app asks first (allow it
 once or for the session), except apps you list in the agent's settings, such
-as `firefox`; for real isolation still run anywhere as a dedicated user, in a
+as `firefox`; for real isolation still run CapyDesk as a dedicated user, in a
 container or a VM.
 
 #### Sandbox
@@ -197,7 +197,7 @@ boundary. Common causes:
   `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0` (for every
   program, so a profile is the tighter fix).
 
-Restart the anywhere server afterwards; it checks once when it starts.
+Restart the CapyDesk server afterwards; it checks once when it starts.
 
 The file panel shows who changed each file last (an agent, a group member, or
 you) and refreshes when agents change files; tool cards name files as
@@ -205,9 +205,9 @@ you) and refreshes when agents change files; tool cards name files as
 to overwrite a file someone else changed since it last read it is told to read
 it again first.
 
-Workspaces anywhere created keep **versions** (switch them on for attached
+Workspaces CapyDesk created keep **versions** (switch them on for attached
 folders in the workspace page; needs `git`): each agent run that changed
-files becomes a version in a separate history (`.anywhere/workspaces/<id>/history.git`,
+files becomes a version in a separate history (`.capydesk/workspaces/<id>/history.git`,
 never your own `.git`). The chat offers 撤销这一轮的修改 after a run (it
 lists who changed those files since and asks before undoing their changes too), and
 the file panel's 版本 view lists every run with its files, shows a file's
@@ -250,7 +250,7 @@ answers are links that open the file in the 文件 tab.
 Every decision appears as a badge on the tool card. The mode applies to the
 next tool call immediately.
 
-Conversations are stored in pi's session format in `.anywhere/capyspark/sessions`
+Conversations are stored in pi's session format in `.capydesk/capyspark/sessions`
 (other agents: in their own folders). After a restart
 the chat continues the latest one. **浏览历史** opens an older page; use **更早**
 and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
@@ -280,7 +280,7 @@ that replays scripted tool calls. Everything else is real: CapySpark, the tools,
 approvals and the desktop. Only the model's decisions are canned.
 
 ```bash
-npm run mock:llm -- --install   # registers mock/mock-agent in .anywhere/capyspark, then serves on :4010
+npm run mock:llm -- --install   # registers mock/mock-agent in .capydesk/capyspark, then serves on :4010
 ```
 
 Start (or restart) `npm run dev` in another terminal, pick **mock-agent** in the
@@ -334,22 +334,26 @@ same variables, for example when you click Start in the UI.
 
 | Variable                   | Default            | Description                                                     |
 | -------------------------- | ------------------ | --------------------------------------------------------------- |
-| `ANYWHERE_DISPLAY`         | `:99`              | X display number of the virtual desktop                         |
-| `ANYWHERE_RESOLUTION`      | `1920x1080x24`     | `WIDTHxHEIGHT[xDEPTH]`, where depth is 16 or 24                 |
-| `ANYWHERE_SESSION`         | `auto`             | `auto`, `xfce`, `lxqt`, `mate`, `openbox`, `fluxbox`, `xterm`, or any shell command (CLI and env only) |
-| `ANYWHERE_VNC_PORT`        | `5900 + display`   | Local x11vnc port, always bound to 127.0.0.1                    |
-| `ANYWHERE_VNC_PASSWORD`    | none               | Require a VNC password. Classic VNC auth uses only the first 8 characters |
-| `ANYWHERE_STATE_DIR`       | `./.anywhere`      | Where pid files, logs and agent settings are kept               |
-| `ANYWHERE_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
-| `ANYWHERE_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
-| `ANYWHERE_CAPYSPARK_DIR`        | `./.anywhere/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. `ANYWHERE_IGOR_DIR` and `ANYWHERE_PI_AGENT_DIR` still work. A `.anywhere/igor` (or `.anywhere/pi`) from an older version is moved here on the first start |
+| `CAPYDESK_DISPLAY`         | `:99`              | X display number of the virtual desktop                         |
+| `CAPYDESK_RESOLUTION`      | `1920x1080x24`     | `WIDTHxHEIGHT[xDEPTH]`, where depth is 16 or 24                 |
+| `CAPYDESK_SESSION`         | `auto`             | `auto`, `xfce`, `lxqt`, `mate`, `openbox`, `fluxbox`, `xterm`, or any shell command (CLI and env only) |
+| `CAPYDESK_VNC_PORT`        | `5900 + display`   | Local x11vnc port, always bound to 127.0.0.1                    |
+| `CAPYDESK_VNC_PASSWORD`    | none               | Require a VNC password. Classic VNC auth uses only the first 8 characters |
+| `CAPYDESK_STATE_DIR`       | `./.capydesk`      | Where pid files, logs and agent settings are kept               |
+| `CAPYDESK_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
+| `CAPYDESK_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
+| `CAPYDESK_CAPYSPARK_DIR`        | `./.capydesk/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. A `.capydesk/igor` (or `.capydesk/pi`) from an older version is moved here on the first start |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
-| `ANYWHERE_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
-| `ANYWHERE_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
-| `ANYWHERE_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
-| `ANYWHERE_DEDICATED_SESSION` / `ANYWHERE_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
-| `ANYWHERE_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
-| `ANYWHERE_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
+| `CAPYDESK_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
+| `CAPYDESK_ACCESS_CODE`     | none               | Require this code (at least 8 characters) to use the web UI; see [docs/remote-access.md](docs/remote-access.md) |
+| `CAPYDESK_SESSION_DAYS`    | `7`                | How long a login lasts                                          |
+| `CAPYDESK_TRUST_PROXY`     | off                | Trust `X-Forwarded-*` from any peer (a reverse proxy on another machine); a proxy on this machine is trusted anyway |
+| `CAPYDESK_ALLOW_HTTP_LOGIN` | off               | Accept the access code over plain HTTP from other machines (trusted networks only) |
+| `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
+| `CAPYDESK_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
+| `CAPYDESK_DEDICATED_SESSION` / `CAPYDESK_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
+| `CAPYDESK_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
+| `CAPYDESK_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
 | `HOST` / `PORT`            | `127.0.0.1` / `3000` | Where the web server listens                                  |
 
 With `auto`, the first installed session wins, in this order: Xfce, LXQt,
@@ -359,7 +363,7 @@ MATE, Openbox, Fluxbox, xterm.
 
 ```bash
 npm run build
-ANYWHERE_AUTOSTART=1 npm start
+CAPYDESK_AUTOSTART=1 npm start
 ```
 
 For a small-memory build machine, use `npm run build:low-memory`. It generates
@@ -369,7 +373,7 @@ memory before loading Turbopack. The bundle phase uses one static-generation
 worker, worker threads for build plugins, and no persistent Turbopack build
 cache. A failed type check stops the build; the normal `npm run build` retains
 Next's integrated type check. Do not set the runner's internal
-`ANYWHERE_BUILD_TYPECHECKED` flag yourself.
+`CAPYDESK_BUILD_TYPECHECKED` flag yourself.
 
 This reduces the build peak, but is not a limit on total process memory.
 On a 2 GiB server also running the desktop, build on a separate Linux machine
@@ -384,7 +388,7 @@ Production starts the custom server directly with `node --import tsx`, without
 the extra tsx CLI process, and runs CapySpark and its model gateway from the bundles
 the build writes to `build/capyspark/` (about 60 MB less per process than running
 the TypeScript sources). For a lightweight desktop, install with `--minimal`
-and set `ANYWHERE_SESSION=openbox` and `ANYWHERE_RESOLUTION=1280x720x24`.
+and set `CAPYDESK_SESSION=openbox` and `CAPYDESK_RESOLUTION=1280x720x24`.
 The web UI's **服务器默认** resolution respects that setting; an explicitly
 selected or previously saved resolution takes precedence.
 
@@ -397,7 +401,7 @@ History pages are read backwards from the session file, following its active
 branch, instead of loading the entire conversation through RPC.
 
 Screenshots are served on demand from private files under
-`ANYWHERE_STATE_DIR/history-images`; WebSocket messages carry URLs instead of
+`CAPYDESK_STATE_DIR/history-images`; WebSocket messages carry URLs instead of
 base64 image copies. Session history and original screenshots are preserved.
 CapySpark keeps only what the model still sees in memory: older screenshots are
 replaced by a note in batches, and everything before a compaction is released,
@@ -412,18 +416,33 @@ by default.
 
 - **Recommended: SSH tunnel.** Run `ssh -L 3000:localhost:3000 you@server`,
   then open http://localhost:3000 on your laptop.
-- **Exposing it directly:** set `HOST=0.0.0.0`, set `ANYWHERE_VNC_PASSWORD`,
-  and put it behind a TLS-terminating reverse proxy that adds its own
-  authentication. The proxy must forward WebSocket upgrades on `/websockify`
-  and `/agent`. If it is reached by a domain name, list that name in
-  `ANYWHERE_ALLOWED_HOSTS` (for example `ANYWHERE_ALLOWED_HOSTS=desk.example.com`).
+- **From the internet (a cloud server, a phone):** set an access code and
+  put the server behind an HTTPS reverse proxy on the same machine, such as
+  Caddy:
+
+  ```bash
+  CAPYDESK_ACCESS_CODE="$(openssl rand -base64 18)"   # keep it; at least 8 characters
+  CAPYDESK_ALLOWED_HOSTS=desk.example.com CAPYDESK_AUTOSTART=1 npm start
+  ```
+
+  Every page, API call, screenshot and WebSocket then needs a session. The
+  browser gets one from a mobile-friendly login page by entering the code,
+  and keeps it for 7 days (`CAPYDESK_SESSION_DAYS`). The code is only
+  accepted over HTTPS or from the machine itself, and wrong codes are
+  rate-limited. The proxy must forward WebSocket upgrades on `/websockify`
+  and `/agent` and set `X-Forwarded-For` and `X-Forwarded-Proto`. Setup,
+  design and limits: [docs/remote-access.md](docs/remote-access.md) (Chinese).
 
 The agent runs with the permissions of the user who started the server, and
 web pages or files it reads can try to steer it (prompt injection). Approval
 modes reduce the risk but are not a sandbox. For anything sensitive, run
-anywhere as a dedicated user or inside a container or VM.
+CapyDesk as a dedicated user or inside a container or VM.
 
 Built-in protections:
+
+- With `CAPYDESK_ACCESS_CODE` set, nothing is served without a signed
+  session cookie (HttpOnly, SameSite=Lax, Secure over HTTPS), and pages can't
+  be framed by other sites. A WebSocket is closed when its session ends.
 
 - x11vnc only listens on 127.0.0.1. The browser reaches it only through the
   `/websockify` bridge.
@@ -432,7 +451,7 @@ Built-in protections:
   desktop or agent through your browser (cross-site WebSocket hijacking and
   CSRF).
 - These requests are also refused unless the `Host` is localhost, an IP
-  address, or a name in `ANYWHERE_ALLOWED_HOSTS` / `ANYWHERE_ALLOWED_ORIGINS`.
+  address, or a name in `CAPYDESK_ALLOWED_HOSTS` / `CAPYDESK_ALLOWED_ORIGINS`.
   This blocks DNS rebinding, where a website points its own domain at
   127.0.0.1 to look same-origin.
 - API keys stay on the server. The browser can save a key but never reads one
@@ -492,12 +511,12 @@ lib/agent/
   settings.ts            approval mode, model and API key storage
   profile.ts             per-agent file locations and CapySpark's configuration
 lib/desktop/
-  config.ts              Defaults + ANYWHERE_* env parsing
+  config.ts              Defaults + CAPYDESK_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files
   vnc-proxy.ts           WebSocket ⇄ TCP bridge (websockify equivalent)
   origin.ts              Same-origin checks
   types.ts               Types shared with the browser
-cli/anywhere.ts          `npm run desktop -- …`
+cli/capydesk.ts          `npm run desktop -- …`
 server.ts                Custom Next.js server (UI + /websockify + /agent)
 scripts/install-ubuntu-deps.sh
 types/novnc.d.ts         Typings for @novnc/novnc
@@ -514,7 +533,7 @@ types/novnc.d.ts         Typings for @novnc/novnc
   `npm run desktop -- logs session`. The status pill also shows
   "session exited" in this case.
 - **Agent errors**: the chat shows the agent's error output with a restart button.
-  Apps started with `open_app` log to `.anywhere/logs/apps.log`.
+  Apps started with `open_app` log to `.capydesk/logs/apps.log`.
 - **Agent can't see the screen**: the selected model must accept images; the
   model picker shows a warning icon otherwise.
 

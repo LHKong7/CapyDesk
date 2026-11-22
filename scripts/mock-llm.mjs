@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mock LLM for trying anywhere without an API key.
+ * Mock LLM for trying CapyDesk without an API key.
  *
  * Serves an OpenAI-compatible streaming /v1/chat/completions endpoint that
  * replays scripted tool calls, so the whole pipeline (chat → pi → tools →
@@ -25,7 +25,7 @@
  * the proposed action contains "rm -rf" or "DENY".
  *
  * Options: --port <n> (4010), --delay <ms> pause before each reply (500),
- *          --install, --dir <pi agent dir> (.anywhere/pi)
+ *          --install, --dir <pi agent dir> (.capydesk/pi)
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -49,35 +49,35 @@ const DEMO = [
   {
     note: "先在 Agent 终端里查看系统信息。",
     tool: "bash",
-    args: { command: "uname -srm && df -h / | tail -1 && mkdir -p ~/anywhere-demo && ls ~ | head" },
+    args: { command: "uname -srm && df -h / | tail -1 && mkdir -p ~/capydesk-demo && ls ~ | head" },
   },
   {
     note: "写一个笔记文件。",
     tool: "write",
     args: {
-      path: "anywhere-demo/notes.txt",
-      content: "anywhere 演示笔记\n\n- 待办：看 agent 操作桌面\n- 心情：不错\n",
+      path: "capydesk-demo/notes.txt",
+      content: "CapyDesk 演示笔记\n\n- 待办：看 agent 操作桌面\n- 心情：不错\n",
     },
   },
   {
     note: "改一下笔记里的一行，终端里会显示 diff。",
     tool: "edit",
     args: {
-      path: "anywhere-demo/notes.txt",
+      path: "capydesk-demo/notes.txt",
       edits: [{ oldText: "- 待办：看 agent 操作桌面", newText: "- 已完成：看 agent 操作桌面 ✓" }],
     },
   },
   {
     note: "用文件管理器打开这个文件夹。",
     tool: "open_app",
-    args: { command: "thunar ~/anywhere-demo", wait_seconds: 2 },
+    args: { command: "thunar ~/capydesk-demo", wait_seconds: 2 },
   },
   {
     note: "再打开一个终端，演示键盘输入。",
     tool: "open_app",
     args: { command: "xfce4-terminal --title=演示终端 --geometry=70x14+860+520", wait_seconds: 2 },
   },
-  { note: "输入一条命令……", tool: "type_text", args: { text: "cat ~/anywhere-demo/notes.txt" } },
+  { note: "输入一条命令……", tool: "type_text", args: { text: "cat ~/capydesk-demo/notes.txt" } },
   { note: "回车执行。", tool: "press_keys", args: { keys: "Return" } },
   {
     note: "最后右键点一下桌面空白处，看看菜单。",
@@ -90,7 +90,7 @@ const DEMO = [
       "## 演示完成\n\n刚才在桌面上做了这些事：\n\n" +
       "1. 截图查看桌面\n" +
       "2. 在 **Agent 终端** 里查看系统信息\n" +
-      "3. 写入并修改了 `~/anywhere-demo/notes.txt`（终端里能看到 diff）\n" +
+      "3. 写入并修改了 `~/capydesk-demo/notes.txt`（终端里能看到 diff）\n" +
       "4. 用文件管理器打开了文件夹\n" +
       "5. 打开新终端，输入并执行了 `cat` 命令\n" +
       "6. 右键点击桌面并关闭菜单\n\n" +
@@ -196,7 +196,7 @@ function nextStep(messages) {
     }
   } else if (/演示|demo/i.test(prompt)) {
     steps = DEMO;
-  } else if (prompt.includes("anywhere 的自动能力测试")) {
+  } else if (prompt.includes("CapyDesk 的自动能力测试")) {
     steps = capabilityTest(prompt, messages.slice(lastUser + 1));
   } else {
     return { say: HELP_REPLY };
@@ -268,13 +268,13 @@ function replyTool(res, step) {
 // --- install -----------------------------------------------------------------
 
 function install() {
-  const stateDir = path.resolve(process.env.ANYWHERE_STATE_DIR ?? ".anywhere");
+  const stateDir = path.resolve(process.env.CAPYDESK_STATE_DIR ?? ".capydesk");
   // The CapySpark directory; before the server's first start on CapySpark it may still be igor/ or pi/ (moved then).
   const current = path.join(stateDir, "capyspark");
   const legacy = ["igor", "pi"].map((name) => path.join(stateDir, name)).find((dir) => fs.existsSync(dir));
   const fallback = !fs.existsSync(current) && legacy ? legacy : current;
   const dir = path.resolve(
-    opts.dir ?? process.env.ANYWHERE_CAPYSPARK_DIR ?? process.env.ANYWHERE_IGOR_DIR ?? process.env.ANYWHERE_PI_AGENT_DIR ?? fallback,
+    opts.dir ?? process.env.CAPYDESK_CAPYSPARK_DIR ?? fallback,
   );
   fs.mkdirSync(dir, { recursive: true });
   const modelsFile = path.join(dir, "models.json");
@@ -287,7 +287,7 @@ function install() {
   models.providers = {
     ...models.providers,
     mock: {
-      name: "Mock (anywhere)",
+      name: "Mock (CapyDesk)",
       baseUrl: `http://127.0.0.1:${port}/v1`,
       api: "openai-completions",
       apiKey: "mock-key",

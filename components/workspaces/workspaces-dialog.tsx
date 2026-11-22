@@ -81,7 +81,7 @@ export function WorkspacesDialog({
           </>
         }
       >
-        <p className="text-xs text-zinc-500">anywhere 会在服务器的状态目录里新建一个空文件夹。</p>
+        <p className="text-xs text-zinc-500">CapyDesk 会在服务器的状态目录里新建一个空文件夹。</p>
         <Field label="名称"><input className={inputClass} value={view.name} maxLength={WORKSPACE_LIMITS.name} onChange={(e) => setView({ ...view, name: e.target.value })} /></Field>
         <Field label="描述"><input className={inputClass} value={view.description} maxLength={WORKSPACE_LIMITS.description} onChange={(e) => setView({ ...view, description: e.target.value })} /></Field>
       </Modal>
@@ -206,7 +206,7 @@ export function WorkspacesDialog({
       }
     >
       <p className="text-xs leading-relaxed text-zinc-500">
-        工作区是服务器上的文件夹，agent 在里面读写文件。托管工作区由 anywhere 创建；关联工作区是服务器上已有的目录。一个工作区可以给多个 agent 和群组用。
+        工作区是服务器上的文件夹，agent 在里面读写文件。托管工作区由 CapyDesk 创建；关联工作区是服务器上已有的目录。一个工作区可以给多个 agent 和群组用。
       </p>
       <ul className="space-y-2">
         {workspaces.map((workspace) => (
@@ -261,7 +261,7 @@ export function WorkspacesDialog({
             </div>
             {confirmDelete === workspace.id && (
               <p className="mt-1 text-xs text-red-200">
-                {workspace.kind === "managed" ? "里面的文件会移到 .anywhere/trash/。" : "只取消关联，不会动这个目录。"}
+                {workspace.kind === "managed" ? "里面的文件会移到 .capydesk/trash/。" : "只取消关联，不会动这个目录。"}
               </p>
             )}
           </li>

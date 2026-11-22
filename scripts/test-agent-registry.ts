@@ -16,7 +16,7 @@ import { memoryLimits } from "../lib/system/memory";
 const GiB = 1024 ** 3;
 
 function tempState(t: TestContext) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-registry-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-registry-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -108,10 +108,10 @@ test("memory limits scale from a 2 GiB machine and can be overridden", () => {
   assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 5 });
   assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 16, maxDesktops: 8 });
   assert.equal(memoryLimits(0.5 * GiB, {}).maxRunningAgents, 1);
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_RUNNING_AGENTS: "5" }).maxRunningAgents, 5);
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "2" }).maxDesktops, 2);
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "lots" }).maxDesktops, 1, "an invalid value keeps the computed limit");
+  assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "5" }).maxRunningAgents, 5);
+  assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
+  assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_DESKTOPS: "2" }).maxDesktops, 2);
+  assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_DESKTOPS: "lots" }).maxDesktops, 1, "an invalid value keeps the computed limit");
 });
 
 test("registry: agents that exist when it starts get the model gateway too", async (t) => {

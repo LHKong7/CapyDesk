@@ -15,7 +15,7 @@
         "role": "system",
         "content": "",
         "sections": [
-          "anywhere_desktop",
+          "capydesk_desktop",
           "cwd",
           "docs",
           "preamble",
@@ -152,7 +152,7 @@
         "role": "system",
         "content": "",
         "sections": [
-          "anywhere_desktop",
+          "capydesk_desktop",
           "cwd",
           "docs",
           "preamble",
@@ -846,7 +846,7 @@
         "role": "system",
         "content": "",
         "sections": [
-          "anywhere_desktop",
+          "capydesk_desktop",
           "cwd",
           "docs",
           "preamble",

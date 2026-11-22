@@ -1,10 +1,10 @@
-# 设计说明：CapySpark —— anywhere 自研的 agent（替换 pi）
+# 设计说明：CapySpark —— CapyDesk 自研的 agent（替换 pi）
 
-本文设计 anywhere 自己的 agent，名字叫 **CapySpark**：参照 pi 的源码（`@earendil-works/pi-coding-agent` 1.5.2 和它下面的 `pi-agent-core`、`pi-ai`），自己实现 agent loop、工具、技能、MCP、会话、上下文压缩和系统提示词，替换现在作为子进程运行的 pi。已经实现，是默认的引擎；实现和本文原设计不同的地方见文末“实现记录”。
+本文设计 CapyDesk 自己的 agent，名字叫 **CapySpark**：参照 pi 的源码（`@earendil-works/pi-coding-agent` 1.5.2 和它下面的 `pi-agent-core`、`pi-ai`），自己实现 agent loop、工具、技能、MCP、会话、上下文压缩和系统提示词，替换现在作为子进程运行的 pi。已经实现，是默认的引擎；实现和本文原设计不同的地方见文末“实现记录”。
 
 CapySpark 由两部分组成：每个 agent 一个的 CapySpark 进程（下文也叫“运行时”，代码在 `capyspark/`），和全机共用一个的模型网关。所有 agent 已经切换到 CapySpark，pi agent 已经删除（见“实施阶段”和文末“实现记录”）。
 
-CapySpark 原来叫 Igor，后来改名（水豚 capybara 的沉稳，加上 spark 的活力）。只改了名字：`<stateDir>/igor/` 在第一次启动时改名为 `<stateDir>/capyspark/`（见“CapySpark 目录”），`ANYWHERE_IGOR_DIR` 仍然认。下文按现在的名字写。
+CapySpark 原来叫 Igor，后来改名（水豚 capybara 的沉稳，加上 spark 的活力）。只改了名字：`<stateDir>/igor/` 在第一次启动时改名为 `<stateDir>/capyspark/`（见“CapySpark 目录”）。下文按现在的名字写。
 
 相关文档：现有 agent 的设计见 [agent-design.md](agent-design.md)，多 agent 见 [custom-agents-design.md](custom-agents-design.md)，群组和工作区见 [agent-team-design.md](agent-team-design.md)。下文的“现在”指 pi 1.5.2 加 `agent/extension.ts` 的实现。
 
@@ -12,20 +12,20 @@ CapySpark 原来叫 Igor，后来改名（水豚 capybara 的沉稳，加上 spa
 
 ### 现在怎样用 pi
 
-每个 agent 一个 pi 子进程：`pi --mode rpc -e agent/extension.ts --no-approve …`，参数来自 `buildPiArgs`（`lib/agent/profile.ts`），服务器通过 stdin/stdout 上的 JSONL 和它通信（`lib/agent/pi-process.ts`）。anywhere 的所有能力（Agent 终端、桌面工具、审批、工作区边界、群组投递、文件变更记录）都写在扩展里，靠 pi 的扩展钩子挂进去。
+每个 agent 一个 pi 子进程：`pi --mode rpc -e agent/extension.ts --no-approve …`，参数来自 `buildPiArgs`（`lib/agent/profile.ts`），服务器通过 stdin/stdout 上的 JSONL 和它通信（`lib/agent/pi-process.ts`）。CapyDesk 的所有能力（Agent 终端、桌面工具、审批、工作区边界、群组投递、文件变更记录）都写在扩展里，靠 pi 的扩展钩子挂进去。
 
-anywhere 只用到 pi 的 RPC 模式。pi 的交互式终端界面（TUI）、主题、快捷键、包管理器、项目信任、codemode、虚拟模型、HTML 导出、提示模板，都不用，却都在进程里。
+CapyDesk 只用到 pi 的 RPC 模式。pi 的交互式终端界面（TUI）、主题、快捷键、包管理器、项目信任、codemode、虚拟模型、HTML 导出、提示模板，都不用，却都在进程里。
 
 ### 问题
 
 | 问题 | 现在的做法 | 位置 |
 |---|---|---|
-| 服务器和扩展之间没有正式通道 | 审批：`ctx.ui.select` 的标题写成 `anywhere-approval:` + JSON。桌面租约、群消息、文件记录、`check_write`：`ctx.ui.input` 的标题写成 `anywhere-server:` + JSON，服务器拦下来不显示，把 JSON 答复当作输入值返回 | `bridge.ts` `onUIRequest`、`agent/server-channel.ts` |
-| 群消息投递要绕一圈 | 发 RPC `prompt` `/anywhere-group-sync`，扩展的命令再向服务器要消息，用 `sendMessage` 加进会话 | `agent/group.ts`、`bridge.ts` `deliverGroup` |
+| 服务器和扩展之间没有正式通道 | 审批：`ctx.ui.select` 的标题写成 `capydesk-approval:` + JSON。桌面租约、群消息、文件记录、`check_write`：`ctx.ui.input` 的标题写成 `capydesk-server:` + JSON，服务器拦下来不显示，把 JSON 答复当作输入值返回 | `bridge.ts` `onUIRequest`、`agent/server-channel.ts` |
+| 群消息投递要绕一圈 | 发 RPC `prompt` `/capydesk-group-sync`，扩展的命令再向服务器要消息，用 `sendMessage` 加进会话 | `agent/group.ts`、`bridge.ts` `deliverGroup` |
 | 一次运行的结果要自己拼 | 用量：前后两次 `get_session_stats` 相减；成员的回答：`get_last_assistant_text` | `bridge.ts` `reportSettled` |
 | 依赖没有文档的行为 | `get_entries` 当作落盘屏障（只因为 pi 用同步 `appendFileSync`）；审批卡片的参数来自 `tool_execution_start`，依赖它早于 `tool_call` 钩子的对话框；`history-store.ts` 和 `ui-event.ts` 直接解析 pi 1.5.2 的磁盘格式和 RPC 事件 | `history-store.ts`、`bridge.ts` |
 | 升级 pi 有风险 | 版本钉在 1.5.x；每次升级都要重跑 `scripts/verify-pi-team.ts` 并重新核对两处解析 | `CLAUDE.md` |
-| 用户的 pi 配置会被顺带加载 | `<piAgentDir>` 里的 `settings.json`、`AGENTS.md`、`SYSTEM.md`、`skills/`、`mcp.json` 都会生效，anywhere 并不知道 | pi 的资源加载 |
+| 用户的 pi 配置会被顺带加载 | `<piAgentDir>` 里的 `settings.json`、`AGENTS.md`、`SYSTEM.md`、`skills/`、`mcp.json` 都会生效，CapyDesk 并不知道 | pi 的资源加载 |
 | 存储的凭据在 agent 进程里 | pi 进程自己读 `auth.json`，里面的 API Key 和 OAuth token 都在这个跑工具的进程的内存里 | pi 的 `AuthStorage` |
 | 想改的行为改不了 | 截图一直留在上下文里（agent-design.md 的已知限制）；bash 工具只能换 `BashOperations` 后端，输出格式和截断由 pi 决定；`--session` 重启时 pi 用会话头里的 `cwd`，不用启动时的工作目录（未在运行中验证）；有 `--session-dir` 时 `--continue` 只找会话头 `cwd` 等于当前工作目录的会话，主工作区一变，重启服务器后就接不上原来的会话 | — |
 | 内存 | 见下节 | — |
@@ -53,15 +53,15 @@ pi 还会把整个会话的条目留在内存里，包括截图的 base64，所�
 
 ## 目标
 
-- **自己掌握核心**：agent loop、工具、技能、会话文件、上下文压缩、系统提示词都是我们自己的代码，行为可以按 anywhere 的需要改。
+- **自己掌握核心**：agent loop、工具、技能、会话文件、上下文压缩、系统提示词都是我们自己的代码，行为可以按 CapyDesk 的需要改。
 - **厂商兼容和 pi 完全一致**：pi 支持的每个厂商、每种接入方式（API Key、环境变量、云平台凭据、OAuth 订阅登录、`models.json` 自定义端点、本地模型），CapySpark 都支持，而且发给厂商的请求相同，只有客户端标识换成 CapySpark 自己的。做法是直接用 pi 的同一份代码（pi-ai 和 pi 的 `ModelRuntime`），不重写。
 - **对其余部分透明**：浏览器、`transcript.ts`、`ui-event.ts`、`history-store.ts`、会话文件格式、`auth.json` / `models.json` 不变或只做小改。用 pi 时留下的会话可以直接接着用。
 - **正式的双向协议**：审批、桌面租约、群消息、文件记录都是有类型的请求，不再借对话框标题传 JSON。一次运行结束时直接报告用量和最后的回答。
 - **更轻**：每个 agent 的空闲进程目标是 60 MB 以内，模型网关全机一个（原估约 95 MB，实测 125 MB，见“实现记录”）；内存里只留当前上下文需要的图片，不留整个会话的截图。
 - **存储的凭据不进 agent 进程**：`auth.json` 里的 API Key、模型厂商和 MCP 的 OAuth token 只在模型网关里。进程的环境变量照旧完整地传给 agent 和它的终端（包括写在环境变量里的厂商 Key），agent 写的脚本可以照常使用。
 - **可测试**：agent loop 用脚本化的模型做单元测试；同一组场景在 pi 和 CapySpark 上各跑一遍，比较事件序列和会话文件（一致性测试）。
-- **开发完成后一次切换**：开发期间 pi 照常工作，CapySpark 只在设了 `ANYWHERE_ENGINE=capyspark` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 CapySpark，再删除 pi agent（pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量）：两步都已完成。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
-- **读取原来 pi 目录里的用户文件**：`.anywhere/pi/` 改名为 `.anywhere/capyspark/`，其中的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 等由 CapySpark 按 pi 的规则读取（见“CapySpark 目录”）。
+- **开发完成后一次切换**：开发期间 pi 照常工作，CapySpark 只在设了 `CAPYDESK_ENGINE=capyspark` 的服务器上运行（开发和测试用）。全部阶段完成后，所有 agent（包括默认 agent `main`）一起切换到 CapySpark，再删除 pi agent（pi 进程的启动和 RPC 对接、`agent/` 扩展、相关测试和常量）：两步都已完成。pi 的三个库作为依赖保留：pi-ai、pi-coding-agent（只用它的 `ModelRuntime`，为了厂商兼容一致）、pi-mcp（MCP 客户端）。
+- **读取原来 pi 目录里的用户文件**：`.capydesk/pi/` 改名为 `.capydesk/capyspark/`，其中的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 等由 CapySpark 按 pi 的规则读取（见“CapySpark 目录”）。
 
 **不做**：
 
@@ -89,7 +89,7 @@ pi-coding-agent  AgentSession：系统提示词、内置工具、技能、扩展
 | provider、流式、模型目录 | pi-ai | **直接用** | 40 多个 provider 各有细节（思考块签名、缓存、跨模型切换时丢弃思考块、工具调用参数的流式 JSON 修复），自己重写成本最高、收益最低 |
 | 模型配置和凭据 | pi-coding-agent 的 `ModelRuntime`：`auth.json`、`models.json`、OAuth 刷新、远程目录缓存 | **直接用**，放在模型网关进程里 | 这一层决定了“支持哪些厂商、怎样接入”。照抄会和 pi 慢慢走样；用同一份代码，兼容性一致是由构造保证的 |
 | agent loop | pi-agent-core `agent-loop.js`（约 700 行） | **自己写**，事件和语义对齐 | 这是要掌握的核心；对齐语义才能让浏览器和测试不变 |
-| 系统提示词 | 命名的 sections，存在会话的 system 消息里，变化时追加补丁 | **自己写**，同样的机制 | anywhere 的各段提示词本来就是 sections |
+| 系统提示词 | 命名的 sections，存在会话的 system 消息里，变化时追加补丁 | **自己写**，同样的机制 | CapyDesk 的各段提示词本来就是 sections |
 | 内置工具 | read / write / edit / bash / grep / find / ls | **自己写**，参数名、截断上限、输出格式对齐 | 模型的习惯、`boundary.ts`、`tool-meta.ts`、`mock-llm.mjs` 都依赖参数名 |
 | 技能 | Agent Skills 格式，提示词里只列名称和描述，模型用 read 按需加载 | **自己写**，提示词格式一致 | 浏览器识别 `/skill:name` 展开后的格式 |
 | 扩展 | jiti 加载任意 TS，30 多种事件，`ctx.ui` 对话框 | **换成编译进来的模块**加少量钩子 | 不接受用户上传扩展；类型安全；只保留用到的钩子 |
@@ -148,13 +148,13 @@ server.ts
 
 - 生产：`npm run build` 增加一步，用 esbuild（已经随 tsx 安装）把 `capyspark/worker.ts` 和 `capyspark/gateway.ts` 分别打包成 `build/capyspark/worker.mjs`、`build/capyspark/gateway.mjs`，开启摇树。另有 `build/capyspark/image-worker.mjs`：worker 处理图片（用户发来的图片、`read` 读到的图片文件）时开的一次性线程，和 pi 一样，Photon 的 WASM 内存只增不减，放在线程里用完即还。服务器用 `process.execPath` 启动它们。
 - 开发：`node --import tsx capyspark/worker.ts`，省掉打包步骤，内存多占约 60 MB。
-- 和现在的 `ANYWHERE_PI_CLI` 一样，`ANYWHERE_CAPYSPARK_ENTRY`、`ANYWHERE_GATEWAY_ENTRY` 可以指定入口。
+- 和现在的 `CAPYDESK_PI_CLI` 一样，`CAPYDESK_CAPYSPARK_ENTRY`、`CAPYDESK_GATEWAY_ENTRY` 可以指定入口。
 
 ### CapySpark 目录（原 pi 目录）
 
-下文的 `<capySparkDir>` 指 `<stateDir>/capyspark/`，也就是现在的 `<stateDir>/pi/`（`piAgentDir()`）改名后的位置；`ANYWHERE_CAPYSPARK_DIR` 可以指定别的位置，旧的 `ANYWHERE_IGOR_DIR` 和 `ANYWHERE_PI_AGENT_DIR` 仍然认。
+下文的 `<capySparkDir>` 指 `<stateDir>/capyspark/`，也就是现在的 `<stateDir>/pi/`（`piAgentDir()`）改名后的位置；`CAPYDESK_CAPYSPARK_DIR` 可以指定别的位置。
 
-- **改名的时机**：切换到 CapySpark 的那个版本第一次启动时（`server.ts` 调 `migrateCapySparkDir()`），如果 `capyspark/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `capyspark/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → capyspark` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `ANYWHERE_CAPYSPARK_DIR`、`ANYWHERE_IGOR_DIR` 或 `ANYWHERE_PI_AGENT_DIR` 时不动。
+- **改名的时机**：切换到 CapySpark 的那个版本第一次启动时（`server.ts` 调 `migrateCapySparkDir()`），如果 `capyspark/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `capyspark/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → capyspark` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `CAPYDESK_CAPYSPARK_DIR` 时不动。
 - **从 Igor 改名**：运行时从 Igor 改名为 CapySpark 后，第一次启动同样处理：`capyspark/` 不存在而 `igor/` 是目录时，把 `igor/` 改名为 `capyspark/`，留下 `igor → capyspark` 的链接；原来的 `pi → igor` 链接不动，经由它照样能找到。从没跑过 Igor 的状态目录直接把 `pi/` 改名为 `capyspark/`。
 - `main` 的会话在这个目录的 `sessions/` 下，随目录一起移动，切换后直接接续。
 
@@ -349,7 +349,7 @@ loop 本身不知道审批、桌面、群组，只提供这些钩子，由会话
 
 ### 注入消息
 
-pi 的 `sendMessage` 有五种投递方式，anywhere 只用到两种。运行时只提供一个命令：
+pi 的 `sendMessage` 有五种投递方式，CapyDesk 只用到两种。运行时只提供一个命令：
 
 ```ts
 inject { messages: { customType, content, display, details? }[], deliver: "context" | "followUp", budget? }
@@ -362,7 +362,7 @@ inject { messages: { customType, content, display, details? }[], deliver: "conte
 
 （原设计是 `store` / `run` / `steer` 三种；群组只用到“作为背景”和“请它回答”两种，实现时合并成这两种。）
 
-群组投递改成：bridge 从 `GroupManager` 取出成员该收到的消息（就是现在 `group_sync` 返回的内容），直接发 `inject`。不再需要 `/anywhere-group-sync` 命令和扩展里的往返。
+群组投递改成：bridge 从 `GroupManager` 取出成员该收到的消息（就是现在 `group_sync` 返回的内容），直接发 `inject`。不再需要 `/capydesk-group-sync` 命令和扩展里的往返。
 
 ### 运行报告
 
@@ -388,7 +388,7 @@ pi 的厂商兼容分两层，两层都直接复用：
 - **pi-ai**：每个厂商的线路协议（`anthropic-messages`、`openai-completions`、`openai-responses`、`google-generative-ai`、`google-vertex`、`bedrock-converse-stream`、`mistral-conversations`、`azure-openai-responses`、`openai-codex-responses`、`pi-messages`）、内置模型目录、各厂商自己的鉴权（环境变量、云平台凭据链、OAuth 登录和刷新）、跨厂商切换时的消息转换、可重试错误和上下文溢出的判断、用量和费用计算。
 - **pi-coding-agent 的 `ModelRuntime`**（包的公开导出，`scripts/test-providers.ts` 已经在用）：在 pi-ai 之上读 `auth.json` 和 `models.json`，组合出最终的 provider 和模型列表，带锁刷新 OAuth token，缓存远程模型目录。它实现了 pi-ai 的 `Models` 接口，pi 自己的每次模型调用都经过它（`sdk.js` 里的 `modelRuntime.streamSimple`）。
 
-模型网关就是一个跑着 `ModelRuntime` 的进程，配置目录是 `<capySparkDir>`（开发期间就是 `.anywhere/pi/`），和现在的 pi 进程读同一组文件。所以：
+模型网关就是一个跑着 `ModelRuntime` 的进程，配置目录是 `<capySparkDir>`（开发期间就是 `.capydesk/pi/`），和现在的 pi 进程读同一组文件。所以：
 
 - 兼容性和 pi 一致是**由构造保证**的，不靠逐条对照；升级 pi 包时一起升级。
 - 开发期间 pi 进程和网关可以并存：网关接管设置页面以后，`auth.json` 的所有写入都经过 pi 的 `AuthStorage`，pi 进程和网关用同一个文件锁（现在 `lib/agent/settings.ts` 是不加锁直接写的）。网关在界面上完成的 OAuth 登录，现有的 pi agent 也立即能用。
@@ -412,7 +412,7 @@ pi 的厂商兼容分两层，两层都直接复用：
 | API Key | `auth.json` 的 `{ type: "api_key", key, env? }`；厂商环境变量；`models.json` 里的 `apiKey`。优先级：运行时 Key、`auth.json`、`models.json`、环境变量 | 同一份代码，同样的优先级 |
 | 附加配置 | 凭据里的 `env` 对象，优先于进程环境：Cloudflare 的 `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_GATEWAY_ID`，Azure 的 `AZURE_OPENAI_BASE_URL` / `AZURE_OPENAI_RESOURCE_NAME` / `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` / `AZURE_OPENAI_API_VERSION` 等 | 同上；界面通过厂商自己的设置流程填写（见“界面”） |
 | 云平台凭据 | Bedrock：`AWS_PROFILE`、访问密钥、`AWS_BEARER_TOKEN_BEDROCK`、ECS 任务角色、IRSA；Vertex：API Key，或 gcloud ADC 加项目和区域，或服务账号文件；Anthropic：工作负载身份联合 | 同一份代码，网关用它们调用模型；这些环境变量照旧也传给 agent 进程 |
-| OAuth 订阅登录 | pi-ai 里各厂商自己的登录流程：Anthropic（Claude Pro/Max）、GitHub Copilot、OpenAI（ChatGPT 订阅）、OpenAI Codex（ChatGPT Plus/Pro）、OpenRouter、xAI、Kimi Code、Meta、Radius；token 存在 `auth.json`，过期前在文件锁下刷新 | 同一份代码；登录在网页上完成（见“界面”）。pi 在 RPC 模式下没有 `/login`，anywhere 现在只能用 API Key，这是新增的能力 |
+| OAuth 订阅登录 | pi-ai 里各厂商自己的登录流程：Anthropic（Claude Pro/Max）、GitHub Copilot、OpenAI（ChatGPT 订阅）、OpenAI Codex（ChatGPT Plus/Pro）、OpenRouter、xAI、Kimi Code、Meta、Radius；token 存在 `auth.json`，过期前在文件锁下刷新 | 同一份代码；登录在网页上完成（见“界面”）。pi 在 RPC 模式下没有 `/login`，CapyDesk 现在只能用 API Key，这是新增的能力 |
 | `!command` 凭据 | `auth.json` 的 `key` 和 `models.json` 的 `apiKey` / 请求头可以写 `!命令`，由 pi 进程执行 | 同样支持，由网关执行。网页仍然拒绝写入 `!` 开头的值（和现在一样），只有手工编辑文件才能用 |
 | `models.json` | 完整的格式：自定义 provider（任一种 API）、只改 `baseUrl` 走代理、`headers`、`authHeader`、`compat` 的全部字段、`modelOverrides`、`inputLimits`、`promptCache`、`samplingParams` / `samplingParamsByThinkingLevel`、`thinkingLevelMap`、分档价格、`oauth: "radius"`；`$NAME` 插值；宽松解析 | 同一份代码（`ModelConfig`）。界面的简单表单只覆盖常见情况，另提供按 pi 的 `schemas/models.schema.json` 校验的 JSON 编辑；`ModelRuntime.getError()` 报告的组合错误显示在界面上 |
 | 本地模型 | Ollama、LM Studio、vLLM、SGLang 走 `models.json`；llama.cpp 路由由 pi 的内置扩展注册 provider（`LLAMA_BASE_URL`，默认 `http://127.0.0.1:8080`） | `models.json` 部分同一份代码。llama.cpp 的 provider 在 pi 的扩展里，没有公开导出，要移植 `extensions/llama/provider.js` 和列模型的客户端（约 300 行），用 `registerNativeProvider` 注册；`/llama` 的加载、卸载、下载模型界面不做 |
@@ -437,7 +437,7 @@ pi 每次调用模型时传给 `streamSimple` 的参数（`sdk.js` 的 `buildReq
 | `maxRetryDelayMs` | `retry.provider.maxRetryDelayMs`，默认 60000 |
 | `maxRetries`、`websocketConnectTimeoutMs`、`thinkingBudgets` | 对应的设置，没有时不传（pi-ai 的默认值） |
 | `cacheRetention` | 不传（pi-ai 的默认值），和 pi 相同 |
-| `identity` | CapySpark 自己的：`{ userAgent: { custom: "CapySpark/<anywhere 的版本> (<平台>; <运行环境>; <架构>)" }, attribution: null }`。User-Agent 的格式照 pi-ai 的 `detailed`，只把名字和版本换成 CapySpark 的；Bedrock 上它接在 AWS SDK 的 User-Agent 后面。不带署名头：署名需要一个公开网址（OpenRouter 用它当 `HTTP-Referer`），CapySpark 没有，所以不发 |
+| `identity` | CapySpark 自己的：`{ userAgent: { custom: "CapySpark/<CapyDesk 的版本> (<平台>; <运行环境>; <架构>)" }, attribution: null }`。User-Agent 的格式照 pi-ai 的 `detailed`，只把名字和版本换成 CapySpark 的；Bedrock 上它接在 AWS SDK 的 User-Agent 后面。不带署名头：署名需要一个公开网址（OpenRouter 用它当 `HTTP-Referer`），CapySpark 没有，所以不发 |
 
 厂商的 OAuth 登录（`ModelRuntime.login`）传 `LoginOptions.agentName: "CapySpark"`；需要安装标识的流程（`getDeviceId`，例如 OpenAI）用 CapySpark 第一次需要时生成、存在 `<capySparkDir>/device-id` 里的随机 id，以后一直用它。
 | `signal` | 运行时取消时发 `llm.cancel`，网关中止对应请求 |
@@ -596,7 +596,7 @@ interface TerminalBackend {
 - **询问用户**：`host.request({ kind: "permission", toolCallId, toolName, args, reason: "approval" | "boundary" | "app", title, choices })`，答复 `{ choice: "allow" | "allow_session" | "deny" }`。服务器按 `reason` 画审批卡片，不再解析标题里的 JSON。
 - **“本次会话都允许”**：记在内存里，新会话时清空，和现在一样。
 - **审查模型**：提示词和现在相同（英文），输入是工具调用和用户最近的请求，输出 `{"decision","reason"}`；审查本身失败时转为询问用户。
-- **记录**：每个决定写成会话里的 `custom` 条目，`customType: "anywhere-review"`，数据 `{ toolCallId, toolName, mode, decision, reason? }`，和现在相同，所以 `history-store.ts` 和 bridge 画标签的代码不用改。写入后发 `entry_appended`。
+- **记录**：每个决定写成会话里的 `custom` 条目，`customType: "capydesk-review"`，数据 `{ toolCallId, toolName, mode, decision, reason? }`，和现在相同，所以 `history-store.ts` 和 bridge 画标签的代码不用改。写入后发 `entry_appended`。
 - 被拒绝的调用返回错误结果，理由加上“换一种做法或询问用户”的提示。
 
 ## 系统提示词（`capyspark/prompt.ts`）
@@ -611,16 +611,16 @@ interface TerminalBackend {
 
 | 顺序 | 段 | 内容 | 来源 |
 |---|---|---|---|
-| 1 | `preamble` | CapySpark 的开场白（英文），以 “You are CapySpark, an agent running inside anywhere …” 开头：你在一台 Ubuntu 机器上替用户完成任务，可以用终端和图形界面。`<capySparkDir>/SYSTEM.md` 存在时用它代替 | CapySpark |
+| 1 | `preamble` | CapySpark 的开场白（英文），以 “You are CapySpark, an agent running inside CapyDesk …” 开头：你在一台 Ubuntu 机器上替用户完成任务，可以用终端和图形界面。`<capySparkDir>/SYSTEM.md` 存在时用它代替 | CapySpark |
 | 2 | `tools` | 每个工具的 `promptSnippet` | 工具定义 |
 | 3 | `rules` | 只有 bash 没有 grep / find / ls 时提示用 bash 做文件操作；各工具的 `promptGuidelines`；“Be concise”“Show file paths clearly” | 工具定义 |
 | 4 | `addendum` | agent 的指令（追加模式）；没有时用 `<capySparkDir>/APPEND_SYSTEM.md` | profile、CapySpark 目录 |
 | 5 | `project_context` | 上下文文件：先是 `<capySparkDir>` 里的，再从根目录到工作目录，每层取第一个存在的 `AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD`，包成 `<project_instructions path="…">` | `contextFiles` 打开时 |
 | 6 | `skills` | 见“技能” | 技能 |
 | 7 | `mcp_servers` | 工具需要按需加载的 MCP 服务器，各一行说明（见“MCP”） | 模块 mcp |
-| 8 | `anywhere_workspaces` | 工作区和边界说明 | 模块 workspaces |
-| 9 | `anywhere_desktop` | 桌面操作指南 | 模块 desktop |
-| 10 | `anywhere_group` | 群组上下文（`lib/group/prompt.ts`） | 模块 group |
+| 8 | `capydesk_workspaces` | 工作区和边界说明 | 模块 workspaces |
+| 9 | `capydesk_desktop` | 桌面操作指南 | 模块 desktop |
+| 10 | `capydesk_group` | 群组上下文（`lib/group/prompt.ts`） | 模块 group |
 | 11 | `cwd` | 工作目录 | CapySpark |
 
 - 除 `preamble` 外每段包在 `<段名>…</段名>` 里，段之间空一行。
@@ -870,7 +870,7 @@ stdin / stdout 上的 JSONL，只按 LF 分行（JSON 字符串里可能有 U+20
 | `init` | `config: CapySparkConfig` | 状态 | 启动后的第一条命令，见下节 |
 | `configure` | `config` 的部分字段 | 状态 | 运行中可改的配置，下一轮生效 |
 | `prompt` | `message`、`images?`、`streamingBehavior?`、`budget?` | `disposition` | 同 pi，多了 `budget` |
-| `inject` | `messages`、`deliver`（`context` / `followUp`）、`budget?` | — | 代替 `/anywhere-group-sync` |
+| `inject` | `messages`、`deliver`（`context` / `followUp`）、`budget?` | — | 代替 `/capydesk-group-sync` |
 | `abort` | — | — | 等完全停下才答复 |
 | `clear_queue` | — | — | |
 | `new_session` | — | 状态 | |
@@ -899,13 +899,13 @@ type HostReply = { choice } | { server: ServerReply } | { value?, confirmed? } |
 ```
 
 - 原设计把每种服务器请求拆成单独的 `kind`（`desktop.acquire`、`files.read`……）。实现时保留了扩展已经在用的 `ServerRequest` / `ServerReply`（`approval-shared.ts`），包在一个 `server` 类里：registry 的 `serverRequest` 对两个引擎是同一段代码，CapySpark 的桌面、文件记录和群组模块发的请求和扩展完全相同。
-- `group_sync` 保留：bridge 投递群消息时先用它取出等待的消息，再发 `inject`（pi 仍走 `/anywhere-group-sync`）。
+- `group_sync` 保留：bridge 投递群消息时先用它取出等待的消息，再发 `inject`（pi 仍走 `/capydesk-group-sync`）。
 - 运行被中止时，运行时对所有未答复的请求发 `host_cancel`；服务器收起对应的审批卡片、退出桌面排队。反过来，服务器在接管桌面、重启时也可以取消请求，运行时把它当作拒绝。
 - `ui.notify` 之类只是显示一条提示的，作为事件发出，不需要答复。
 
 ### CapySparkConfig
 
-现在 agent 的配置分散在 pi 的命令行参数和十几个 `ANYWHERE_*` 环境变量里。运行时改为一个对象，由纯函数 `buildCapySparkConfig(profile, paths, launch)` 生成（放在 `lib/agent/profile.ts`，和 `buildPiArgs` 并列，同样用单元测试钉住 `main` 的路径）：
+现在 agent 的配置分散在 pi 的命令行参数和十几个 `CAPYDESK_*` 环境变量里。运行时改为一个对象，由纯函数 `buildCapySparkConfig(profile, paths, launch)` 生成（放在 `lib/agent/profile.ts`，和 `buildPiArgs` 并列，同样用单元测试钉住 `main` 的路径）：
 
 ```ts
 interface CapySparkConfig {
@@ -933,7 +933,7 @@ interface CapySparkConfig {
 ```
 
 - 通过 `init` 命令传入，不写临时文件，也没有环境变量长度的问题。
-- `DISPLAY` 和 UTF-8 locale 仍然通过进程环境传（xdotool、ImageMagick、终端需要）；其余 `ANYWHERE_*` 变量运行时不读。
+- `DISPLAY` 和 UTF-8 locale 仍然通过进程环境传（xdotool、ImageMagick、终端需要）；其余 `CAPYDESK_*` 变量运行时不读。
 - CapySpark 进程的环境和现在给 pi 的相同：服务器的完整环境（去掉 `NODE_ENV`，加上 `DISPLAY` 和 UTF-8 locale），Agent 终端的 tmux 会话也用它启动。按已确定的决定，写在环境变量里的厂商 Key 和云凭据变量不去掉，agent 写的脚本可以照常使用；只有 `auth.json` 和 OAuth token 不进 CapySpark 进程（它们只在网关里）。
 - `configure` 可以改：模型、思考级别、指令、工具、技能、上下文文件、群组上下文、MCP 服务器选择、轮数上限。只有改变进程环境或沙箱挂载的项（桌面、工作区、边界）仍要重启。`needsRestart` 相应缩小。
 
@@ -944,9 +944,9 @@ interface CapySparkConfig {
 - **`AgentProcess` 接口**：`start()`、`request(command)`、`onEvent`、`onHostRequest`、`stop()`。
 - **`PiProcess` 先适配到这个接口**（只在开发期间存在）：在它内部把 `extension_ui_request` 的标题前缀解析成 `HostRequest`，把 `get_session_stats` 相减和 `get_last_assistant_text` 拼成 `RunReport`。这样 bridge 只认一套接口，开发期间两个引擎走同一条代码路径，切换时删掉 `PiProcess` 就行，bridge 不用再改。
 - **`CapySparkProcess`**：启动 `build/capyspark/worker.mjs`，等 `ready`，发 `init`。停止方式和现在一样：关 stdin，SIGTERM，3 秒后 SIGKILL。
-- **`AgentBridge`**：按服务器的 `ANYWHERE_ENGINE` 选择进程（`agentEngine()`：默认 CapySpark，`pi` 切回 pi），所有 agent 用同一个引擎；删除 pi 时这个变量一起删除。群组投递改为 `inject`；审批卡片由 `HostRequest` 生成。transcript、history 刷新、图片投影不变。
+- **`AgentBridge`**：按服务器的 `CAPYDESK_ENGINE` 选择进程（`agentEngine()`：默认 CapySpark，`pi` 切回 pi），所有 agent 用同一个引擎；删除 pi 时这个变量一起删除。群组投递改为 `inject`；审批卡片由 `HostRequest` 生成。transcript、history 刷新、图片投影不变。
 - **`AgentProfile`** 增加 `limits?: { maxTurnsPerRun?: number }` 和 `mcp?: { servers?: string[] }`，`normalizeProfile` 校验（轮数是 1 到 10000 的整数）；agent 设置界面加“每次运行最多轮数（留空不限）”和 MCP 服务器选择。不加引擎字段：引擎是全局的，切换时一起换。
-- **状态目录**：`piAgentDir()` 改名为 `capySparkDir()`，读 `ANYWHERE_CAPYSPARK_DIR`（兼容 `ANYWHERE_PI_AGENT_DIR`）；切换版本第一次启动时把 `pi/` 改名为 `capyspark/`（见“CapySpark 目录”）。
+- **状态目录**：`piAgentDir()` 改名为 `capySparkDir()`，读 `CAPYDESK_CAPYSPARK_DIR`；切换版本第一次启动时把 `pi/` 改名为 `capyspark/`（见“CapySpark 目录”）。
 - **内存估算**：`memoryBudget()` 按引擎给出：CapySpark 每个 agent 160 MiB（空闲实测约 60 MB，加上上下文、工具输出和图片），`base` 加 128 MiB 给网关；pi 仍是 300 MiB。MCP 子进程没有单独估算，由启动前对可用内存的检查（`hasRoomFor`）覆盖。
 - **界面文案**：设置页里提到 pi 的说明（“pi 默认的工作方式说明”“pi 的技能目录”）在切换时改成 CapySpark。README、`CLAUDE.md`、`AGENTS.md` 和 `docs/` 里关于 pi 的说明同时更新。
 
@@ -960,7 +960,7 @@ interface CapySparkConfig {
 | 会话层 | 自动重试（次数、间隔、失败回复被隐藏）；溢出后压缩重试一次；`inject` 三种投递在空闲和运行中的行为；运行报告的用量含被中止的回复 |
 | 工具 | edit 的精确 / 模糊 / 多处 / 重叠 / 无变化；read 的分页和图片；bash 直接后端的截断、退出码、超时、中止；grep / find 的 Node 后备实现和 `rg` / `fd` 输出一致 |
 | 会话文件 | 运行时写的文件用 `history-store.ts` 读出预期内容；pi 写的会话（fixtures）能接续；`context_edit` 和压缩后的上下文重建；父条目先于子条目 |
-| 提示词和技能 | 各段顺序；替换模式保留 anywhere 段；技能段格式和 `/skill:` 展开与 pi 逐字相同 |
+| 提示词和技能 | 各段顺序；替换模式保留 CapyDesk 段；技能段格式和 `/skill:` 展开与 pi 逐字相同 |
 | 配置 | `buildCapySparkConfig` 对 `main` 的路径和默认值（对应 `test-agent-profile.ts` 对 `buildPiArgs` 的要求） |
 | 一致性 | `scripts/conformance-capyspark.ts`：同一组 `PLAN:` 场景（`mock-llm.mjs`）分别用 pi 和 CapySpark 跑，把 `toUiEvent` 之后的事件和会话条目去掉 id、时间、耗时后比较；已知差异列在白名单里。pi 的结果在 R0 录下来存为测试数据，删除 pi 之后仍然拿它比较 |
 | 厂商请求一致 | `scripts/capture-llm.mjs` 记录收到的 HTTP 请求，并按 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种 API 各回一个最小的合法流。`models.json` 里给每种 API 配一个指向它的 provider，同一段带工具调用、图片、思考级别的对话分别经 pi 和“运行时 + 网关”发送，比较请求体和请求头（去掉 id、时间，以及 User-Agent 和署名头）。这一项确认思考参数、缓存和会话亲和字段、工具声明、system 消息的合并方式、图片缩放都和 pi 一样；另外检查 User-Agent 是 CapySpark 的、没有署名头 |
@@ -977,10 +977,10 @@ interface CapySparkConfig {
 | R0 准备 | `capyspark-protocol.ts`；`AgentProcess` 接口，`PiProcess` 适配成 `HostRequest` 和 `RunReport`；一致性测试框架，先录下 pi 的结果；技能目录的边界修正 | 现有测试全过；bridge 不再解析标题前缀 |
 | R1 网关 | `gateway.ts`（`ModelRuntime`、HTTP 代理和超时设置、llama.cpp provider）、`ModelGatewayProcess`、网关协议；设置页面改为网关驱动：厂商列表、API Key 和附加配置、OAuth 登录；`get_available_models` 改问网关 | 网页上能完成一个 OAuth 登录（例如 GitHub Copilot 的设备码）和一个带附加配置的 Key（例如 Cloudflare）；现有的 pi agent 直接用上这些凭据；网关列出的可用模型和 pi 的 `get_available_models` 相同 |
 | R2 内核 | loop、会话层、`llm.ts`、会话文件、系统提示词（含 CapySpark 目录里的 `AGENTS.md` / `SYSTEM.md` / `APPEND_SYSTEM.md`）、技能、read / write / edit / ls / grep / find、bash 直接后端、轮数上限；用进程内的网关实现（`fauxProvider`）在测试进程里跑 | `test:capyspark` 覆盖“测试”表的前五行 |
-| R3 进程 | `worker.ts`、打包、`CapySparkProcess`、`ANYWHERE_ENGINE` 开关；运行时连接网关；tmux 终端后端；权限管线（边界、审批、审查模型）；自动重试；压缩；图片缩放；`settings.json` 的读取；实测内存 | 厂商请求一致性测试通过；在 `ANYWHERE_ENGINE=capyspark` 的服务器上，一个没有桌面的 agent 能完成 mock 场景和真实模型的任务 |
-| R4 模块 | 桌面工具和租约、工作区文件记录和 `check_write`、群组 `inject`、运行预算（含网关里的群组预算）、截图裁剪、`configure`；agent 设置里的轮数上限 | 一致性测试除白名单外全部一致；在 `ANYWHERE_ENGINE=capyspark` 下，桌面、群组、工作区、审批的完整流程都能走通 |
+| R3 进程 | `worker.ts`、打包、`CapySparkProcess`、`CAPYDESK_ENGINE` 开关；运行时连接网关；tmux 终端后端；权限管线（边界、审批、审查模型）；自动重试；压缩；图片缩放；`settings.json` 的读取；实测内存 | 厂商请求一致性测试通过；在 `CAPYDESK_ENGINE=capyspark` 的服务器上，一个没有桌面的 agent 能完成 mock 场景和真实模型的任务 |
+| R4 模块 | 桌面工具和租约、工作区文件记录和 `check_write`、群组 `inject`、运行预算（含网关里的群组预算）、截图裁剪、`configure`；agent 设置里的轮数上限 | 一致性测试除白名单外全部一致；在 `CAPYDESK_ENGINE=capyspark` 下，桌面、群组、工作区、审批的完整流程都能走通 |
 | R5 MCP | `modules/mcp.ts`（配置、连接、沙箱里的 stdio 服务器、四种暴露方式、`tool_search`、资源工具、截断、审批）；网关的 `mcp.*` 请求和 OAuth 登录；“MCP 服务器”设置页和 agent 的服务器选择 | 用 `mcp.json` 配一个 stdio 服务器（在沙箱里运行）和一个要 OAuth 的 HTTP 服务器，`direct`、`deferred`（含 `codemode`）、`hidden` 和资源工具都能用；在 pi 里登录过的服务器不用重新登录 |
-| R6 切换，删除 pi agent | 一个版本里同时完成：所有 agent（包括 `main` 和群成员）改用 CapySpark；`pi/` 改名为 `capyspark/`；删除 `agent/`、`PiProcess` 和 `pi-process.ts`、`buildPiArgs`、`ANYWHERE_PI_CLI`、`ANYWHERE_ENGINE`、标题前缀常量、`verify-pi-team.ts`，`test-agent-profile.ts` 里钉 pi 参数的部分换成钉 `CapySparkConfig`；界面文案和文档里的 pi 改成 CapySpark；`typebox` 加为直接依赖（现在是被 pi 间接带进来的） | 全部测试通过；已有的会话（`main`、其他 agent、群成员）切换后直接接续；代码里不再有启动 pi 进程的路径。pi-ai、pi-coding-agent（`ModelRuntime`）、pi-mcp 作为库保留 |
+| R6 切换，删除 pi agent | 一个版本里同时完成：所有 agent（包括 `main` 和群成员）改用 CapySpark；`pi/` 改名为 `capyspark/`；删除 `agent/`、`PiProcess` 和 `pi-process.ts`、`buildPiArgs`、`CAPYDESK_PI_CLI`、`CAPYDESK_ENGINE`、标题前缀常量、`verify-pi-team.ts`，`test-agent-profile.ts` 里钉 pi 参数的部分换成钉 `CapySparkConfig`；界面文案和文档里的 pi 改成 CapySpark；`typebox` 加为直接依赖（现在是被 pi 间接带进来的） | 全部测试通过；已有的会话（`main`、其他 agent、群成员）切换后直接接续；代码里不再有启动 pi 进程的路径。pi-ai、pi-coding-agent（`ModelRuntime`）、pi-mcp 作为库保留 |
 | R7 改进 | 图片移出会话文件；按需再考虑其他 | — |
 
 R1 不依赖 CapySpark 本身，先做的好处是：OAuth 订阅登录、完整的厂商设置马上对现有的 pi agent 生效，网关也在真实使用中先跑稳。R2 到 R5 期间 pi 照常给用户用，CapySpark 只在开发和测试的服务器上运行。
@@ -996,7 +996,7 @@ R1 不依赖 CapySpark 本身，先做的好处是：OAuth 订阅登录、完整
 - **pi 没有导出的部分要移植**：HTTP 代理和超时设置（约 30 行）、llama.cpp provider（约 300 行）。升级 pi 时对照它们的源码检查一遍，这两处写进升级清单。
 - **会话格式由我们维护**：以后 pi 改格式不再影响我们，但我们的改动要同时改 `history-store.ts`。格式的子集在本文“会话文件”一节写明，测试里交叉验证读写两边。
 - **开发期间两套引擎并存**：bridge 先统一到 `AgentProcess` 接口（R0），把差异关在两个进程类里；切换时只删 `PiProcess`。
-- **一次切换没有灰度**：所有 agent 在同一个版本里换引擎。对策：R3 起在 `ANYWHERE_ENGINE=capyspark` 的服务器上长期试用；切换前一致性测试和厂商请求一致性测试必须全部通过；改名时留一个 `pi → capyspark` 的符号链接，需要回退到旧版本时，旧版本仍能找到配置和会话（会话格式本来就相同），之后的版本再删掉这个链接。
+- **一次切换没有灰度**：所有 agent 在同一个版本里换引擎。对策：R3 起在 `CAPYDESK_ENGINE=capyspark` 的服务器上长期试用；切换前一致性测试和厂商请求一致性测试必须全部通过；改名时留一个 `pi → capyspark` 的符号链接，需要回退到旧版本时，旧版本仍能找到配置和会话（会话格式本来就相同），之后的版本再删掉这个链接。
 - **MCP 的编排是重写的**：协议层由 pi-mcp 负责，但配置合并、暴露方式、`tool_search`、资源工具这一层是照 pi 的行为重写的，可能有细节不同。对策：按 pi 的 `docs/mcp.md` 逐条写测试；有差别的地方（`codemode` 当 `deferred`、OAuth 客户端标识、延迟启动和空闲停止）在本文写明。
 - **订阅服务可能只认已知的客户端**：客户端标识换成了 CapySpark 的（见“请求参数”），有的 OAuth 订阅服务也许会拒绝不认识的客户端名。对策：R1 里对每个 OAuth 厂商（Claude Pro/Max、ChatGPT、Codex、Copilot、OpenRouter、xAI、Kimi Code、Meta、Radius）用 CapySpark 的标识各走一遍登录和一次请求，结果记在本文；被拒绝的厂商再单独讨论。GitHub Copilot 和 Anthropic OAuth 由 pi-ai 发它们要求的固定标识，不受影响。
 - **MCP 服务器的内存**：stdio 服务器每个 agent 各起一份，agent 多时可能比 CapySpark 进程本身还占内存。缓解办法见“MCP”的“内存”一节；registry 把它们算进 agent 的内存估算，机器满时照样排队或停掉空闲 agent。
@@ -1004,7 +1004,7 @@ R1 不依赖 CapySpark 本身，先做的好处是：OAuth 订阅登录、完整
 ## 已确定的决定
 
 1. **名字**：新的 agent 叫 CapySpark。代码目录 `capyspark/`，状态目录 `<stateDir>/capyspark/`，开场白以 “You are CapySpark” 开头，界面文案里的 pi 改成 CapySpark。
-2. **原 pi 目录里的用户文件照样读**：`.anywhere/pi/` 改名为 `.anywhere/capyspark/`，`AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 按 pi 的规则读取（见“CapySpark 目录”）；扩展、提示模板、主题不读。
+2. **原 pi 目录里的用户文件照样读**：`.capydesk/pi/` 改名为 `.capydesk/capyspark/`，`AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`skills/`、`mcp.json`、`settings.json` 按 pi 的规则读取（见“CapySpark 目录”）；扩展、提示模板、主题不读。
 3. **做 MCP**：放在 R5，见“MCP”。
 4. **开发完成后一次切换**：开发期间 pi 照常工作；全部阶段完成后所有 agent 一起切到 CapySpark（R6）。pi agent 在应用层对照全部一致之后删除。pi-ai、pi-coding-agent 的 `ModelRuntime` 和 pi-mcp 作为库保留，为了厂商兼容一致。
 5. **每次运行的轮数上限**：默认不限，是 agent 的参数，用户在 agent 设置里自己填（`profile.limits.maxTurnsPerRun`）。
@@ -1027,7 +1027,7 @@ R1 不依赖 CapySpark 本身，先做的好处是：OAuth 订阅登录、完整
 | R3 进程 | 完成（`worker.ts`、esbuild 打包到 `build/capyspark/`、权限管线、终端后端、重试、压缩、图片缩放） |
 | R4 模块 | 完成（桌面、工作区、群组 `inject`、运行预算、截图裁剪） |
 | R5 MCP | 完成 |
-| R6 切换，删除 pi agent | 完成：CapySpark 是唯一的引擎，`pi/` 改名为 `capyspark/`；`agent/` 扩展、`PiProcess`、`buildPiArgs`、`ANYWHERE_ENGINE`、`ANYWHERE_PI_CLI`、标题前缀常量、`verify-pi-team.ts` 已删除，CapySpark 还在用的 `agent/` 代码移到了 `capyspark/`（`x11.ts`、`terminal.ts`、`terminal-runner.sh`、`workspace-guide.ts`）。`typebox` 不需要直接依赖（CapySpark 不直接用它） |
+| R6 切换，删除 pi agent | 完成：CapySpark 是唯一的引擎，`pi/` 改名为 `capyspark/`；`agent/` 扩展、`PiProcess`、`buildPiArgs`、`CAPYDESK_ENGINE`、`CAPYDESK_PI_CLI`、标题前缀常量、`verify-pi-team.ts` 已删除，CapySpark 还在用的 `agent/` 代码移到了 `capyspark/`（`x11.ts`、`terminal.ts`、`terminal-runner.sh`、`workspace-guide.ts`）。`typebox` 不需要直接依赖（CapySpark 不直接用它） |
 | R7 改进 | 未开始 |
 
 ### 和原设计不同的地方
@@ -1099,7 +1099,7 @@ R1 不依赖 CapySpark 本身，先做的好处是：OAuth 订阅登录、完整
 3. **提示模板**：pi 会展开 `<agentDir>/prompts/*.md`（`/名字 参数`），CapySpark 补上了（`capyspark/prompt-templates.ts`，参数规则和 pi 一致，用 pi 的编译文件对照测试）。
 4. **关掉图片缩放时**，pi 仍把 BMP 等格式转成 PNG，CapySpark 补上了（`read` 工具也按这个设置）。
 
-另外确认了一点：anywhere 一直用 `--no-approve` 启动 pi，所以 pi 从来不读工作区自己的 `.pi/`（设置、技能、模板、`SYSTEM.md`）和 `.agents/skills`，也不会问是否信任这个文件夹。CapySpark 和它一样不读；对照测试里 pi 的会话也按这个方式建。
+另外确认了一点：CapyDesk 一直用 `--no-approve` 启动 pi，所以 pi 从来不读工作区自己的 `.pi/`（设置、技能、模板、`SYSTEM.md`）和 `.agents/skills`，也不会问是否信任这个文件夹。CapySpark 和它一样不读；对照测试里 pi 的会话也按这个方式建。
 
-删除 pi 时，`agent/` 里 CapySpark 还在用的代码移到 `capyspark/`；扩展本身（`extension.ts`、`approval.ts`、`group.ts`、`tools.ts`、两个服务器通道）、`PiProcess`、`buildPiArgs`、`agentEnv`、`loadedSkillDirs`、`ANYWHERE_ENGINE`、对话框标题前缀、`dialog` 类主机请求、pi 的内存预算都删除；原来测试扩展的用例（从环境变量读边界、`open_app` 的会话允许）改成测 CapySpark 的 `capyspark/sandbox.ts` 和 `permission` 模块。录制的对照数据（厂商请求、事件和会话、应用场景）不能再重新录制，以后改动时手工核对后更新。
+删除 pi 时，`agent/` 里 CapySpark 还在用的代码移到 `capyspark/`；扩展本身（`extension.ts`、`approval.ts`、`group.ts`、`tools.ts`、两个服务器通道）、`PiProcess`、`buildPiArgs`、`agentEnv`、`loadedSkillDirs`、`CAPYDESK_ENGINE`、对话框标题前缀、`dialog` 类主机请求、pi 的内存预算都删除；原来测试扩展的用例（从环境变量读边界、`open_app` 的会话允许）改成测 CapySpark 的 `capyspark/sandbox.ts` 和 `permission` 模块。录制的对照数据（厂商请求、事件和会话、应用场景）不能再重新录制，以后改动时手工核对后更新。
 

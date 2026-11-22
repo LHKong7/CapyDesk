@@ -5,7 +5,7 @@
  */
 
 /** Custom session entry CapySpark's permission module appends for every approval decision. */
-export const REVIEW_ENTRY_TYPE = "anywhere-review";
+export const REVIEW_ENTRY_TYPE = "capydesk-review";
 
 /** What an agent asks the server about the shared desktop (lib/desktop/lease.ts answers). */
 export type DesktopRequest =
@@ -58,5 +58,5 @@ export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest;
 export type ServerReply = DesktopReply | GroupReply | ActivityReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
-export const GROUP_MESSAGE_TYPE = "anywhere-group";
+export const GROUP_MESSAGE_TYPE = "capydesk-group";
 

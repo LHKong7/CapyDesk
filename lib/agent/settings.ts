@@ -1,6 +1,6 @@
 /**
  * Persistent agent settings (server-only). Stored next to the desktop state
- * in `.anywhere/`, so every project keeps its own agent configuration.
+ * in `.capydesk/`, so every project keeps its own agent configuration.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -32,15 +32,14 @@ export function agentSettingsPath(stateDir = resolveStateDir()): string {
 /**
  * The CapySpark directory (docs/agent-runtime-design.md, "CapySpark 目录"): auth.json,
  * models.json, settings.json, AGENTS.md, skills/, mcp.json and main's
- * sessions. Project-local by default; ANYWHERE_CAPYSPARK_DIR (or the older
- * ANYWHERE_IGOR_DIR and ANYWHERE_PI_AGENT_DIR) moves it.
+ * sessions. Project-local by default; CAPYDESK_CAPYSPARK_DIR moves it.
  */
 export function capySparkDir(stateDir = resolveStateDir()): string {
   return path.resolve(/*turbopackIgnore: true*/ configuredCapySparkDir() ?? path.join(stateDir, "capyspark"));
 }
 
 function configuredCapySparkDir(): string | undefined {
-  return process.env.ANYWHERE_CAPYSPARK_DIR || process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR || undefined;
+  return process.env.CAPYDESK_CAPYSPARK_DIR || undefined;
 }
 
 /** The directory's earlier names, newest first: the runtime was Igor, and before that pi. */
@@ -120,7 +119,7 @@ export function writeAgentSettings(
 }
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const NO_AUTH_KEY = "anywhere-local-no-auth";
+const NO_AUTH_KEY = "capydesk-local-no-auth";
 type JsonObject = Record<string, unknown>;
 
 function isObject(value: unknown): value is JsonObject {

@@ -174,7 +174,7 @@ export function ApiKeyForm({
               />
             </label>
             <p className="text-xs leading-relaxed text-zinc-500">
-              地址需能从部署服务器访问；localhost 指部署 Anywhere 的服务器。
+              地址需能从部署服务器访问；localhost 指部署 CapyDesk 的服务器。
             </p>
             <label className="block space-y-1">
               <span className="text-xs text-zinc-300">接口协议</span>

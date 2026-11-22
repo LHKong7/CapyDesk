@@ -62,7 +62,7 @@ export interface AgentProfile {
   /**
    * Where the agent works: its primary workspace (the working directory) and
    * extra ones, read-only or writable. Without it the agent works in the
-   * home workspace (ANYWHERE_AGENT_CWD or the home directory).
+   * home workspace (CAPYDESK_AGENT_CWD or the home directory).
    */
   workspaces?: AgentWorkspaces;
   /** Working directory from before workspaces existed; turned into a workspace when the server starts. */

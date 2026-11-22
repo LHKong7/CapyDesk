@@ -66,7 +66,7 @@ function socketPath(stateDir: string): string {
   const preferred = path.join(stateDir, "run", "gateway.sock");
   if (Buffer.byteLength(preferred) < 100) return preferred;
   const hash = createHash("sha256").update(path.resolve(stateDir)).digest("hex").slice(0, 12);
-  return path.join(os.tmpdir(), `anywhere-${process.getuid?.() ?? "u"}-${hash}`, "gateway.sock");
+  return path.join(os.tmpdir(), `capydesk-${process.getuid?.() ?? "u"}-${hash}`, "gateway.sock");
 }
 
 /** The first wait before restarting an exited gateway, the longest, and how long it must run to count as stable. */

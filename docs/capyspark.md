@@ -4,16 +4,16 @@
 
 [Mascot, PNGs and ASCII brand assets](brand/README.md)
 
-CapySpark is anywhere's agent runtime: the program that runs each chat agent, talks to the model, runs tools and keeps the conversation on disk. This document describes how it works as built. The design and the reasoning behind it (why a runtime of our own, what was ported from pi and why, the phases) are in Chinese in [`agent-runtime-design.md`](agent-runtime-design.md). Where the two disagree, the code and this document are current.
+CapySpark is CapyDesk's agent runtime: the program that runs each chat agent, talks to the model, runs tools and keeps the conversation on disk. This document describes how it works as built. The design and the reasoning behind it (why a runtime of our own, what was ported from pi and why, the phases) are in Chinese in [`agent-runtime-design.md`](agent-runtime-design.md). Where the two disagree, the code and this document are current.
 
 CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent` 1.5.2, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
 - **pi-ai**: the provider layer and message types.
 - **pi-coding-agent**: its `ModelRuntime`, used in the model gateway for credentials, `models.json` and remote catalogs.
 - **pi-mcp**: the MCP client.
 
-The pi agent itself is no longer used anywhere.
+The pi agent itself is no longer used CapyDesk.
 
-CapySpark was called Igor until it was renamed (capybaras keep calm, sparks bring the energy). Only the name changed: the directory `<stateDir>/igor/` is moved on the first start (below), and `ANYWHERE_IGOR_DIR` still works.
+CapySpark was called Igor until it was renamed (capybaras keep calm, sparks bring the energy). Only the name changed: the directory `<stateDir>/igor/` is moved on the first start (below).
 
 ## Contents
 
@@ -76,7 +76,7 @@ CapySpark was called Igor until it was renamed (capybaras keep calm, sparks brin
 |---|---|
 | `NODE_ENV=production` and `build/capyspark/*.mjs` exist | the esbuild bundles from `npm run build` (`scripts/build-capyspark.mjs`, npm packages external) |
 | development (sources present) | `capyspark/worker.ts` / `capyspark/gateway.ts` through tsx's loader (by absolute URL, since the worker runs in the agent's working directory) |
-| `ANYWHERE_CAPYSPARK_ENTRY` / `ANYWHERE_GATEWAY_ENTRY` set | that file (`.ts` gets the tsx loader) |
+| `CAPYDESK_CAPYSPARK_ENTRY` / `CAPYDESK_GATEWAY_ENTRY` set | that file (`.ts` gets the tsx loader) |
 
 A running process keeps the code it started with. After changing `capyspark/*`, restart the agent; after changing the gateway, restart the server.
 
@@ -195,7 +195,7 @@ A worker asks the server with `host_request` and waits for `host_response`. A `h
 | `contextFiles` | Load `AGENTS.md`/`CLAUDE.md` files |
 | `mcp` | `{servers?}`; undefined means every enabled server |
 | `limits` | `{maxTurnsPerRun?}`; no limit by default |
-| `selfTest?` | An agent test's instance (`lib/agent/agent-test.ts`): the worker wraps the gateway in a `ScriptedGateway` (`capyspark/script-model.ts`), which adds the scripted model `anywhere-test/script` (it replays the latest user message's `PLAN: [...]`, no network, no tokens); every other model still goes to the gateway |
+| `selfTest?` | An agent test's instance (`lib/agent/agent-test.ts`): the worker wraps the gateway in a `ScriptedGateway` (`capyspark/script-model.ts`), which adds the scripted model `capydesk-test/script` (it replays the latest user message's `PLAN: [...]`, no network, no tokens); every other model still goes to the gateway |
 
 ## The agent loop
 
@@ -306,15 +306,15 @@ Sections, in order:
 | `tools` | Each active tool's `promptSnippet` |
 | `rules` | Each tool's `promptGuidelines`, plus pi's general rules |
 | `addendum` | The profile's `append` instructions, or `APPEND_SYSTEM.md` |
-| `project_context` | Context files: the CapySpark directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off. For a managed workspace (inside the state directory) the search stops below the state directory, so the folders around it (e.g. the anywhere checkout) are not read |
+| `project_context` | Context files: the CapySpark directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off. For a managed workspace (inside the state directory) the search stops below the state directory, so the folders around it (e.g. the CapyDesk checkout) are not read |
 | `skills` | Each skill's name, description and location (when `read` or `bash` is active) |
 | `cwd` | The working directory |
 | `mcp_servers` | MCP module: connected servers and how to reach their tools |
-| `anywhere_group` | Group module: the group's context from the server (`group_context`), member instances only |
-| `anywhere_workspaces` | Workspaces module: the workspaces and boundary (`capyspark/workspace-guide.ts`); left out for the plain home setup |
-| `anywhere_desktop` | Desktop module: the desktop guide, or the no-desktop guide |
+| `capydesk_group` | Group module: the group's context from the server (`group_context`), member instances only |
+| `capydesk_workspaces` | Workspaces module: the workspaces and boundary (`capyspark/workspace-guide.ts`); left out for the plain home setup |
+| `capydesk_desktop` | Desktop module: the desktop guide, or the no-desktop guide |
 
-Every section except the preamble is wrapped in `<name>…</name>`. As in pi run with `--no-approve` (how anywhere ran it), a workspace's own `.pi/` settings, prompts and `.agents/skills` are not read.
+Every section except the preamble is wrapped in `<name>…</name>`. As in pi run with `--no-approve` (how CapyDesk ran it), a workspace's own `.pi/` settings, prompts and `.agents/skills` are not read.
 
 ## Tools
 
@@ -419,7 +419,7 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 **/tmp.** In the sandbox, commands see the agent's `tmp` as `/tmp`, and long outputs are saved there under that name. A file tool given a `/tmp/…` path that exists only in the agent's `tmp` opens it there; other `/tmp` paths keep meaning the real `/tmp`.
 
 **Known limits** (deliberate for now):
-- The sandbox shares the host's network, so a command can reach the anywhere server on 127.0.0.1 and the X display.
+- The sandbox shares the host's network, so a command can reach the CapyDesk server on 127.0.0.1 and the X display.
 - Processes a command starts in the background outlive it; they are not in a PID namespace of their own.
 - Credential variables in the server's environment reach the agents' commands (by choice: they are not stripped).
 
@@ -427,7 +427,7 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 
 `capyspark/terminal.ts` with `capyspark/terminal-runner.sh`; the backend of the `bash` tool.
 
-- **tmux session.** Commands run in a tmux session (socket `paths.tmuxSocket`, `anywhere-agent` for `main`). It is shown as the "Agent Terminal" window on the agent's desktop, so the user watches each command run. Agents without a desktop get no window.
+- **tmux session.** Commands run in a tmux session (socket `paths.tmuxSocket`, `capydesk-agent` for `main`). It is shown as the "Agent Terminal" window on the agent's desktop, so the user watches each command run. Agents without a desktop get no window.
 - **Jobs.** Each command is a job file in `terminalDir`, handed to the runner through a FIFO.
   - The job runs in a session (process group) of its own, its output going to `<job>.out`, which `tail` shows in the window. A command is done when its shell exits, whatever it leaves in the background (`npm run dev &`).
   - The runner then writes the exit code and, for writable workspaces other than home, the files changed, created or deleted (`<job>.changed`: `find -newer` plus a before/after listing, so `mv` and `tar x` count; at most 200, skipping `.git`, `node_modules` and the like). The worker reports them with `files_changed`.
@@ -440,16 +440,16 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 
 ## Modules
 
-`capyspark/modules/`. Modules are what anywhere's pi extension used to do, compiled in. `worker.ts` loads them in this order:
+`capyspark/modules/`. Modules are what CapyDesk's pi extension used to do, compiled in. `worker.ts` loads them in this order:
 
 | Module | Does |
 |---|---|
 | `permission` | The permission pipeline above |
 | `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
 | `mcp` | MCP servers, their tools, `tool_search`, the resource tools, the `mcp_servers` section |
-| `group` | The `anywhere_group` section (member instances only) |
-| `workspaces` | The `anywhere_workspaces` section |
-| `desktop` | The desktop tools and the `anywhere_desktop` section |
+| `group` | The `capydesk_group` section (member instances only) |
+| `workspaces` | The `capydesk_workspaces` section |
+| `desktop` | The desktop tools and the `capydesk_desktop` section |
 
 A module (`CapySparkModule`, `capyspark/modules/types.ts`) may implement these hooks:
 - `tools()`: asked before every request;
@@ -544,7 +544,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 
 ### The CapySpark directory
 
-The CapySpark directory is `<stateDir>/capyspark/` (`capySparkDir()` in `lib/agent/settings.ts`; `ANYWHERE_CAPYSPARK_DIR` or the older `ANYWHERE_IGOR_DIR` and `ANYWHERE_PI_AGENT_DIR` override). The first start after a rename moves the older directory here: Igor's `<stateDir>/igor/`, or pi's `<stateDir>/pi/` on a state directory that never ran Igor. It is one rename, sessions included, and a link with the old name stays (`igor → capyspark`; an older `pi → igor` link keeps working through it) (`migrateCapySparkDir`).
+The CapySpark directory is `<stateDir>/capyspark/` (`capySparkDir()` in `lib/agent/settings.ts`; `CAPYDESK_CAPYSPARK_DIR` overrides). The first start after a rename moves the older directory here: Igor's `<stateDir>/igor/`, or pi's `<stateDir>/pi/` on a state directory that never ran Igor. It is one rename, sessions included, and a link with the old name stays (`igor → capyspark`; an older `pi → igor` link keeps working through it) (`migrateCapySparkDir`).
 
 | File | Read by | Content |
 |---|---|---|
@@ -580,16 +580,16 @@ Per-agent locations come from `agentPaths` and `memberPaths` in `lib/agent/profi
 | Settings (approval mode, profile) | `agent.json` | `agents/<id>/agent.json` | the agent's |
 | Sessions | `capyspark/sessions/--<cwd>--/` | `agents/<id>/sessions/` | `groups/<g>/members/<id>/sessions/` |
 | Agent Terminal jobs | `agent-terminal/` | `agents/<id>/agent-terminal/` | under the member directory |
-| tmux socket | `anywhere-agent` | `anywhere-agent-<id>` | `anywhere-agent-g-<g>-<id>` |
+| tmux socket | `capydesk-agent` | `capydesk-agent-<id>` | `capydesk-agent-g-<g>-<id>` |
 | Instructions, sandbox `tmp/` and `home/` | `agents/main/` | `agents/<id>/` | `groups/<g>/members/<id>/` |
 
 ### Environment variables
 
 | Variable | Effect |
 |---|---|
-| `ANYWHERE_CAPYSPARK_DIR` (`ANYWHERE_IGOR_DIR`, `ANYWHERE_PI_AGENT_DIR`) | The CapySpark directory |
-| `ANYWHERE_CAPYSPARK_ENTRY`, `ANYWHERE_GATEWAY_ENTRY` | Run another worker or gateway file |
-| `ANYWHERE_AGENT_CWD` | The home workspace (default: the home directory) |
+| `CAPYDESK_CAPYSPARK_DIR` | The CapySpark directory |
+| `CAPYDESK_CAPYSPARK_ENTRY`, `CAPYDESK_GATEWAY_ENTRY` | Run another worker or gateway file |
+| `CAPYDESK_AGENT_CWD` | The home workspace (default: the home directory) |
 | `CAPYSPARK_OFFLINE` | No remote catalog fetches (pi's `PI_OFFLINE`) |
 | `CAPYSPARK_NO_RG=1`, `CAPYSPARK_NO_FD=1` | `grep`/`find` use their built-in fallbacks instead of rg/fd |
 | `LLAMA_BASE_URL` | The llama.cpp provider's server |
