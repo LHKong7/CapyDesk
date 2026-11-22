@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import {
   agentPaths,
-  buildIgorConfig,
+  buildCapySparkConfig,
   defaultAgentProfile,
   isAgentId,
   terminalTitle,
@@ -18,24 +18,24 @@ import { isKnownDesktopId } from "../lib/desktop/pool";
 import { requestedDesktop } from "../lib/desktop/vnc-proxy";
 
 const STATE = "/srv/anywhere/.anywhere";
-const IGOR = `${STATE}/igor`;
+const CAPYSPARK = `${STATE}/capyspark`;
 const SKILLS = `${STATE}/skills`;
 const CWD = "/home/user";
 
-/** The configuration Igor gets for this profile, as the bridge builds it. */
+/** The configuration CapySpark gets for this profile, as the bridge builds it. */
 function config(profile: AgentProfile, sessionFile?: string) {
-  return buildIgorConfig({
+  return buildCapySparkConfig({
     profile,
     paths: agentPaths(STATE, profile.id),
     stateDir: STATE,
-    igorDir: IGOR,
+    capySparkDir: CAPYSPARK,
     skillsDir: SKILLS,
     cwd: CWD,
     workspaces: [],
     sandbox: true,
     sessionFile,
     gateway: { socket: "/run/gateway.sock", token: "t" },
-    terminalRunner: "/srv/anywhere/igor/terminal-runner.sh",
+    terminalRunner: "/srv/anywhere/capyspark/terminal-runner.sh",
   });
 }
 
@@ -54,8 +54,8 @@ test("the default agent keeps every pre-existing location", () => {
 
 test("the default agent continues its sessions where pi kept them, with every default", () => {
   const main = config(defaultAgentProfile());
-  // pi's layout: <igorDir>/sessions/--<cwd>--, so the conversations pi wrote continue.
-  assert.equal(main.paths.sessionDir, `${IGOR}/sessions/--home-user--`);
+  // pi's layout: <capySparkDir>/sessions/--<cwd>--, so the conversations pi wrote continue.
+  assert.equal(main.paths.sessionDir, `${CAPYSPARK}/sessions/--home-user--`);
   assert.deepEqual(main.session, { mode: "continue" });
   assert.deepEqual(config(defaultAgentProfile(), "/s/1.jsonl").session, { mode: "open", file: "/s/1.jsonl" });
   assert.equal(main.paths.settingsFile, `${STATE}/agent.json`);
@@ -105,8 +105,8 @@ test("instructions are appended to or replace the base prompt; blank ones are no
   assert.equal(config({ id: "dev", name: "dev", instructions: { mode: "replace", text: "  \n" } }).instructions, undefined);
 });
 
-test("tool presets: what Igor gives the model for each (pi's --tools rules)", async () => {
-  const { selectTools } = await import("../igor/session");
+test("tool presets: what CapySpark gives the model for each (pi's --tools rules)", async () => {
+  const { selectTools } = await import("../capyspark/session");
   const all = ["read", "bash", "edit", "write", "grep", "find", "ls", "screenshot", "click", "mcp__docs__search"].map((name) => ({ name }) as never);
   const names = (profile: Partial<AgentProfile>) => selectTools(all, config({ id: "dev", name: "dev", ...profile }).tools).map((tool) => (tool as { name: string }).name);
   assert.equal(names({ tools: { preset: "full" } }).length, all.length);

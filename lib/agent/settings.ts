@@ -30,43 +30,54 @@ export function agentSettingsPath(stateDir = resolveStateDir()): string {
 }
 
 /**
- * The Igor directory (docs/agent-runtime-design.md, "Igor 目录"): auth.json,
+ * The CapySpark directory (docs/agent-runtime-design.md, "CapySpark 目录"): auth.json,
  * models.json, settings.json, AGENTS.md, skills/, mcp.json and main's
- * sessions. Project-local by default; ANYWHERE_IGOR_DIR (or the older
- * ANYWHERE_PI_AGENT_DIR) moves it.
+ * sessions. Project-local by default; ANYWHERE_CAPYSPARK_DIR (or the older
+ * ANYWHERE_IGOR_DIR and ANYWHERE_PI_AGENT_DIR) moves it.
  */
-export function igorDir(stateDir = resolveStateDir()): string {
-  const configured = process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR;
-  return path.resolve(/*turbopackIgnore: true*/ configured ?? path.join(stateDir, "igor"));
+export function capySparkDir(stateDir = resolveStateDir()): string {
+  return path.resolve(/*turbopackIgnore: true*/ configuredCapySparkDir() ?? path.join(stateDir, "capyspark"));
 }
 
+function configuredCapySparkDir(): string | undefined {
+  return process.env.ANYWHERE_CAPYSPARK_DIR || process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR || undefined;
+}
+
+/** The directory's earlier names, newest first: the runtime was Igor, and before that pi. */
+const LEGACY_DIR_NAMES = ["igor", "pi"] as const;
 
 /**
- * The first start after the switch to Igor: `<stateDir>/pi/` becomes
- * `<stateDir>/igor/` (one rename, sessions included), and a `pi → igor`
- * link stays so an older version still finds its files. Nothing happens
- * when the directory is configured, already moved, or never existed.
- * Returns whether it moved.
+ * The first start after a rename of the runtime: the directory an earlier
+ * version used (`<stateDir>/igor/`, or `<stateDir>/pi/` from before Igor)
+ * becomes `<stateDir>/capyspark/` (one rename, sessions included), and a
+ * link with the old name stays, so an older version still finds its files
+ * and paths saved under the old name still resolve. An older link
+ * (`pi → igor`) keeps working through it. Nothing happens when the
+ * directory is configured, already moved, or never existed. Returns the
+ * name it moved from, or null.
  */
-export function migrateIgorDir(stateDir = resolveStateDir()): boolean {
-  if (process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR) return false;
-  const oldDir = path.join(stateDir, "pi");
-  const newDir = path.join(stateDir, "igor");
-  if (fs.existsSync(newDir)) return false;
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(oldDir);
-  } catch {
-    return false;
+export function migrateCapySparkDir(stateDir = resolveStateDir()): string | null {
+  if (configuredCapySparkDir()) return null;
+  const newDir = path.join(stateDir, "capyspark");
+  if (fs.existsSync(newDir)) return null;
+  for (const name of LEGACY_DIR_NAMES) {
+    const oldDir = path.join(stateDir, name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(oldDir);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory()) continue; // a link (pi → igor) or a stray file
+    fs.renameSync(oldDir, newDir);
+    try {
+      fs.symlinkSync("capyspark", oldDir, "dir");
+    } catch {
+      // The link only helps going back to an older version.
+    }
+    return name;
   }
-  if (!stat.isDirectory()) return false;
-  fs.renameSync(oldDir, newDir);
-  try {
-    fs.symlinkSync("igor", oldDir, "dir");
-  } catch {
-    // The link only helps going back to an older version.
-  }
-  return true;
+  return null;
 }
 
 function readSettingsObject(file: string): Record<string, unknown> {
@@ -170,7 +181,7 @@ function literalApiKey(key: string) {
 export function saveApiKey(provider: string, key: string, stateDir = resolveStateDir()) {
   validateProvider(provider);
   const literal = literalApiKey(key);
-  const file = path.join(igorDir(stateDir), "auth.json");
+  const file = path.join(capySparkDir(stateDir), "auth.json");
   const auth = readJsonObject(file);
   const previous = isObject(auth[provider]) && auth[provider].type === "api_key" ? auth[provider] : {};
   auth[provider] = { ...previous, type: "api_key", key: literal };
@@ -219,7 +230,7 @@ function normalizeCustomConfig(input: CustomProviderConfig): CustomProviderConfi
 /** Public configuration only: never return keys, headers, or arbitrary model fields to the browser. */
 export function readCustomProviders(stateDir = resolveStateDir()): CustomProviderConfig[] {
   try {
-    const dir = igorDir(stateDir);
+    const dir = capySparkDir(stateDir);
     const config = readJsonObject(path.join(dir, "models.json"));
     const auth = readJsonObject(path.join(dir, "auth.json"));
     if (!isObject(config.providers)) return [];
@@ -261,7 +272,7 @@ export function readCustomProviders(stateDir = resolveStateDir()): CustomProvide
 export function saveCustomProvider(input: CustomProviderInput, stateDir = resolveStateDir()): CustomProviderConfig {
   const { key, ...publicInput } = input;
   const config = normalizeCustomConfig(publicInput);
-  const dir = igorDir(stateDir);
+  const dir = capySparkDir(stateDir);
   const modelsFile = path.join(dir, "models.json");
   const authFile = path.join(dir, "auth.json");
   const models = readJsonObject(modelsFile);

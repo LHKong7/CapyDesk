@@ -9,14 +9,14 @@
  *                                              │  the bridge asks (group_sync)
  *                                              ▼
  *                                         sync(member)
- *                                              │  Igor `inject` (anywhere-group), then the prompt
+ *                                              │  CapySpark `inject` (anywhere-group), then the prompt
  *   member settles ─▶ onSettled() ─▶ group message ─▶ @mentions ─▶ trigger(…)
  *
  * Only the user's own messages reach a member as user messages; everything
  * other members say arrives as `anywhere-group` custom messages, which the
  * member's instructions mark as information, not instructions (docs: "安全").
  */
-import type { RunBudget } from "../agent/igor-protocol";
+import type { RunBudget } from "../agent/capyspark-protocol";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
 import type { AgentProfile } from "../agent/agent-config";
@@ -660,7 +660,7 @@ export class GroupManager {
   }
 
   /**
-   * What is left of the round's budget for a run starting now (Igor ends the
+   * What is left of the round's budget for a run starting now (CapySpark ends the
    * run after the turn that reaches it). Undefined without a budget.
    */
   private remainingBudget(state: GroupState, round: Round | undefined): RunBudget | undefined {

@@ -9,6 +9,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
+import Image from "next/image";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agents";
@@ -441,7 +442,16 @@ function Welcome({ onPick, disabled, hasDesktop }: {
   hasDesktop: boolean;
 }) {
   return (
-    <div className="mx-auto max-w-sm pt-10 text-center">
+    <div className="mx-auto max-w-sm pt-4 text-center">
+      <Image
+        src="/brand/capyspark-mascot.png"
+        alt="CapySpark 水豚，头顶两簇微亮的火花，正抬爪打招呼"
+        width={192}
+        height={128}
+        sizes="192px"
+        className="mx-auto mb-2 h-32 w-48 object-contain"
+      />
+      <p className="mb-2 text-xs font-semibold tracking-wide text-amber-300">CapySpark</p>
       <h2 className="text-lg font-semibold text-zinc-100">想让 Agent 做什么？</h2>
       <p className="mt-2 text-sm leading-relaxed text-zinc-400">
         {hasDesktop

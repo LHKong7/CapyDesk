@@ -67,7 +67,7 @@ export function ApiKeyForm({
             <Plug className="size-4 text-sky-400" /> MCP 服务器
           </div>
           <p className="text-xs leading-relaxed text-zinc-400">
-            MCP 服务器给使用 Igor 运行时的 agent 提供更多工具，所有 agent 共用这份配置；每个 agent 用哪些，在它的设置里选。登录凭据只保存在服务器上。
+            MCP 服务器给使用 CapySpark 运行时的 agent 提供更多工具，所有 agent 共用这份配置；每个 agent 用哪些，在它的设置里选。登录凭据只保存在服务器上。
           </p>
         </>
       ) : (

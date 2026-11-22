@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * A model endpoint that records requests, for checking that Igor sends model
+ * A model endpoint that records requests, for checking that CapySpark sends model
  * vendors the same HTTP requests as pi (docs/agent-runtime-design.md, "测试",
- * "厂商请求一致"; scripts/test-igor-requests.ts).
+ * "厂商请求一致"; scripts/test-capyspark-requests.ts).
  *
  * It records every request (method, path, headers, parsed JSON body) and
  * answers with a minimal valid stream in the request's API, picked by path:

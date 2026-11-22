@@ -4,9 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "node scripts/build-igor.mjs && next build",
+    "build": "node scripts/build-capyspark.mjs && next build",
     "build:low-memory": "node scripts/build-low-memory.mjs",
-    "build:igor": "node scripts/build-igor.mjs",
+    "build:capyspark": "node scripts/build-capyspark.mjs",
     "start": "NODE_ENV=production node --import tsx server.ts",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
@@ -20,7 +20,8 @@
     "desktop:status": "tsx cli/anywhere.ts status",
     "desktop:doctor": "tsx cli/anywhere.ts doctor",
     "mock:llm": "node scripts/mock-llm.mjs",
-    "test:igor": "node --import tsx --test scripts/test-igor-*.ts igor/*.test.ts",
+    "agent:test": "tsx scripts/agent-test.ts",
+    "test:capyspark": "node --import tsx --test scripts/test-capyspark-*.ts capyspark/*.test.ts",
     "test:app": "node --import tsx scripts/e2e-app.ts"
   },
   "dependencies": {

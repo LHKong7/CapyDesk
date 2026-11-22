@@ -1,5 +1,5 @@
 /**
- * Workspaces shared by the browser, the server and Igor: the
+ * Workspaces shared by the browser, the server and CapySpark: the
  * types, id rules and validation. Client-safe: no imports.
  *
  * A workspace is a named folder on the server where agents work. anywhere
@@ -68,7 +68,7 @@ export interface WorkspaceSummary extends WorkspaceInfo {
   usedBy: { kind: "agent" | "group"; id: string; name: string; access: WorkspaceAccess }[];
 }
 
-/** A workspace as one agent sees it when its process starts (IgorConfig.workspaces). */
+/** A workspace as one agent sees it when its process starts (CapySparkConfig.workspaces). */
 export interface LaunchWorkspace {
   id: string;
   name: string;

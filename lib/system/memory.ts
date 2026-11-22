@@ -13,7 +13,7 @@ import os from "node:os";
 const MiB = 1024 * 1024;
 
 export interface MemoryBudget {
-  /** Operating system, the Next server and the default desktop (and Igor's model gateway). */
+  /** Operating system, the Next server and the default desktop (and CapySpark's model gateway). */
   base: number;
   /** One agent process. */
   agent: number;
@@ -24,7 +24,7 @@ export interface MemoryBudget {
 }
 
 /**
- * The budgets (docs/agent-runtime-design.md, "实测内存"): an idle Igor process
+ * The budgets (docs/agent-runtime-design.md, "实测内存"): an idle CapySpark process
  * measured about 60 MB, and it keeps only the images the model still sees;
  * the one model gateway, about 125 MB, counts in `base`.
  */

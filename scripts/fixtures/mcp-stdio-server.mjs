@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * A tiny MCP server over stdio for scripts/test-igor-mcp.ts. Tools:
+ * A tiny MCP server over stdio for scripts/test-capyspark-mcp.ts. Tools:
  * `echo` (also sends a log notification), `env` (FIXTURE_VALUE), `cwd`,
  * `roots` (asks the client for its roots). Environment:
  *   MCP_FIXTURE_PID_FILE   write "<pid> <child pid>" here (a `sleep` child shows the process group is stopped)

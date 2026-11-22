@@ -5,27 +5,27 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { AgentTerminal } from "../igor/terminal";
-import { workspaceGuide } from "../igor/workspace-guide";
-import type { IgorConfig, HostReply, HostRequest } from "../lib/agent/igor-protocol";
+import { AgentTerminal } from "../capyspark/terminal";
+import { workspaceGuide } from "../capyspark/workspace-guide";
+import type { CapySparkConfig, HostReply, HostRequest } from "../lib/agent/capyspark-protocol";
 import { normalizeProfile } from "../lib/agent/agent-config";
 import { checkCommand, checkFileTool, checkOpenApp, displayPath, simpleProgram, zoneOf, type BoundaryRules } from "../lib/workspace/boundary";
 import { sandboxArgs, sandboxAvailable, type SandboxSpec } from "../lib/workspace/sandbox";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-// igor/ is an ES module package; the CommonJS test loads it with import().
-const igorSandbox = () => import("../igor/sandbox");
-const igorPermission = () => import("../igor/modules/permission");
+// capyspark/ is an ES module package; the CommonJS test loads it with import().
+const capySparkSandbox = () => import("../capyspark/sandbox");
+const capySparkPermission = () => import("../capyspark/modules/permission");
 
-/** An Igor configuration with this boundary (only what the boundary code reads). */
-function igorConfig(state: string, workspaces: IgorConfig["workspaces"], mode: BoundaryRules["mode"], settingsFile = path.join(state, "agent.json")): IgorConfig {
+/** A CapySpark configuration with this boundary (only what the boundary code reads). */
+function capySparkConfig(state: string, workspaces: CapySparkConfig["workspaces"], mode: BoundaryRules["mode"], settingsFile = path.join(state, "agent.json")): CapySparkConfig {
   return {
-    paths: { stateDir: state, igorDir: path.join(state, "igor"), settingsFile, tmp: path.join(state, "agents", "a", "tmp"), home: path.join(state, "agents", "a", "home") },
+    paths: { stateDir: state, capySparkDir: path.join(state, "capyspark"), settingsFile, tmp: path.join(state, "agents", "a", "tmp"), home: path.join(state, "agents", "a", "home") },
     workspaces,
     boundary: { mode, allowedApps: [], sandbox: true },
     skills: { dirs: [], installed: false },
     cwd: workspaces[0]?.path ?? state,
-  } as unknown as IgorConfig;
+  } as unknown as CapySparkConfig;
 }
 
 function temp(t: TestContext) {
@@ -128,11 +128,11 @@ test("profiles: boundary is validated; off is the default and isn't stored", () 
   assert.throws(() => normalizeProfile({ name: "a", boundary: "loose" }, "a"));
 });
 
-test("Igor takes its boundary from its configuration; the prompt explains it", async (t) => {
+test("CapySpark takes its boundary from its configuration; the prompt explains it", async (t) => {
   const { state, managed } = layout(t, "confirm");
-  const { boundaryRules, sandboxSpec } = await igorSandbox();
+  const { boundaryRules, sandboxSpec } = await capySparkSandbox();
   const workspace = { id: "ws-1", name: "报告", path: managed, access: "write" as const, primary: true };
-  const config = igorConfig(state, [workspace], "strict");
+  const config = capySparkConfig(state, [workspace], "strict");
   const rules = boundaryRules(config);
   assert.equal(rules.mode, "strict");
   assert.equal(rules.stateDir, state);
@@ -143,7 +143,7 @@ test("Igor takes its boundary from its configuration; the prompt explains it", a
   const guide = workspaceGuide([workspace], "strict", true)!;
   assert.match(guide, /Boundary \(strict\)/);
   assert.match(guide, /sandbox/);
-  assert.equal(sandboxSpec(igorConfig(state, [workspace], "off")), null, "no boundary, no sandbox");
+  assert.equal(sandboxSpec(capySparkConfig(state, [workspace], "off")), null, "no boundary, no sandbox");
 });
 
 test("sandbox arguments: hide first, then mount back, shallow to deep", () => {
@@ -192,7 +192,7 @@ test("a sandboxed command in the Agent Terminal: workspaces writable, state dire
     homeDir: path.join(state, "agents", "a", "home"),
     workspaces: [{ path: managed, access: "write" as const }, { path: path.join(home, "docs"), access: "read" as const }],
   };
-  const terminal = new AgentTerminal(jobs, path.join(import.meta.dirname, "..", "igor", "terminal-runner.sh"), {
+  const terminal = new AgentTerminal(jobs, path.join(import.meta.dirname, "..", "capyspark", "terminal-runner.sh"), {
     socket, window: false, sandbox: (job) => sandboxArgs(spec, job),
   });
   const run = async (command: string) => {
@@ -231,8 +231,8 @@ test("open_app: listed apps skip the boundary's ask for plain commands only; the
   assert.deepEqual(normalizeProfile({ name: "a", allowedApps: [" firefox ", "thunar", "firefox"] }, "a").allowedApps, ["firefox", "thunar"]);
   assert.throws(() => normalizeProfile({ name: "a", allowedApps: ["firefox; rm"] }, "a"), /只填程序名/);
 
-  // Through Igor's permission module, in 完全放行 mode: asked once, then allowed for the session.
-  const { permissionModule } = await igorPermission();
+  // Through CapySpark's permission module, in 完全放行 mode: asked once, then allowed for the session.
+  const { permissionModule } = await capySparkPermission();
   const settings = path.join(managed, "agent.json");
   fs.writeFileSync(settings, JSON.stringify({ approvalMode: "auto" }));
   const asked: HostRequest[] = [];
@@ -243,7 +243,7 @@ test("open_app: listed apps skip the boundary's ask for plain commands only; the
     },
     server: async <T,>(_request: unknown, fallback: T) => fallback,
   };
-  const config = igorConfig(rules.stateDir, [{ id: "ws-1", name: "报告", path: managed, access: "write", primary: true }], "confirm", settings);
+  const config = capySparkConfig(rules.stateDir, [{ id: "ws-1", name: "报告", path: managed, access: "write", primary: true }], "confirm", settings);
   const session = { id: "s", messages: [], appendCustomEntry() {}, complete: async () => "", notify() {} };
   const mod = permissionModule({ config, host, session, log() {} } as never, { rules, sandbox: true });
   const call = (id: string, toolName: string, args: Json) =>

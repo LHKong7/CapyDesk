@@ -1,10 +1,10 @@
 /**
- * What Igor and the server share about approvals and Igor's requests to the
+ * What CapySpark and the server share about approvals and CapySpark's requests to the
  * server (HostRequest `server`: the shared desktop, file activity, the
- * group). Kept dependency-free so Igor can import it.
+ * group). Kept dependency-free so CapySpark can import it.
  */
 
-/** Custom session entry Igor's permission module appends for every approval decision. */
+/** Custom session entry CapySpark's permission module appends for every approval decision. */
 export const REVIEW_ENTRY_TYPE = "anywhere-review";
 
 /** What an agent asks the server about the shared desktop (lib/desktop/lease.ts answers). */

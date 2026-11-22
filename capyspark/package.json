@@ -1,0 +1,4 @@
+{
+  "//": "CapySpark runs as ES modules (pi-ai and pi-coding-agent are ES module only packages).",
+  "type": "module"
+}

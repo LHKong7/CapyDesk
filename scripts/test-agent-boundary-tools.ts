@@ -11,18 +11,18 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import type { HostReply, HostRequest, IgorConfig } from "../lib/agent/igor-protocol";
+import type { HostReply, HostRequest, CapySparkConfig } from "../lib/agent/capyspark-protocol";
 import { checkFileTool, checkOpenApp, type BoundaryRules } from "../lib/workspace/boundary";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-// igor/ is an ES module package; the CommonJS test loads it with import().
-const igor = async () => ({
-  ...(await import("../igor/x11")),
-  ...(await import("../igor/modules/permission")),
-  ...(await import("../igor/session")),
-  ...(await import("../igor/llm")),
-  ...(await import("../igor/tools/direct-backend")),
-  ...(await import("../igor/sandbox")),
+// capyspark/ is an ES module package; the CommonJS test loads it with import().
+const capySpark = async () => ({
+  ...(await import("../capyspark/x11")),
+  ...(await import("../capyspark/modules/permission")),
+  ...(await import("../capyspark/session")),
+  ...(await import("../capyspark/llm")),
+  ...(await import("../capyspark/tools/direct-backend")),
+  ...(await import("../capyspark/sandbox")),
 });
 const piAi = () => import("@earendil-works/pi-ai");
 
@@ -34,21 +34,21 @@ function temp(t: TestContext) {
 
 /**
  * root/project/            attached workspace (writable) that contains the state directory
- *        .anywhere/        state directory: igor/auth.json, agents/a/tmp/
+ *        .anywhere/        state directory: capyspark/auth.json, agents/a/tmp/
  */
 function layout(t: TestContext) {
   const root = temp(t);
   const project = path.join(root, "project");
   const state = path.join(project, ".anywhere");
   const tmp = path.join(state, "agents", "a", "tmp");
-  for (const dir of [path.join(state, "igor"), tmp]) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(state, "igor", "auth.json"), "{\"key\":\"sk-secret-value\"}");
+  for (const dir of [path.join(state, "capyspark"), tmp]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(state, "capyspark", "auth.json"), "{\"key\":\"sk-secret-value\"}");
   fs.writeFileSync(path.join(project, "notes.md"), "no secret-value here, just notes\n");
   return { root, project, state, tmp };
 }
 
 test("press_keys: a key that is an xdotool command is refused before xdotool runs", async () => {
-  const { isXdotoolCommand, pressKeys } = await igor();
+  const { isXdotoolCommand, pressKeys } = await capySpark();
   for (const command of ["exec", "sleep", "type", "key", "search", "getmouselocation", "windowkill", "set_window", "mousemove", "behave"]) {
     assert.ok(isXdotoolCommand(command), command);
   }
@@ -71,8 +71,8 @@ test("open_app: an allowed app given by path must be the one on PATH, and the fi
   assert.equal(decide(real), "allow", "the program PATH finds");
   assert.equal(decide(`${fake} -l`), "ask", "a look-alike in the workspace");
   assert.equal(decide("ls ./notes.md"), "allow", "a file in the workspace");
-  assert.equal(decide(`ls ${path.join(state, "igor", "auth.json")}`), "ask", "a file in the state directory");
-  assert.equal(decide(`ls file://${path.join(state, "igor", "auth.json")}`), "ask", "the same as a file URL");
+  assert.equal(decide(`ls ${path.join(state, "capyspark", "auth.json")}`), "ask", "a file in the state directory");
+  assert.equal(decide(`ls file://${path.join(state, "capyspark", "auth.json")}`), "ask", "the same as a file URL");
   assert.equal(decide("ls /etc/hostname"), "ask", "a file outside the workspaces");
 });
 
@@ -81,12 +81,12 @@ test("the agent's own tmp is readable and writable for its file tools, though it
   const rules: BoundaryRules = { mode: "strict", stateDir: state, home: project, workspaces: [], scratch: [{ name: "临时目录", path: tmp }] };
   assert.equal(checkFileTool(rules, "read", { path: path.join(tmp, "bash-1.log") }, project).action, "allow");
   assert.equal(checkFileTool(rules, "write", { path: path.join(tmp, "x.txt") }, project).action, "allow");
-  assert.equal(checkFileTool(rules, "read", { path: path.join(state, "igor", "auth.json") }, project).action, "deny");
+  assert.equal(checkFileTool(rules, "read", { path: path.join(state, "capyspark", "auth.json") }, project).action, "deny");
 });
 
 /** A permission module in front of a recorded host, for one call at a time. */
 async function permission(t: TestContext, mode: "agent" | "user", boundary: BoundaryRules["mode"], reviewer?: () => string) {
-  const { permissionModule } = await igor();
+  const { permissionModule } = await capySpark();
   const { project, state } = layout(t);
   const settingsFile = path.join(state, "agent.json");
   fs.writeFileSync(settingsFile, JSON.stringify({ approvalMode: mode }));
@@ -103,7 +103,7 @@ async function permission(t: TestContext, mode: "agent" | "user", boundary: Boun
     },
   };
   const rules: BoundaryRules = { mode: boundary, stateDir: state, home: project, workspaces: [{ name: "代码", path: project, access: "read" }] };
-  const config = { paths: { settingsFile, stateDir: state }, cwd: project } as unknown as IgorConfig;
+  const config = { paths: { settingsFile, stateDir: state }, cwd: project } as unknown as CapySparkConfig;
   const session = { id: "s", messages: [], appendCustomEntry() {}, complete: async () => reviewer?.() ?? "{\"decision\":\"allow\",\"reason\":\"ok\"}", notify() {} };
   const mod = permissionModule({ config, host, session, log() {} } as never, { rules, sandbox: true });
   const call = (toolName: string, args: Json, approval: "review" | "user" = "review") =>
@@ -142,7 +142,7 @@ interface Paths {
 }
 
 async function boundedSession(t: TestContext, mode: BoundaryRules["mode"], calls: Json[], hooks: { prepare?: (paths: Paths) => void; during?: (args: Json, paths: Paths) => void } = {}) {
-  const { AgentSession, LocalGateway, directBackend, permissionModule, boundaryRules } = await igor();
+  const { AgentSession, LocalGateway, directBackend, permissionModule, boundaryRules } = await capySpark();
   const { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } = await piAi();
   const { root, project, state, tmp } = layout(t);
   const paths = { project, state, tmp };
@@ -152,12 +152,12 @@ async function boundedSession(t: TestContext, mode: BoundaryRules["mode"], calls
   const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 100_000, maxTokens: 4000, input: ["text"] }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  const config: IgorConfig = {
+  const config: CapySparkConfig = {
     protocol: 1,
     agent: { id: "a", name: "A" },
     gateway: { socket: "", token: "" },
     paths: {
-      stateDir: state, igorDir: path.join(state, "igor"), sessionDir: path.join(root, "sessions"), settingsFile,
+      stateDir: state, capySparkDir: path.join(state, "capyspark"), sessionDir: path.join(root, "sessions"), settingsFile,
       terminalDir: path.join(root, "terminal"), terminalRunner: "", tmuxSocket: "t", tmp, home: path.join(state, "agents", "a", "home"),
     },
     session: { mode: "new" },
@@ -217,7 +217,7 @@ test("a path that becomes a symlink into the state directory after its call was 
     // process links them into the state directory, as it could while an approval card is open.
     during: (args, { project, state }) => {
       const link = path.join(project, String(args.path).split("/")[0]);
-      if (!fs.existsSync(link)) fs.symlinkSync(path.join(state, "igor"), link);
+      if (!fs.existsSync(link)) fs.symlinkSync(path.join(state, "capyspark"), link);
     },
   });
   assert.equal(results.length, 2);
@@ -227,8 +227,8 @@ test("a path that becomes a symlink into the state directory after its call was 
 });
 
 test("in the sandbox, a saved output named /tmp/… is read from the agent's tmp; other /tmp paths stay the real /tmp", async (t) => {
-  const name = `igor-saved-${process.pid}.log`;
-  const host = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "igor-real-tmp-")));
+  const name = `capyspark-saved-${process.pid}.log`;
+  const host = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capyspark-real-tmp-")));
   t.after(() => fs.rmSync(host, { recursive: true, force: true }));
   const { results } = await boundedSession(t, "confirm", [
     { tool: "read", args: { path: `/tmp/${name}` } },

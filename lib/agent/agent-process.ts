@@ -1,7 +1,7 @@
 /**
- * One agent's process (Igor), as the agent bridge sees it: JSONL commands and
+ * One agent's process (CapySpark), as the agent bridge sees it: JSONL commands and
  * responses, pi-shaped events, and typed requests from the agent to the
- * server (lib/agent/igor-protocol.ts).
+ * server (lib/agent/capyspark-protocol.ts).
  *
  * `JsonlProcess` is the shared child-process client: stdout is split on LF
  * only (JSON strings may contain U+2028/2029), `response` records resolve
@@ -11,7 +11,7 @@ import { lineSplitter } from "./line-splitter";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-import type { HostReply, HostRequestRecord } from "./igor-protocol";
+import type { HostReply, HostRequestRecord } from "./capyspark-protocol";
 
 type Json = Record<string, unknown>;
 

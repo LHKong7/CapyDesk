@@ -68,6 +68,20 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isRequestId(data.requestId) && isId(data.agentId)
         ? { type: "duplicate_agent", requestId: data.requestId as string, agentId: data.agentId }
         : null;
+    case "test_agent": {
+      const options = data.options;
+      if (options !== undefined && (!isObject(options) || (options.model !== undefined && typeof options.model !== "boolean"))) return null;
+      return isRequestId(data.requestId) && isId(data.agentId)
+        ? {
+          type: "test_agent",
+          requestId: data.requestId as string,
+          agentId: data.agentId,
+          ...(options ? { options: { model: (options as { model?: boolean }).model === true } } : {}),
+        }
+        : null;
+    }
+    case "cancel_agent_test":
+      return isId(data.agentId) ? { type: "cancel_agent_test", agentId: data.agentId } : null;
     case "delete_agent":
       if (data.deleteWorkspace !== undefined && typeof data.deleteWorkspace !== "boolean") return null;
       return isId(data.agentId)

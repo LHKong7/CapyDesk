@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, FolderTree, Monitor, Settings2 } from "lucide-react";
+import { ArrowLeft, FlaskConical, FolderTree, Monitor, Settings2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
@@ -8,6 +8,7 @@ import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { agentActivity, agentLabel, AgentRail } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
+import { AgentTestDialog } from "@/components/agents/agent-test-dialog";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { SkillLibraryDialog } from "@/components/agents/skill-library";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
@@ -31,7 +32,7 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "create" | "skills" | "workspaces" | "group" | "create-group" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** In a group: the member whose work is open ("查看工作过程"), shown instead of the group chat. */
@@ -221,6 +222,11 @@ export function Workspace() {
           <>
             {inbox}
             {!member && (
+              <IconButton title={hub.agentTests[selectedId]?.state === "running" ? "正在测试这个 Agent" : "测试 Agent"} onClick={() => setDialog("test")} disabled={!profile}>
+                <FlaskConical className={`size-4 ${hub.agentTests[selectedId]?.state === "running" ? "animate-pulse text-sky-300" : ""}`} />
+              </IconButton>
+            )}
+            {!member && (
               <IconButton title="Agent 设置" onClick={() => setDialog("settings")} disabled={!profile}>
                 <Settings2 className="size-4" />
               </IconButton>
@@ -315,6 +321,18 @@ export function Workspace() {
             if (hub.sendRaw({ type: "delete_agent", agentId: profile.id, ...(deleteWorkspace ? { deleteWorkspace } : {}) })) setDialog(null);
           }}
           listMcpServers={listMcpServers}
+          onTest={() => setDialog("test")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "test" && profile && !summary?.group && (
+        <AgentTestDialog
+          key={profile.id}
+          agentName={profile.name}
+          model={summary?.model ?? null}
+          report={hub.agentTests[profile.id]}
+          onStart={(options) => hub.testAgent(profile.id, options)}
+          onCancel={() => hub.cancelAgentTest(profile.id)}
           onClose={() => setDialog(null)}
         />
       )}

@@ -1,6 +1,6 @@
 /**
  * Path checks for workspaces. Node-only and free of Next/React, so both the
- * server (file panel) and Igor (workspace boundary) use them.
+ * server (file panel) and CapySpark (workspace boundary) use them.
  *
  * Paths are compared by their real location: symlinks are resolved, and a
  * path that does not exist yet (a file about to be created) is judged by the
@@ -49,7 +49,7 @@ export function realpathDeep(target: string): string {
 }
 
 /**
- * Expand a path the way Igor's file tools (pi's) do (a leading "@" is dropped, "~"
+ * Expand a path the way CapySpark's file tools (pi's) do (a leading "@" is dropped, "~"
  * is the home directory, relative paths start at `cwd`), then resolve it.
  */
 export function resolveToolPath(input: string, cwd: string, home = os.homedir()): string {

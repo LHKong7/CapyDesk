@@ -1,6 +1,6 @@
 # 设计说明：聊天控制 pi agent，虚拟桌面实时展示
 
-> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 Igor 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
+> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
 
 本文说明 anywhere 中 agent 功能的设计，以及当前实现的样子。使用方法见 [README](../README.md)。
 

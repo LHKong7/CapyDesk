@@ -1,7 +1,7 @@
 /**
  * The workspace boundary (docs/agent-team-design.md, "边界"): which file tool
  * calls an agent may make, given its boundary mode and workspaces. Node-only
- * and free of Next/React: Igor's permission module checks every tool call with it.
+ * and free of Next/React: CapySpark's permission module checks every tool call with it.
  *
  * A path is judged by its real location (symlinks resolved, a file to be
  * created by its deepest existing folder): the deepest of the agent's

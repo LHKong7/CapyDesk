@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, Trash2, TriangleAlert, X } from "lucide-react";
+import { Copy, FlaskConical, Trash2, TriangleAlert, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import {
@@ -37,7 +37,7 @@ const MCP_CHOICES: { value: Draft["mcpMode"]; label: string; description: string
   { value: "pick", label: "选择", description: "只用下面勾选的服务器" },
 ];
 
-/** The servers of Igor's mcp.json, for picking; null while loading. */
+/** The servers of CapySpark's mcp.json, for picking; null while loading. */
 function useMcpServers(list?: () => Promise<McpServerList>) {
   const [servers, setServers] = useState<{ name: string; enabled: boolean; description?: string }[] | null>(null);
   useEffect(() => {
@@ -412,15 +412,27 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           <Field label="名称">
             <input className={inputClass} value={draft.name} maxLength={PROFILE_LIMITS.name} onChange={(e) => set("name", e.target.value)} />
           </Field>
-          <div className="flex gap-3">
-            <Field label="头像">
-              <input
-                className={`${inputClass} w-20 text-center`}
-                value={draft.emoji}
-                placeholder="🙂"
-                maxLength={PROFILE_LIMITS.emoji}
-                onChange={(e) => set("emoji", e.target.value)}
-              />
+          <div className="flex flex-wrap gap-3">
+            <Field label="头像" hint="留空使用 CapySpark，或输入自定义 emoji。">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="自定义头像 emoji"
+                  className={`${inputClass} w-20 text-center`}
+                  value={draft.emoji}
+                  placeholder="默认"
+                  maxLength={PROFILE_LIMITS.emoji}
+                  onChange={(e) => set("emoji", e.target.value)}
+                />
+                {draft.emoji && (
+                  <button
+                    type="button"
+                    onClick={() => set("emoji", "")}
+                    className="text-xs text-amber-300 hover:text-amber-200"
+                  >
+                    使用 CapySpark
+                  </button>
+                )}
+              </div>
             </Field>
             <Field label="颜色">
               <div className="flex flex-wrap gap-1.5 pt-1">
@@ -457,7 +469,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           draft.instructionsMode === "replace" ? (
             <span className="flex items-start gap-1.5 text-amber-200">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-              替换会去掉 Igor 默认的工作方式说明（怎样使用工具、怎样回答），需要你在这里写清楚。桌面操作说明、工具和审批不受影响。
+              替换会去掉 CapySpark 默认的工作方式说明（怎样使用工具、怎样回答），需要你在这里写清楚。桌面操作说明、工具和审批不受影响。
             </span>
           ) : (
             "追加在默认的系统提示词之后，用来说明这个 agent 的角色和做事方式。"
@@ -580,11 +592,11 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           checked={draft.installedSkills}
           onChange={(on) => set("installedSkills", on)}
           label="也加载本机已安装的技能"
-          hint="Igor 目录里的技能（.anywhere/igor/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
+          hint="CapySpark 目录里的技能（.anywhere/capyspark/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
         />
       </Field>
 
-      <Field label="MCP 服务器" hint="使用 Igor 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
+      <Field label="MCP 服务器" hint="使用 CapySpark 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
         <Choice value={draft.mcpMode} choices={MCP_CHOICES} onChange={(value) => set("mcpMode", value)} />
         {draft.mcpMode === "pick" && (
           mcpServers === null ? (
@@ -636,7 +648,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
             onChange={(on) => set("contextFiles", on)}
             label="读取工作区里的 AGENTS.md / CLAUDE.md"
           />
-          <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 Igor 运行时时生效）。">
+          <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 CapySpark 运行时时生效）。">
             <input
               type="number"
               className={`${inputClass} w-32`}
@@ -670,6 +682,7 @@ export function AgentSettingsDialog({
   onDelete,
   ownWorkspace,
   listMcpServers,
+  onTest,
   onClose,
 }: {
   profile: AgentProfile;
@@ -688,8 +701,10 @@ export function AgentSettingsDialog({
   onDelete: (deleteWorkspace: boolean) => void;
   /** The workspace created for this agent, when nothing else uses it: deleting the agent may take it along. */
   ownWorkspace?: string;
-  /** Igor's MCP servers, to pick from (keep the function stable). */
+  /** CapySpark's MCP servers, to pick from (keep the function stable). */
   listMcpServers?: () => Promise<McpServerList>;
+  /** Open the agent test (it tests the saved settings). */
+  onTest?: () => void;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(() => toDraft(profile));
@@ -715,6 +730,11 @@ export function AgentSettingsDialog({
           <Button onClick={onDuplicate}>
             <Copy className="size-3.5" /> 复制
           </Button>
+          {onTest && (
+            <Button onClick={onTest}>
+              <FlaskConical className="size-3.5" /> 测试
+            </Button>
+          )}
           <span className="ml-auto" />
           <Button onClick={onClose}>取消</Button>
           <Button primary disabled={invalid !== null} onClick={() => onSave(fromDraft(draft, base))}>
@@ -767,7 +787,7 @@ export function CreateAgentDialog({
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
   onCreate: (profile: AgentProfileInput) => void;
-  /** Igor's MCP servers, to pick from (keep the function stable). */
+  /** CapySpark's MCP servers, to pick from (keep the function stable). */
   listMcpServers?: () => Promise<McpServerList>;
   onClose: () => void;
 }) {

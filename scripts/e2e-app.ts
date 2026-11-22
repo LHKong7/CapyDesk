@@ -1,15 +1,15 @@
 /**
- * The whole app with Igor, end to end: each scenario runs through the real
- * server path — AgentRegistry, AgentBridge, Igor's processes and the model
+ * The whole app with CapySpark, end to end: each scenario runs through the real
+ * server path — AgentRegistry, AgentBridge, CapySpark's processes and the model
  * gateway, the desktop (Xvfb + Openbox), bubblewrap — against the scripted
  * model (scripts/mock-llm.mjs), and what the browser would see (transcripts,
  * approval cards, review badges, group messages, files) must equal what pi
  * gave in the same scenarios. pi's results were recorded into
- * scripts/fixtures/igor-app/pi.json before pi was removed from anywhere.
+ * scripts/fixtures/capyspark-app/pi.json before pi was removed from anywhere.
  *
  *   npm run test:app                          # every scenario
  *   ONLY="group" npm run test:app             # scenarios whose name matches
- *   OUT=results.json npm run test:app         # also write Igor's results
+ *   OUT=results.json npm run test:app         # also write CapySpark's results
  *
  * Needs the Ubuntu packages (xvfb, openbox, x11vnc, xdotool, imagemagick, tmux,
  * bubblewrap); takes about a minute.
@@ -26,7 +26,7 @@ import type { AgentClient } from "../lib/agent/bridge";
 import { AgentRegistry } from "../lib/agent/registry";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-type Engine = "igor";
+type Engine = "capyspark";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -46,7 +46,7 @@ class Harness {
   readonly client: AgentClient = { send: (message) => void this.messages.push(message) };
   registry!: AgentRegistry;
   /** A folder outside the state directory and every workspace. */
-  readonly outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "igor-e2e-outside-")));
+  readonly outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capyspark-e2e-outside-")));
   private next = 1;
 
   constructor(readonly engine: Engine, readonly stateDir: string) {}
@@ -136,7 +136,7 @@ function normalize(value: unknown, harness: Harness): unknown {
     .replaceAll(harness.stateDir, "<state>")
     .replace(/\/agent-images\/[0-9a-f]+\.\w+/g, "<image>")
     .replace(/[0-9a-f]{40}/g, "<commit>")
-    .replace(/igor-e2e-(pi|igor)/g, "igor-e2e-<engine>");
+    .replace(/capyspark-e2e-(pi|capyspark)/g, "capyspark-e2e-<engine>");
   const walk = (node: unknown, key?: string): unknown => {
     if (typeof node === "string") return key && /^(toolCallId|id)$/.test(key) ? idOf(node) : strip(node);
     if (Array.isArray(node)) return node.map((item) => walk(item));
@@ -210,7 +210,7 @@ const SCENARIOS: Scenario[] = [
         { tool: "read", args: { path: "notes.txt" } },
         { tool: "edit", args: { path: "notes.txt", edits: [{ oldText: "beta", newText: "gamma" }] } },
         { tool: "bash", args: { command: "cat notes.txt; echo exit-code-test; ls" } },
-        { tool: "bash", args: { command: `ls ${h.stateDir} 2>&1 | head -3; test -r ${h.stateDir}/igor/models.json && echo state-readable || echo state-hidden` } },
+        { tool: "bash", args: { command: `ls ${h.stateDir} 2>&1 | head -3; test -r ${h.stateDir}/capyspark/models.json && echo state-readable || echo state-hidden` } },
         { say: "files done" },
       ]));
       const snapshot = await h.settle(id);
@@ -300,10 +300,10 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: "a prompt template from the Igor directory",
+    name: "a prompt template from the CapySpark directory",
     async run(h) {
-      fs.mkdirSync(path.join(h.stateDir, "igor", "prompts"), { recursive: true });
-      fs.writeFileSync(path.join(h.stateDir, "igor", "prompts", "plan-say.md"), "PLAN: [{\"say\":\"template said $1\"}]");
+      fs.mkdirSync(path.join(h.stateDir, "capyspark", "prompts"), { recursive: true });
+      fs.writeFileSync(path.join(h.stateDir, "capyspark", "prompts", "plan-say.md"), "PLAN: [{\"say\":\"template said $1\"}]");
       const id = await h.createAgent({ name: "Templated", desktop: { mode: "none" } });
       await h.send({ type: "set_approval_mode", agentId: id, mode: "auto" } as ClientMessage);
       await h.prompt(id, "/plan-say hello");
@@ -492,7 +492,7 @@ const SCENARIOS: Scenario[] = [
 // --- main ----------------------------------------------------------------------------------------
 
 async function runEngine(engine: Engine, port: number, display: number): Promise<Record<string, unknown>> {
-  const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `igor-e2e-${engine}-`)));
+  const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `capyspark-e2e-${engine}-`)));
   process.env.ANYWHERE_STATE_DIR = stateDir;
   // tmux servers of their own: main's Agent Terminal socket is "anywhere-agent", which a server
   // running on this machine uses too (its runner would be replaced, and its command killed).
@@ -505,9 +505,9 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
   delete process.env.ANYWHERE_VNC_PORT; // 5900 + display, so each desktop has its own
   process.env.ANYWHERE_AGENT_CWD = path.join(stateDir, "home");
   fs.mkdirSync(path.join(stateDir, "home"), { recursive: true });
-  const igorDir = path.join(stateDir, "igor");
-  fs.mkdirSync(igorDir, { recursive: true });
-  fs.writeFileSync(path.join(igorDir, "models.json"), JSON.stringify({
+  const capySparkDir = path.join(stateDir, "capyspark");
+  fs.mkdirSync(capySparkDir, { recursive: true });
+  fs.writeFileSync(path.join(capySparkDir, "models.json"), JSON.stringify({
     providers: {
       mock: {
         baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "mock-key",
@@ -516,7 +516,7 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
     },
   }));
   // Every agent starts on the mock model (the settings files' model choice is per agent; main's is agent.json).
-  fs.writeFileSync(path.join(igorDir, "settings.json"), JSON.stringify({ defaultProvider: "mock", defaultModel: "mock-agent" }));
+  fs.writeFileSync(path.join(capySparkDir, "settings.json"), JSON.stringify({ defaultProvider: "mock", defaultModel: "mock-agent" }));
   fs.writeFileSync(path.join(stateDir, "agent.json"), JSON.stringify({ approvalMode: "auto", model: { provider: "mock", id: "mock-agent" } }));
 
   const harness = new Harness(engine, stateDir);
@@ -550,7 +550,7 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
   return results;
 }
 
-const FIXTURE = path.join(import.meta.dirname, "fixtures", "igor-app", "pi.json");
+const FIXTURE = path.join(import.meta.dirname, "fixtures", "capyspark-app", "pi.json");
 
 async function main() {
   const port = await freePort();
@@ -558,15 +558,15 @@ async function main() {
   await new Promise<void>((resolve) => mock.stdout!.on("data", (chunk) => String(chunk).includes("listening") && resolve()));
   try {
     // Through JSON, as the recorded results went (fields that are undefined drop out).
-    const igor = JSON.parse(JSON.stringify(await runEngine("igor", port, 120))) as Record<string, unknown>;
-    if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(igor, null, 1));
+    const capySpark = JSON.parse(JSON.stringify(await runEngine("capyspark", port, 120))) as Record<string, unknown>;
+    if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(capySpark, null, 1));
     const pi = JSON.parse(fs.readFileSync(FIXTURE, "utf8")) as Record<string, unknown>;
     let differences = 0;
     for (const scenario of SCENARIOS) {
-      if (!(scenario.name in igor)) continue;
+      if (!(scenario.name in capySpark)) continue;
       try {
         assert.ok(scenario.name in pi, "no recorded result from pi");
-        assert.deepEqual(igor[scenario.name], pi[scenario.name]);
+        assert.deepEqual(capySpark[scenario.name], pi[scenario.name]);
         console.log(`same as pi  ${scenario.name}`);
       } catch (error) {
         differences++;
