@@ -345,6 +345,10 @@ same variables, for example when you click Start in the UI.
 | `CAPYDESK_CAPYSPARK_DIR`        | `./.capydesk/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. A `.capydesk/igor` (or `.capydesk/pi`) from an older version is moved here on the first start |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `CAPYDESK_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
+| `CAPYDESK_ACCESS_CODE`     | none               | Require this code (at least 8 characters) to use the web UI; see [docs/remote-access.md](docs/remote-access.md) |
+| `CAPYDESK_SESSION_DAYS`    | `7`                | How long a login lasts                                          |
+| `CAPYDESK_TRUST_PROXY`     | off                | Trust `X-Forwarded-*` from any peer (a reverse proxy on another machine); a proxy on this machine is trusted anyway |
+| `CAPYDESK_ALLOW_HTTP_LOGIN` | off               | Accept the access code over plain HTTP from other machines (trusted networks only) |
 | `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
 | `CAPYDESK_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
 | `CAPYDESK_DEDICATED_SESSION` / `CAPYDESK_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
@@ -412,11 +416,22 @@ by default.
 
 - **Recommended: SSH tunnel.** Run `ssh -L 3000:localhost:3000 you@server`,
   then open http://localhost:3000 on your laptop.
-- **Exposing it directly:** set `HOST=0.0.0.0`, set `CAPYDESK_VNC_PASSWORD`,
-  and put it behind a TLS-terminating reverse proxy that adds its own
-  authentication. The proxy must forward WebSocket upgrades on `/websockify`
-  and `/agent`. If it is reached by a domain name, list that name in
-  `CAPYDESK_ALLOWED_HOSTS` (for example `CAPYDESK_ALLOWED_HOSTS=desk.example.com`).
+- **From the internet (a cloud server, a phone):** set an access code and
+  put the server behind an HTTPS reverse proxy on the same machine, such as
+  Caddy:
+
+  ```bash
+  CAPYDESK_ACCESS_CODE="$(openssl rand -base64 18)"   # keep it; at least 8 characters
+  CAPYDESK_ALLOWED_HOSTS=desk.example.com CAPYDESK_AUTOSTART=1 npm start
+  ```
+
+  Every page, API call, screenshot and WebSocket then needs a session. The
+  browser gets one from a mobile-friendly login page by entering the code,
+  and keeps it for 7 days (`CAPYDESK_SESSION_DAYS`). The code is only
+  accepted over HTTPS or from the machine itself, and wrong codes are
+  rate-limited. The proxy must forward WebSocket upgrades on `/websockify`
+  and `/agent` and set `X-Forwarded-For` and `X-Forwarded-Proto`. Setup,
+  design and limits: [docs/remote-access.md](docs/remote-access.md) (Chinese).
 
 The agent runs with the permissions of the user who started the server, and
 web pages or files it reads can try to steer it (prompt injection). Approval
@@ -424,6 +439,10 @@ modes reduce the risk but are not a sandbox. For anything sensitive, run
 CapyDesk as a dedicated user or inside a container or VM.
 
 Built-in protections:
+
+- With `CAPYDESK_ACCESS_CODE` set, nothing is served without a signed
+  session cookie (HttpOnly, SameSite=Lax, Secure over HTTPS), and pages can't
+  be framed by other sites. A WebSocket is closed when its session ends.
 
 - x11vnc only listens on 127.0.0.1. The browser reaches it only through the
   `/websockify` bridge.

@@ -6,18 +6,23 @@
  *
  *   /websockify  bridges the browser's noVNC client to the desktop's x11vnc
  *   /agent       connects the chat UI to the agents (lib/agent/registry.ts)
+ *
+ * With CAPYDESK_ACCESS_CODE set, every request first passes the access guard
+ * (lib/auth/access.ts, docs/remote-access.md): no session, no page, API,
+ * screenshot or WebSocket.
  */
 import { createServer } from "node:http";
 
 import next from "next";
 
+import { AccessGuard } from "./lib/auth/access";
 import { createAgentSocket } from "./lib/agent/agent-ws";
 import { HistoryMedia } from "./lib/agent/history-media";
 import { AgentRegistry } from "./lib/agent/registry";
 import { migrateCapySparkDir } from "./lib/agent/settings";
 import { resolveStateDir } from "./lib/desktop/config";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
-import { allowedOriginsFromEnv } from "./lib/desktop/origin";
+import { allowedHostsFromEnv, allowedOriginsFromEnv } from "./lib/desktop/origin";
 import { createVncProxy } from "./lib/desktop/vnc-proxy";
 
 const dev = process.env.NODE_ENV !== "production";
@@ -28,12 +33,15 @@ const host = process.env.HOST ?? "127.0.0.1";
 const log = (message: string) => console.log(`[capydesk] ${message}`);
 
 async function main() {
+  const allowedOrigins = allowedOriginsFromEnv();
+  // First: it takes the access code out of the environment before any child process starts.
+  const access = AccessGuard.fromEnv(resolveStateDir(), { dev, allowedOrigins, log });
+
   const app = next({ dev, hostname: host, port });
   const handle = app.getRequestHandler();
   await app.prepare();
   const nextUpgrade = app.getUpgradeHandler();
 
-  const allowedOrigins = allowedOriginsFromEnv();
   const vncProxy = createVncProxy({ allowedOrigins, log });
   const movedFrom = migrateCapySparkDir();
   if (movedFrom) log(`moved ${resolveStateDir()}/${movedFrom} to capyspark/ (CapySpark's directory; ${movedFrom} → capyspark stays as a link)`);
@@ -42,6 +50,7 @@ async function main() {
   const media = new HistoryMedia(resolveStateDir());
 
   const server = createServer((req, res) => {
+    if (access.handleRequest(req, res)) return;
     if (media.handle(req, res)) return;
     handle(req, res).catch((err) => {
       console.error(err);
@@ -54,10 +63,14 @@ async function main() {
   // HTTP request and ignores paths that don't match a route, so the two can
   // coexist.
   server.on("upgrade", (req, socket, head) => {
+    const session = access.checkUpgrade(req, socket);
+    if (!session) return;
     const { pathname } = new URL(req.url ?? "/", "http://localhost");
     if (pathname === agentSocket.path) {
+      access.expireWith(socket, session);
       agentSocket.handleUpgrade(req, socket, head);
     } else if (pathname === vncProxy.path) {
+      access.expireWith(socket, session);
       vncProxy.handleUpgrade(req, socket, head).catch((err) => {
         console.error("[capydesk] VNC proxy error", err);
         socket.destroy();
@@ -78,10 +91,16 @@ async function main() {
   server.listen(port, host, () => {
     const shown = host === "0.0.0.0" || host === "::" ? "localhost" : host;
     log(`ready on http://${shown}:${port} (${dev ? "development" : "production"})`);
-    if (host !== "127.0.0.1" && host !== "localhost" && !process.env.CAPYDESK_VNC_PASSWORD) {
+    const exposed = !["127.0.0.1", "localhost", "::1"].includes(host) || allowedHostsFromEnv().length > 0 || allowedOrigins.length > 0;
+    if (access.enabled) {
+      const hours = access.sessionMs / 3_600_000;
+      const length = hours >= 24 ? `${Math.round((hours / 24) * 10) / 10} days` : `${Math.round(hours * 100) / 100} hours`;
+      log(`access code required; sessions last ${length} (docs/remote-access.md)`);
+      if (dev && exposed) log("warning: development mode is not meant for the internet; use npm run build and npm start.");
+    } else if (exposed) {
       log(
-        "warning: listening on a non-local interface without CAPYDESK_VNC_PASSWORD; " +
-          "anyone who can reach this port can control the desktop.",
+        "warning: reachable beyond this machine without CAPYDESK_ACCESS_CODE; " +
+          "anyone who can reach it controls the desktop and the agents (docs/remote-access.md).",
       );
     }
   });

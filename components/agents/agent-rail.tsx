@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, BookOpen, FolderTree, Loader2, MonitorOff, Plus, Users } from "lucide-react";
+import { AppWindow, BookOpen, FolderTree, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -42,6 +42,7 @@ export function AgentRail({
   unread,
   onSelectGroup,
   onCreateGroup,
+  onSignOut,
 }: {
   agents: AgentSummary[] | null;
   /** The agent whose chat is open (ignored while a group is open). */
@@ -57,6 +58,8 @@ export function AgentRail({
   unread?: Record<string, number>;
   onSelectGroup: (id: string) => void;
   onCreateGroup: () => void;
+  /** Shown when the server asks for an access code (components/access.ts). */
+  onSignOut?: () => void;
 }) {
   const own = (agents ?? []).filter((agent) => !agent.group);
   const byId = new Map(own.map((agent) => [agent.id, agent]));
@@ -179,6 +182,15 @@ export function AgentRail({
       >
         <FolderTree className="size-4" /> 工作区
       </button>
+      {onSignOut && (
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-400 hover:bg-white/5 hover:text-white"
+        >
+          <LogOut className="size-4" /> 退出登录
+        </button>
+      )}
       {resources && (
         <div className="border-t border-white/10 px-3 py-2 text-[11px] text-zinc-500">
           运行中 {resources.runningAgents} / {resources.maxRunningAgents}

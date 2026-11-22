@@ -3,6 +3,7 @@
 import { ArrowLeft, FlaskConical, FolderTree, Monitor, Settings2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { signOut, useAccessStatus } from "@/components/access";
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
@@ -28,6 +29,8 @@ import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 /** Agents and groups on the left (wide screens), the selected chat, and the live desktop or files on the right. */
 export function Workspace() {
   const hub = useAgents();
+  /** The server asks for an access code: offer to sign out. */
+  const onSignOut = useAccessStatus()?.enabled ? () => void signOut() : undefined;
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
@@ -158,6 +161,7 @@ export function Workspace() {
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
       onCreateGroup={() => setDialog("create-group")}
+      onSignOut={onSignOut}
     />
   );
   const inbox = (
@@ -254,6 +258,7 @@ export function Workspace() {
           unread={unread}
           onSelectGroup={openGroup}
           onCreateGroup={() => setDialog("create-group")}
+          onSignOut={onSignOut}
         />
       </div>
       <aside
