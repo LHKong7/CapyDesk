@@ -4,7 +4,7 @@
 
 CapySpark 由两部分组成：每个 agent 一个的 CapySpark 进程（下文也叫“运行时”，代码在 `capyspark/`），和全机共用一个的模型网关。所有 agent 已经切换到 CapySpark，pi agent 已经删除（见“实施阶段”和文末“实现记录”）。
 
-CapySpark 原来叫 Igor，后来改名（水豚 capybara 的沉稳，加上 spark 的活力）。只改了名字：`<stateDir>/igor/` 在第一次启动时改名为 `<stateDir>/capyspark/`（见“CapySpark 目录”），`ANYWHERE_IGOR_DIR` 仍然认。下文按现在的名字写。
+CapySpark 原来叫 Igor，后来改名（水豚 capybara 的沉稳，加上 spark 的活力）。只改了名字：`<stateDir>/igor/` 在第一次启动时改名为 `<stateDir>/capyspark/`（见“CapySpark 目录”）。下文按现在的名字写。
 
 相关文档：现有 agent 的设计见 [agent-design.md](agent-design.md)，多 agent 见 [custom-agents-design.md](custom-agents-design.md)，群组和工作区见 [agent-team-design.md](agent-team-design.md)。下文的“现在”指 pi 1.5.2 加 `agent/extension.ts` 的实现。
 
@@ -152,9 +152,9 @@ server.ts
 
 ### CapySpark 目录（原 pi 目录）
 
-下文的 `<capySparkDir>` 指 `<stateDir>/capyspark/`，也就是现在的 `<stateDir>/pi/`（`piAgentDir()`）改名后的位置；`CAPYDESK_CAPYSPARK_DIR` 可以指定别的位置，旧的 `ANYWHERE_IGOR_DIR` 和 `ANYWHERE_PI_AGENT_DIR` 仍然认。
+下文的 `<capySparkDir>` 指 `<stateDir>/capyspark/`，也就是现在的 `<stateDir>/pi/`（`piAgentDir()`）改名后的位置；`CAPYDESK_CAPYSPARK_DIR` 可以指定别的位置。
 
-- **改名的时机**：切换到 CapySpark 的那个版本第一次启动时（`server.ts` 调 `migrateCapySparkDir()`），如果 `capyspark/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `capyspark/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → capyspark` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `CAPYDESK_CAPYSPARK_DIR`、`ANYWHERE_IGOR_DIR` 或 `ANYWHERE_PI_AGENT_DIR` 时不动。
+- **改名的时机**：切换到 CapySpark 的那个版本第一次启动时（`server.ts` 调 `migrateCapySparkDir()`），如果 `capyspark/` 不存在而 `pi/` 存在，就把 `pi/` 整个改名为 `capyspark/`（同一文件系统内的 `rename`，一步完成），并留一个 `pi → capyspark` 的符号链接，方便回退到旧版本；之后的版本再删掉这个链接。设了 `CAPYDESK_CAPYSPARK_DIR` 时不动。
 - **从 Igor 改名**：运行时从 Igor 改名为 CapySpark 后，第一次启动同样处理：`capyspark/` 不存在而 `igor/` 是目录时，把 `igor/` 改名为 `capyspark/`，留下 `igor → capyspark` 的链接；原来的 `pi → igor` 链接不动，经由它照样能找到。从没跑过 Igor 的状态目录直接把 `pi/` 改名为 `capyspark/`。
 - `main` 的会话在这个目录的 `sessions/` 下，随目录一起移动，切换后直接接续。
 
@@ -946,7 +946,7 @@ interface CapySparkConfig {
 - **`CapySparkProcess`**：启动 `build/capyspark/worker.mjs`，等 `ready`，发 `init`。停止方式和现在一样：关 stdin，SIGTERM，3 秒后 SIGKILL。
 - **`AgentBridge`**：按服务器的 `CAPYDESK_ENGINE` 选择进程（`agentEngine()`：默认 CapySpark，`pi` 切回 pi），所有 agent 用同一个引擎；删除 pi 时这个变量一起删除。群组投递改为 `inject`；审批卡片由 `HostRequest` 生成。transcript、history 刷新、图片投影不变。
 - **`AgentProfile`** 增加 `limits?: { maxTurnsPerRun?: number }` 和 `mcp?: { servers?: string[] }`，`normalizeProfile` 校验（轮数是 1 到 10000 的整数）；agent 设置界面加“每次运行最多轮数（留空不限）”和 MCP 服务器选择。不加引擎字段：引擎是全局的，切换时一起换。
-- **状态目录**：`piAgentDir()` 改名为 `capySparkDir()`，读 `CAPYDESK_CAPYSPARK_DIR`（兼容 `ANYWHERE_PI_AGENT_DIR`）；切换版本第一次启动时把 `pi/` 改名为 `capyspark/`（见“CapySpark 目录”）。
+- **状态目录**：`piAgentDir()` 改名为 `capySparkDir()`，读 `CAPYDESK_CAPYSPARK_DIR`；切换版本第一次启动时把 `pi/` 改名为 `capyspark/`（见“CapySpark 目录”）。
 - **内存估算**：`memoryBudget()` 按引擎给出：CapySpark 每个 agent 160 MiB（空闲实测约 60 MB，加上上下文、工具输出和图片），`base` 加 128 MiB 给网关；pi 仍是 300 MiB。MCP 子进程没有单独估算，由启动前对可用内存的检查（`hasRoomFor`）覆盖。
 - **界面文案**：设置页里提到 pi 的说明（“pi 默认的工作方式说明”“pi 的技能目录”）在切换时改成 CapySpark。README、`CLAUDE.md`、`AGENTS.md` 和 `docs/` 里关于 pi 的说明同时更新。
 

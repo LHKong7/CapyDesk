@@ -14,7 +14,7 @@ import {
 import { readCustomProviders, saveApiKey, saveCustomProvider } from "../lib/agent/settings";
 
 let stateDir: string;
-const DIR_VARIABLES = ["CAPYDESK_CAPYSPARK_DIR", "ANYWHERE_CAPYSPARK_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
+const DIR_VARIABLES = ["CAPYDESK_CAPYSPARK_DIR"] as const;
 let previousDirs: Record<string, string | undefined> = {};
 
 beforeEach(() => {

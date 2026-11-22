@@ -332,13 +332,6 @@ stopping `npm run dev` leaves it running. Stop it with
 Every CLI flag has a matching environment variable. The web server reads the
 same variables, for example when you click Start in the UI.
 
-CapyDesk used to be called anywhere. Its `ANYWHERE_*` variables still work
-(when both are set, the `CAPYDESK_*` one wins), and on the first start the
-server or the CLI moves an existing `./.anywhere` state directory to
-`./.capydesk`, leaving a `.anywhere` link to it. The server also closes the
-Agent Terminals left from before the rename (tmux sockets `anywhere-agent*`),
-so commands an agent left running in them stop.
-
 | Variable                   | Default            | Description                                                     |
 | -------------------------- | ------------------ | --------------------------------------------------------------- |
 | `CAPYDESK_DISPLAY`         | `:99`              | X display number of the virtual desktop                         |
@@ -349,7 +342,7 @@ so commands an agent left running in them stop.
 | `CAPYDESK_STATE_DIR`       | `./.capydesk`      | Where pid files, logs and agent settings are kept               |
 | `CAPYDESK_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
 | `CAPYDESK_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
-| `CAPYDESK_CAPYSPARK_DIR`        | `./.capydesk/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. `ANYWHERE_CAPYSPARK_DIR`, `ANYWHERE_IGOR_DIR` and `ANYWHERE_PI_AGENT_DIR` still work. A `.capydesk/igor` (or `.capydesk/pi`) from an older version is moved here on the first start |
+| `CAPYDESK_CAPYSPARK_DIR`        | `./.capydesk/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. A `.capydesk/igor` (or `.capydesk/pi`) from an older version is moved here on the first start |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `CAPYDESK_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
 | `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |

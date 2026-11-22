@@ -112,8 +112,6 @@ test("memory limits scale from a 2 GiB machine and can be overridden", () => {
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_DESKTOPS: "2" }).maxDesktops, 2);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_DESKTOPS: "lots" }).maxDesktops, 1, "an invalid value keeps the computed limit");
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "2" }).maxDesktops, 2, "the variable's name from before the rename to CapyDesk");
-  assert.equal(memoryLimits(2 * GiB, { ANYWHERE_MAX_DESKTOPS: "3", CAPYDESK_MAX_DESKTOPS: "2" }).maxDesktops, 2, "the new name wins");
 });
 
 test("registry: agents that exist when it starts get the model gateway too", async (t) => {

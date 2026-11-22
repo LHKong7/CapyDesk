@@ -268,15 +268,13 @@ function replyTool(res, step) {
 // --- install -----------------------------------------------------------------
 
 function install() {
-  // The state directory; before the server's first start as CapyDesk it may still be .anywhere/ (moved then).
-  const configured = process.env.CAPYDESK_STATE_DIR ?? process.env.ANYWHERE_STATE_DIR;
-  const stateDir = path.resolve(configured ?? (!fs.existsSync(".capydesk") && fs.existsSync(".anywhere") ? ".anywhere" : ".capydesk"));
+  const stateDir = path.resolve(process.env.CAPYDESK_STATE_DIR ?? ".capydesk");
   // The CapySpark directory; before the server's first start on CapySpark it may still be igor/ or pi/ (moved then).
   const current = path.join(stateDir, "capyspark");
   const legacy = ["igor", "pi"].map((name) => path.join(stateDir, name)).find((dir) => fs.existsSync(dir));
   const fallback = !fs.existsSync(current) && legacy ? legacy : current;
   const dir = path.resolve(
-    opts.dir ?? process.env.CAPYDESK_CAPYSPARK_DIR ?? process.env.ANYWHERE_CAPYSPARK_DIR ?? process.env.ANYWHERE_IGOR_DIR ?? process.env.ANYWHERE_PI_AGENT_DIR ?? fallback,
+    opts.dir ?? process.env.CAPYDESK_CAPYSPARK_DIR ?? fallback,
   );
   fs.mkdirSync(dir, { recursive: true });
   const modelsFile = path.join(dir, "models.json");

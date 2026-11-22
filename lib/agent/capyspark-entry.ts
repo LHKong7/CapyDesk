@@ -6,7 +6,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { envSetting } from "../system/env";
 
 export interface NodeEntry {
   entry: string;
@@ -36,10 +35,10 @@ function resolveEntry(name: "worker" | "gateway", override: string | undefined):
 
 /** The CapySpark process run for each agent (capyspark/worker.ts). CAPYDESK_CAPYSPARK_ENTRY overrides. */
 export function capySparkWorkerEntry(): NodeEntry {
-  return resolveEntry("worker", envSetting("CAPYSPARK_ENTRY"));
+  return resolveEntry("worker", process.env.CAPYDESK_CAPYSPARK_ENTRY);
 }
 
 /** The model gateway (capyspark/gateway.ts). CAPYDESK_GATEWAY_ENTRY overrides. */
 export function gatewayEntry(): NodeEntry {
-  return resolveEntry("gateway", envSetting("GATEWAY_ENTRY"));
+  return resolveEntry("gateway", process.env.CAPYDESK_GATEWAY_ENTRY);
 }

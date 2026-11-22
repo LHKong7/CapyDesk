@@ -9,7 +9,6 @@
  */
 import fs from "node:fs";
 import os from "node:os";
-import { envSetting } from "./env";
 
 const MiB = 1024 * 1024;
 
@@ -105,8 +104,8 @@ export function memoryLimits(
   const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, 8);
   return {
     total,
-    maxRunningAgents: Math.max(1, override(envSetting("MAX_RUNNING_AGENTS", env)) ?? agents),
-    maxDesktops: override(envSetting("MAX_DESKTOPS", env)) ?? desktops,
+    maxRunningAgents: Math.max(1, override(env.CAPYDESK_MAX_RUNNING_AGENTS) ?? agents),
+    maxDesktops: override(env.CAPYDESK_MAX_DESKTOPS) ?? desktops,
   };
 }
 

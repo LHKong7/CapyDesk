@@ -42,5 +42,3 @@ next-env.d.ts
 
 # CapyDesk runtime state (pids, logs)
 /.capydesk/
-# its name before the rename (a link to .capydesk once moved)
-/.anywhere

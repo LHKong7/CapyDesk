@@ -20,7 +20,6 @@ import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
 import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
-import { storageKey } from "@/components/storage-key";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
@@ -424,7 +423,7 @@ function SandboxBanner({ group }: { group: boolean }) {
   );
 }
 
-const SEEN_KEY = storageKey("group-seen");
+const SEEN_KEY = "capydesk:group-seen";
 
 /**
  * Unread messages per group, for this browser: messages after the last one

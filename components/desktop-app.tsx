@@ -30,7 +30,6 @@ import {
 
 import { AgentOverlay, type OverlayMark, type OverlayWindow } from "@/components/agent-overlay";
 import { DesktopStatusStrip, type DesktopAgentChip } from "@/components/desktop-status";
-import { storageKey } from "@/components/storage-key";
 import { VncViewer, type VncViewerHandle, type ViewerState } from "@/components/vnc-viewer";
 import {
   RESOLUTION_PRESETS,
@@ -161,7 +160,7 @@ export function DesktopApp({
   // Remember display preferences per browser.
   useEffect(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey("view")) ?? "{}");
+      const saved = JSON.parse(localStorage.getItem("capydesk:view") ?? "{}");
       const timer = setTimeout(() => {
         if (saved.scale === "fit" || saved.scale === "actual") setScale(saved.scale);
         if (typeof saved.resolution === "string") setResolution(saved.resolution);
@@ -173,7 +172,7 @@ export function DesktopApp({
   }, []);
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey("view"), JSON.stringify({ scale, resolution }));
+      localStorage.setItem("capydesk:view", JSON.stringify({ scale, resolution }));
     } catch {
       /* storage unavailable */
     }

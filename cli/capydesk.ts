@@ -7,7 +7,7 @@
  */
 import { parseArgs } from "node:util";
 
-import { KNOWN_SESSIONS, migrateStateDir } from "../lib/desktop/config";
+import { KNOWN_SESSIONS } from "../lib/desktop/config";
 import {
   checkDependencies,
   DesktopError,
@@ -64,9 +64,6 @@ function printStatus(status: DesktopStatus) {
 }
 
 async function main() {
-  // The project was called anywhere: its state directory moves to the new name first (as the server does).
-  const moved = migrateStateDir();
-  if (moved) console.error(`moved ${moved} to .capydesk (the project is now CapyDesk; the old name stays as a link)`);
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

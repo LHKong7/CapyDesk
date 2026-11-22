@@ -17,7 +17,6 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 
 import type { BoundaryMode, LaunchWorkspace } from "./workspace-config";
-import { envSetting } from "../system/env";
 
 export interface SandboxSpec {
   mode: BoundaryMode;
@@ -93,7 +92,7 @@ let available: boolean | undefined;
 export function sandboxAvailable(): boolean {
   if (available === undefined) {
     // CAPYDESK_SANDBOX=off on the server turns the sandbox off (e.g. to compare behavior).
-    if (envSetting("SANDBOX") === "off") return (available = false);
+    if (process.env.CAPYDESK_SANDBOX === "off") return (available = false);
     const result = spawnSync("bwrap", ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], { timeout: 5_000, stdio: "ignore" });
     available = result.status === 0;
   }

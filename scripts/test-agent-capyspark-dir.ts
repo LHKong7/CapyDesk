@@ -11,7 +11,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { capySparkDir, migrateCapySparkDir } from "../lib/agent/settings";
 
-const DIR_VARIABLES = ["CAPYDESK_CAPYSPARK_DIR", "ANYWHERE_CAPYSPARK_DIR", "ANYWHERE_IGOR_DIR", "ANYWHERE_PI_AGENT_DIR"] as const;
+const DIR_VARIABLES = ["CAPYDESK_CAPYSPARK_DIR"] as const;
 let previous: Record<string, string | undefined> = {};
 let stateDir: string;
 
@@ -46,12 +46,6 @@ function assertMoved(from: string): void {
 
 test("the CapySpark directory is capyspark/ in the state directory unless configured", () => {
   assert.equal(capySparkDir(stateDir), path.join(stateDir, "capyspark"));
-  process.env.ANYWHERE_PI_AGENT_DIR = path.join(stateDir, "oldest");
-  assert.equal(capySparkDir(stateDir), path.join(stateDir, "oldest"));
-  process.env.ANYWHERE_IGOR_DIR = path.join(stateDir, "old");
-  assert.equal(capySparkDir(stateDir), path.join(stateDir, "old"));
-  process.env.ANYWHERE_CAPYSPARK_DIR = path.join(stateDir, "anywhere");
-  assert.equal(capySparkDir(stateDir), path.join(stateDir, "anywhere"), "the variable's name from before the rename to CapyDesk");
   process.env.CAPYDESK_CAPYSPARK_DIR = path.join(stateDir, "new");
   assert.equal(capySparkDir(stateDir), path.join(stateDir, "new"));
 });

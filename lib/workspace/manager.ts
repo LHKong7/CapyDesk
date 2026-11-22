@@ -25,7 +25,6 @@ import {
   type WorkspaceInfo,
 } from "./workspace-config";
 import { isWithin, realpathDeep } from "./paths";
-import { envSetting } from "../system/env";
 
 const SYSTEM_DIRS = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin", "/snap", "/sys", "/usr", "/var"];
 const SIZE_TTL_MS = 30_000;
@@ -45,7 +44,7 @@ export interface WorkspaceManagerOptions {
 
 /** CAPYDESK_WORKSPACE_ROOTS (separated like PATH), or the home directory. */
 export function workspaceRoots(env: NodeJS.ProcessEnv = process.env): string[] {
-  const configured = (envSetting("WORKSPACE_ROOTS", env) ?? "").split(path.delimiter).map((item) => item.trim()).filter(Boolean);
+  const configured = (env.CAPYDESK_WORKSPACE_ROOTS ?? "").split(path.delimiter).map((item) => item.trim()).filter(Boolean);
   return configured.length ? configured : [os.homedir()];
 }
 
@@ -106,7 +105,7 @@ export class WorkspaceManager {
         return [];
       }
     });
-    this.homePath = options.homePath ?? envSetting("AGENT_CWD") ?? os.homedir();
+    this.homePath = options.homePath ?? process.env.CAPYDESK_AGENT_CWD ?? os.homedir();
     this.load();
   }
 

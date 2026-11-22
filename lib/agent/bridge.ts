@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
 import {
-  isReviewEntryType,
+  REVIEW_ENTRY_TYPE,
   type ServerReply,
   type ServerRequest,
 } from "./approval-shared";
@@ -70,7 +70,6 @@ import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { AdmitCancelled } from "../system/memory";
 import { toUiEvent } from "./ui-event";
-import { envSetting } from "../system/env";
 
 type Json = Record<string, unknown>;
 
@@ -475,7 +474,7 @@ export class AgentBridge {
 
       const workspaces = this.launchWorkspaces?.(profile);
       const primary = workspaces?.find((workspace) => workspace.primary);
-      const cwd = primary?.path ?? profile.cwd ?? envSetting("AGENT_CWD") ?? os.homedir();
+      const cwd = primary?.path ?? profile.cwd ?? process.env.CAPYDESK_AGENT_CWD ?? os.homedir();
       const boundary = profile.boundary ?? "off";
       const baseEnv = {
         // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
@@ -1220,7 +1219,7 @@ function usableModel(model: Json | undefined, available: ModelRef[]): ModelRef |
 }
 
 function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
-  if (!entry || entry.type !== "custom" || !isReviewEntryType(entry.customType)) return null;
+  if (!entry || entry.type !== "custom" || entry.customType !== REVIEW_ENTRY_TYPE) return null;
   const data = entry.data as ReviewRecord | undefined;
   return data && typeof data.toolCallId === "string" ? data : null;
 }

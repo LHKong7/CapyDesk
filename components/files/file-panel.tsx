@@ -524,7 +524,7 @@ function VersionsView({ workspaceId, path: file, request, tick, onShow, onClose 
           {list.map((version) => (
             <li key={version.commit} className="rounded-lg border border-white/10 px-3 py-2">
               <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                <span className="font-medium text-zinc-200">{version.author === "anywhere" ? "CapyDesk" : version.author}</span>
+                <span className="font-medium text-zinc-200">{version.author}</span>
                 <span className="text-zinc-500">{KIND_LABELS[version.kind]} · {formatAge(version.at)}</span>
                 <span className="font-mono text-[10px] text-zinc-600">{version.commit.slice(0, 8)}</span>
               </div>

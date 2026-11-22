@@ -13,7 +13,7 @@ CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent` 1.
 
 The pi agent itself is no longer used CapyDesk.
 
-CapySpark was called Igor until it was renamed (capybaras keep calm, sparks bring the energy). Only the name changed: the directory `<stateDir>/igor/` is moved on the first start (below), and `ANYWHERE_IGOR_DIR` still works.
+CapySpark was called Igor until it was renamed (capybaras keep calm, sparks bring the energy). Only the name changed: the directory `<stateDir>/igor/` is moved on the first start (below).
 
 ## Contents
 
@@ -544,7 +544,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 
 ### The CapySpark directory
 
-The CapySpark directory is `<stateDir>/capyspark/` (`capySparkDir()` in `lib/agent/settings.ts`; `CAPYDESK_CAPYSPARK_DIR` or the older `ANYWHERE_CAPYSPARK_DIR`, `ANYWHERE_IGOR_DIR` and `ANYWHERE_PI_AGENT_DIR` override). The first start after a rename moves the older directory here: Igor's `<stateDir>/igor/`, or pi's `<stateDir>/pi/` on a state directory that never ran Igor. It is one rename, sessions included, and a link with the old name stays (`igor → capyspark`; an older `pi → igor` link keeps working through it) (`migrateCapySparkDir`).
+The CapySpark directory is `<stateDir>/capyspark/` (`capySparkDir()` in `lib/agent/settings.ts`; `CAPYDESK_CAPYSPARK_DIR` overrides). The first start after a rename moves the older directory here: Igor's `<stateDir>/igor/`, or pi's `<stateDir>/pi/` on a state directory that never ran Igor. It is one rename, sessions included, and a link with the old name stays (`igor → capyspark`; an older `pi → igor` link keeps working through it) (`migrateCapySparkDir`).
 
 | File | Read by | Content |
 |---|---|---|
@@ -587,7 +587,7 @@ Per-agent locations come from `agentPaths` and `memberPaths` in `lib/agent/profi
 
 | Variable | Effect |
 |---|---|
-| `CAPYDESK_CAPYSPARK_DIR` (`ANYWHERE_CAPYSPARK_DIR`, `ANYWHERE_IGOR_DIR`, `ANYWHERE_PI_AGENT_DIR`) | The CapySpark directory |
+| `CAPYDESK_CAPYSPARK_DIR` | The CapySpark directory |
 | `CAPYDESK_CAPYSPARK_ENTRY`, `CAPYDESK_GATEWAY_ENTRY` | Run another worker or gateway file |
 | `CAPYDESK_AGENT_CWD` | The home workspace (default: the home directory) |
 | `CAPYSPARK_OFFLINE` | No remote catalog fetches (pi's `PI_OFFLINE`) |

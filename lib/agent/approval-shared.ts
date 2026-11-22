@@ -6,13 +6,6 @@
 
 /** Custom session entry CapySpark's permission module appends for every approval decision. */
 export const REVIEW_ENTRY_TYPE = "capydesk-review";
-/** Its name in sessions from when the project was called anywhere (read, never written). */
-const LEGACY_REVIEW_ENTRY_TYPE = "anywhere-review";
-
-/** Whether a custom entry's type is an approval decision's (REVIEW_ENTRY_TYPE, or its older name). */
-export function isReviewEntryType(customType: unknown): boolean {
-  return customType === REVIEW_ENTRY_TYPE || customType === LEGACY_REVIEW_ENTRY_TYPE;
-}
 
 /** What an agent asks the server about the shared desktop (lib/desktop/lease.ts answers). */
 export type DesktopRequest =
@@ -64,6 +57,6 @@ export type ActivityReply =
 export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest;
 export type ServerReply = DesktopReply | GroupReply | ActivityReply;
 
-/** Custom message type of group messages delivered into a member instance's session (older sessions have `anywhere-group`). */
+/** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";
 

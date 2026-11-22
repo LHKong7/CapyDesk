@@ -3,7 +3,7 @@
  * model (capyspark/script-model.ts) on its own, then whole tests through a real
  * AgentRegistry, CapySpark process and model gateway, with scripts/mock-llm.mjs
  * as the agents' "real" model (it does the model test's task like a real one).
- * Agents without a desktop, so it runs anywhere; bash passes only where tmux
+ * Agents without a desktop, so it runs on any machine; bash passes only where tmux
  * is installed (and the sandbox checks only where bubblewrap works).
  */
 import assert from "node:assert/strict";

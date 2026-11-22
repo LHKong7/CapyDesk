@@ -22,8 +22,6 @@ import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
-import { storageKey } from "@/components/storage-key";
-
 /** Client messages that get a `reply`; their requestId is filled in by `request`. */
 export type RequestMessage =
   | Extract<ClientMessage, { type: "get_skill" | "save_skill" | "delete_skill" | "upload_skill" }>
@@ -111,8 +109,8 @@ export interface AgentsConnection {
   cancelAgentTest(agentId: string): boolean;
 }
 
-const SELECTED_KEY = storageKey("selected-agent");
-const GROUP_KEY = storageKey("open-group");
+const SELECTED_KEY = "capydesk:selected-agent";
+const GROUP_KEY = "capydesk:open-group";
 /** The desktop agents share (lib/desktop/config.ts DEFAULT_DESKTOP_ID). */
 const SHARED_DESKTOP_ID = "main";
 /** Group messages kept as they arrive; beyond that the oldest go (and can be loaded again). */

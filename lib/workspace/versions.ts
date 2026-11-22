@@ -30,7 +30,7 @@ const KINDS = ["base", "run", "user", "undo", "restore"] as const;
 const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 const SIZE_TTL_MS = 60_000;
 const noop = () => {};
-/** The commit message trailer that says what made a version (versions from when the project was called anywhere have `Anywhere-Kind`). */
+/** The commit message trailer that says what made a version. */
 const KIND_TRAILER = "CapyDesk-Kind";
 export type VersionKind = (typeof KINDS)[number];
 
@@ -310,7 +310,7 @@ export class WorkspaceVersions {
       if (!record.trim()) continue;
       const [head, tail = ""] = record.split("\x1d");
       const [commit, at, author, message, body] = head.split("\x1f");
-      const kind = /(?:CapyDesk|Anywhere)-Kind: (\w+)/.exec(body ?? "")?.[1] as VersionKind | undefined;
+      const kind = /CapyDesk-Kind: (\w+)/.exec(body ?? "")?.[1] as VersionKind | undefined;
       const files = tail.split("\n").flatMap((line) => {
         const match = /^([AMD])\t(.+)$/.exec(line);
         return match ? [{ status: match[1] as "A" | "M" | "D", path: match[2] }] : [];

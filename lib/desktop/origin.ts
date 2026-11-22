@@ -1,7 +1,5 @@
 import { isIP } from "node:net";
 
-import { envSetting } from "../system/env";
-
 /**
  * Guards for requests that control the desktop or the agent (WebSockets and
  * POST /api/desktop).
@@ -65,10 +63,10 @@ const list = (value: string | undefined) =>
 
 /** Extra allowed origins from CAPYDESK_ALLOWED_ORIGINS (comma separated). */
 export function allowedOriginsFromEnv(): string[] {
-  return list(envSetting("ALLOWED_ORIGINS"));
+  return list(process.env.CAPYDESK_ALLOWED_ORIGINS);
 }
 
 /** Extra host names this server answers to, from CAPYDESK_ALLOWED_HOSTS (comma separated). */
 export function allowedHostsFromEnv(): string[] {
-  return list(envSetting("ALLOWED_HOSTS")).map((host) => hostnameOf(host));
+  return list(process.env.CAPYDESK_ALLOWED_HOSTS).map((host) => hostnameOf(host));
 }

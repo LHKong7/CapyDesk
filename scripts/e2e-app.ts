@@ -503,7 +503,6 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
   process.env.CAPYDESK_SESSION = "openbox";
   process.env.CAPYDESK_RESOLUTION = "1280x800x24";
   delete process.env.CAPYDESK_VNC_PORT; // 5900 + display, so each desktop has its own
-  delete process.env.ANYWHERE_VNC_PORT; // (its name before the rename)
   process.env.CAPYDESK_AGENT_CWD = path.join(stateDir, "home");
   fs.mkdirSync(path.join(stateDir, "home"), { recursive: true });
   const capySparkDir = path.join(stateDir, "capyspark");
