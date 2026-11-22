@@ -39,7 +39,8 @@ export interface TerminalBackend {
     command: string,
     cwd: string,
     options: {
-      onData: (data: Buffer) => void;
+      /** Output as it comes; a returned promise asks to wait with the next output until it settles (backpressure). */
+      onData: (data: Buffer) => void | Promise<void>;
       signal?: AbortSignal;
       /** Seconds. */
       timeout?: number;

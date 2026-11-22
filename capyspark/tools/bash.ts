@@ -33,6 +33,8 @@ export interface BashToolDetails {
 
 /** Minimum time between streamed partial results. */
 export const BASH_UPDATE_THROTTLE_MS = 100;
+/** Output waiting for the full output file beyond which the command's output waits (OutputAccumulator.drained). */
+export const MAX_PENDING_WRITE_BYTES = 8 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // ANSI escape sequences
@@ -152,6 +154,25 @@ export class OutputAccumulator {
     };
     if (options.persistIfTruncated && truncation.truncated) this.ensureTempFile();
     return { content: truncation.content, truncation, fullOutputPath: this.tempFileError ? undefined : this.tempFilePath };
+  }
+
+  /**
+   * Undefined while the full output file keeps up with the output; once
+   * more than MAX_PENDING_WRITE_BYTES wait to be written, a promise for when
+   * they are, so a fast command never piles its output up in memory.
+   */
+  drained(): Promise<void> | undefined {
+    const stream = this.tempFileStream;
+    if (!stream || stream.destroyed || stream.writableLength < MAX_PENDING_WRITE_BYTES) return undefined;
+    return new Promise((resolve) => {
+      const done = () => {
+        stream.off("drain", done);
+        stream.off("close", done);
+        resolve();
+      };
+      stream.on("drain", done);
+      stream.on("close", done);
+    });
   }
 
   async closeTempFile(): Promise<void> {
@@ -323,6 +344,7 @@ export function createBashTool(): ToolDef<BashToolInput, BashToolDetails | undef
         if (!acceptingOutput) return;
         output.append(data);
         scheduleOutputUpdate();
+        return output.drained();
       };
 
       const finishOutput = async () => {

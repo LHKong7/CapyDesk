@@ -135,17 +135,27 @@ export class SessionFormatError extends Error {
 
 const CHUNK = 1 << 20;
 
+/** Where a line is in its file, in bytes (without the newline). */
+interface LineSpan {
+  offset: number;
+  length: number;
+}
+
 /**
  * Each line of a file, read in chunks (a session file can outgrow the
- * longest string V8 allows, about 512 MiB). Says whether the file ends
- * with a newline (an empty file counts as ending with one).
+ * longest string V8 allows, about 512 MiB), with where it is in the file.
+ * Says whether the file ends with a newline (an empty file counts as
+ * ending with one).
  */
-function forEachLine(file: string, onLine: (line: string) => void): { endsWithNewline: boolean } {
+function forEachLine(file: string, onLine: (line: string, span: LineSpan) => void): { endsWithNewline: boolean } {
   const fd = fs.openSync(file, "r");
   try {
     const chunk = Buffer.alloc(CHUNK);
     let pending: Buffer[] = [];
     let lastByte = 10;
+    /** The file offset of the chunk, and of the line being read. */
+    let position = 0;
+    let lineStart = 0;
     for (;;) {
       const read = fs.readSync(fd, chunk, 0, CHUNK, null);
       if (read === 0) break;
@@ -153,15 +163,18 @@ function forEachLine(file: string, onLine: (line: string) => void): { endsWithNe
       let start = 0;
       for (let newline = view.indexOf(10, start); newline !== -1; newline = view.indexOf(10, start)) {
         pending.push(view.subarray(start, newline));
-        onLine(Buffer.concat(pending).toString("utf8"));
+        const end = position + newline;
+        onLine(Buffer.concat(pending).toString("utf8"), { offset: lineStart, length: end - lineStart });
         pending = [];
         start = newline + 1;
+        lineStart = end + 1;
       }
       // The chunk buffer is reused: keep a copy of the unfinished line.
       if (start < read) pending.push(Buffer.from(view.subarray(start)));
       lastByte = view[read - 1];
+      position += read;
     }
-    if (pending.length) onLine(Buffer.concat(pending).toString("utf8"));
+    if (pending.length) onLine(Buffer.concat(pending).toString("utf8"), { offset: lineStart, length: position - lineStart });
     return { endsWithNewline: lastByte === 10 };
   } finally {
     fs.closeSync(fd);
@@ -225,7 +238,12 @@ export class SessionFile {
   static open(file: string): SessionFile {
     let header: SessionHeader | null = null;
     const entries: SessionEntry[] = [];
-    const { endsWithNewline } = forEachLine(file, (line) => {
+    // A long session's file holds every screenshot it ever took. Their data is
+    // set aside while reading, so memory never holds them all at once, and
+    // read back afterwards only for the entries still in the context: what
+    // releaseImages() would have kept.
+    const setAside = new Map<string, LineSpan>();
+    const { endsWithNewline } = forEachLine(file, (line, span) => {
       if (!line.trim()) return;
       let record: Record<string, unknown>;
       try {
@@ -239,8 +257,11 @@ export class SessionFile {
       }
       if (typeof record.id !== "string" || typeof record.type !== "string") return;
       if (record.type === "message") {
-        const message = record.message as { role?: string } | undefined;
+        const message = record.message as { role?: string; content?: unknown } | undefined;
         if (message?.role === "hookMessage") message.role = "custom";
+        if (message && setAsideImages(message)) setAside.set(record.id, span);
+      } else if (record.type === "custom_message" && setAsideImages(record)) {
+        setAside.set(record.id, span);
       }
       entries.push(record as unknown as SessionEntry);
     });
@@ -249,7 +270,38 @@ export class SessionFile {
     if (found.version === 1) throw new SessionFormatError(`${file} uses session format 1, which CapySpark does not read.`);
     // A partial last line (a write cut short) is left behind; new entries start on a line of their own (pi does this too).
     if (!endsWithNewline) fs.appendFileSync(file, "\n");
-    return new SessionFile(file, { ...found, version: SESSION_VERSION }, entries, true);
+    const session = new SessionFile(file, { ...found, version: SESSION_VERSION }, entries, true);
+    if (setAside.size) session.readBackImages(setAside);
+    return session;
+  }
+
+  /** Read back the images `open` set aside, for the entries in the context. */
+  private readBackImages(setAside: Map<string, LineSpan>) {
+    const wanted = [...this.visibleIds()]
+      .flatMap((id) => {
+        const span = setAside.get(id);
+        return span ? [{ id, ...span }] : [];
+      })
+      .sort((a, b) => a.offset - b.offset);
+    if (!wanted.length) return;
+    const fd = fs.openSync(this.file, "r");
+    try {
+      for (const { id, offset, length } of wanted) {
+        const bytes = Buffer.alloc(length);
+        fs.readSync(fd, bytes, 0, length, offset);
+        let record: { message?: { content?: unknown }; content?: unknown };
+        try {
+          record = JSON.parse(bytes.toString("utf8"));
+        } catch {
+          continue;
+        }
+        const entry = this.byId.get(id);
+        if (entry?.type === "message") (entry.message as { content?: unknown }).content = record.message?.content;
+        else if (entry?.type === "custom_message") entry.content = record.content as typeof entry.content;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   /**
@@ -422,9 +474,7 @@ export class SessionFile {
    * the context replaces with a context edit. Returns how many were released.
    */
   releaseImages(leafId: string | null = this.leaf): number {
-    const context = this.projection(leafId).entries.map((item) => item.entry);
-    const visible = new Set(context.map((entry) => entry.id));
-    for (const entry of context) if (entry.type === "context_edit") visible.delete(entry.targetId);
+    const visible = this.visibleIds(leafId);
     let released = 0;
     for (const entry of this.all) {
       if (visible.has(entry.id)) continue;
@@ -444,6 +494,14 @@ export class SessionFile {
       }
     }
     return released;
+  }
+
+  /** The entries whose own content the model sees from `leafId` (a context edit replaces its target's). */
+  private visibleIds(leafId: string | null = this.leaf): Set<string> {
+    const context = this.projection(leafId).entries.map((item) => item.entry);
+    const visible = new Set(context.map((entry) => entry.id));
+    for (const entry of context) if (entry.type === "context_edit") visible.delete(entry.targetId);
+    return visible;
   }
 
   /** Root-to-leaf path. */
@@ -511,6 +569,14 @@ function withoutImageData(content: unknown): { blocks: unknown[]; count: number 
     return { type: "text", text: RELEASED_IMAGE };
   });
   return count ? { blocks, count } : null;
+}
+
+/** Replace the images in `holder.content` with notes (as releaseImages does); whether there were any. */
+function setAsideImages(holder: { content?: unknown }): boolean {
+  const content = withoutImageData(holder.content);
+  if (!content) return false;
+  holder.content = content.blocks;
+  return true;
 }
 
 /** The messages one entry contributes to the model's context. */

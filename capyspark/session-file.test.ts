@@ -38,6 +38,30 @@ test("a partial last line is left behind: later entries start on a line of their
   assert.deepEqual(texts(SessionFile.open(session.file)), ["one", "two", "three", "four"], "the conversation survives the next restart");
 });
 
+test("reopening reads back only the images still in the context, byte for byte", (t) => {
+  const dir = temp(t);
+  const session = SessionFile.create(dir, dir);
+  const image = (n: number) => ({ type: "image" as const, data: `${"Q".repeat(1500 * 1024)}${n}`, mimeType: "image/png" });
+  const content = (id: string, file: SessionFile) => (file.getEntry(id) as { message: { content: { type: string; data?: string; text?: string }[] } }).message.content;
+  // Screenshots before a compaction (out of the context), multi-byte text around them, and a chunk-sized line.
+  const old = [1, 2, 3].map((n) => session.appendMessage({ role: "user", content: [{ type: "text", text: `截图 ${n} é` }, image(n)], timestamp: n }));
+  const kept = session.appendMessage({ role: "user", content: [{ type: "text", text: "还在上下文里 ✓" }, image(4)], timestamp: 4 });
+  session.appendCompaction({ summary: "earlier work", firstKeptEntryId: kept, tokensBefore: 100 });
+  const custom = session.appendCustomMessage("anywhere-group", [{ type: "text", text: "群消息 ü" }, image(5)], true);
+  const after = session.appendMessage({ role: "user", content: [{ type: "text", text: "x".repeat(1024 * 1024 - 40) }, image(6)], timestamp: 6 });
+
+  const reopened = SessionFile.open(session.file);
+  for (const id of old) {
+    assert.ok(!content(id, reopened).some((block) => block.type === "image"), "a compacted screenshot stays out of memory");
+  }
+  assert.deepEqual(content(kept, reopened)[1], image(4), "the kept message has its image back");
+  assert.equal(content(kept, reopened)[0].text, "还在上下文里 ✓");
+  assert.deepEqual((reopened.getEntry(custom) as { content: unknown[] }).content[1], image(5), "a custom message's image too");
+  assert.deepEqual(content(after, reopened)[1], image(6));
+  assert.equal(reopened.releaseImages(), 0, "nothing in memory that releaseImages would drop");
+  assert.equal(JSON.stringify(reopened.projection().messages), JSON.stringify(session.projection().messages), "the same context as before the restart");
+});
+
 test("lines longer than a read chunk are read whole", (t) => {
   const dir = temp(t);
   const session = SessionFile.create(dir, dir);

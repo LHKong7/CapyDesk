@@ -20,8 +20,15 @@ export const directBackend: TerminalBackend = {
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      child.stdout.on("data", onData);
-      child.stderr.on("data", onData);
+      // A stream waits while the output's consumer catches up.
+      const forward = (stream: NodeJS.ReadableStream) => stream.on("data", (data: Buffer) => {
+        const waiting = onData(data);
+        if (!waiting) return;
+        stream.pause();
+        void waiting.finally(() => stream.resume());
+      });
+      forward(child.stdout);
+      forward(child.stderr);
       let stopped: "aborted" | "timeout" | undefined;
       const killGroup = () => {
         try {
