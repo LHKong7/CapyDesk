@@ -412,15 +412,27 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           <Field label="名称">
             <input className={inputClass} value={draft.name} maxLength={PROFILE_LIMITS.name} onChange={(e) => set("name", e.target.value)} />
           </Field>
-          <div className="flex gap-3">
-            <Field label="头像">
-              <input
-                className={`${inputClass} w-20 text-center`}
-                value={draft.emoji}
-                placeholder="🙂"
-                maxLength={PROFILE_LIMITS.emoji}
-                onChange={(e) => set("emoji", e.target.value)}
-              />
+          <div className="flex flex-wrap gap-3">
+            <Field label="头像" hint="留空使用 CapySpark，或输入自定义 emoji。">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="自定义头像 emoji"
+                  className={`${inputClass} w-20 text-center`}
+                  value={draft.emoji}
+                  placeholder="默认"
+                  maxLength={PROFILE_LIMITS.emoji}
+                  onChange={(e) => set("emoji", e.target.value)}
+                />
+                {draft.emoji && (
+                  <button
+                    type="button"
+                    onClick={() => set("emoji", "")}
+                    className="text-xs text-amber-300 hover:text-amber-200"
+                  >
+                    使用 CapySpark
+                  </button>
+                )}
+              </div>
             </Field>
             <Field label="颜色">
               <div className="flex flex-wrap gap-1.5 pt-1">

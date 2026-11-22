@@ -90,6 +90,12 @@ npm run desktop:start
 
 ## The agent
 
+<img src="public/brand/capyspark-mascot.png" alt="CapySpark, a calm capybara with two glowing spark tufts" width="240" />
+
+CapySpark's mascot is the default agent avatar. Custom emoji still take precedence;
+clear the avatar field in agent settings to use CapySpark again.
+The [brand assets](docs/brand/README.md) include transparent PNGs and terminal-friendly ASCII art.
+
 Each agent is a CapySpark process (`capyspark/`). CapySpark is anywhere's own agent
 runtime, modeled on [pi](https://github.com/earendil-works/pi): the same agent
 loop, file and shell tools, skills, session files and compaction, and pi's

@@ -1,5 +1,9 @@
 # CapySpark: technical reference
 
+<img src="../public/brand/capyspark-avatar.png" alt="CapySpark mascot" width="112" />
+
+[Mascot, PNGs and ASCII brand assets](brand/README.md)
+
 CapySpark is anywhere's agent runtime: the program that runs each chat agent, talks to the model, runs tools and keeps the conversation on disk. This document describes how it works as built. The design and the reasoning behind it (why a runtime of our own, what was ported from pi and why, the phases) are in Chinese in [`agent-runtime-design.md`](agent-runtime-design.md). Where the two disagree, the code and this document are current.
 
 CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent` 1.5.2, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
