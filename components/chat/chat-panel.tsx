@@ -105,7 +105,7 @@ export function ChatPanel({
   return (
     <div className="flex h-full min-h-0 flex-col bg-zinc-950">
       <header className="relative flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-3">
-        {title ?? <span className="font-semibold tracking-tight">anywhere</span>}
+        {title ?? <span className="font-semibold tracking-tight">CapyDesk</span>}
         <AgentStatusPill status={status} />
         <div className="ml-auto flex items-center gap-0.5">
           {headerActions}

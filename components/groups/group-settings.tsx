@@ -392,11 +392,11 @@ export function GroupSettingsDialog({
       {usage}
       {confirmDelete && (
         <div className="space-y-2 text-xs text-red-200">
-          <p>删除后，群消息和成员在群里的会话会移到 .anywhere/trash/。</p>
+          <p>删除后，群消息和成员在群里的会话会移到 .capydesk/trash/。</p>
           {canDeleteWorkspace ? (
             <label className="flex cursor-pointer items-center gap-2 text-zinc-300">
               <input type="checkbox" className="accent-red-400" checked={deleteWorkspace} onChange={(e) => setDeleteWorkspace(e.target.checked)} />
-              也删除随群新建的群工作区（文件移到 .anywhere/trash/）
+              也删除随群新建的群工作区（文件移到 .capydesk/trash/）
             </label>
           ) : (
             <p className="text-zinc-400">群工作区会保留。</p>

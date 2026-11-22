@@ -79,7 +79,7 @@ export function SkillLibraryDialog({
   const remove = (name: string) => run(async () => {
     await request({ type: "delete_skill", name });
     setConfirmDelete(null);
-    setNotice(`已删除 ${name}，文件移到了 .anywhere/trash/。`);
+    setNotice(`已删除 ${name}，文件移到了 .capydesk/trash/。`);
   });
 
   const upload = (file: File) => run(async () => {

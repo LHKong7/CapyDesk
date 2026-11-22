@@ -1,5 +1,5 @@
 /**
- * The agent test's scripted model (`anywhere-test/script`): it answers with the
+ * The agent test's scripted model (`capydesk-test/script`): it answers with the
  * steps of the latest user message's `PLAN: [...]`, the format of
  * scripts/mock-llm.mjs, in process and without a network. An agent test
  * (lib/agent/agent-test.ts) uses it to call each of the agent's tools through

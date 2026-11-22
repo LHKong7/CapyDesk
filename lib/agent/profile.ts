@@ -6,7 +6,7 @@
  * it must stay free of Next/React imports. The profile type and its
  * validation live in the client-safe agent-config.ts.
  *
- * The default agent ("main") keeps every location anywhere used before
+ * The default agent ("main") keeps every location CapyDesk used before
  * multiple agents existed, so existing state needs no migration.
  */
 import path from "node:path";
@@ -63,7 +63,7 @@ export function agentPaths(stateDir: string, id: string = DEFAULT_AGENT_ID): Age
       sessionDir: undefined,
       instructionsFile: path.join(root, "instructions.md"),
       terminalDir: path.join(stateDir, "agent-terminal"),
-      tmuxSocket: "anywhere-agent",
+      tmuxSocket: "capydesk-agent",
     };
   }
   return {
@@ -72,7 +72,7 @@ export function agentPaths(stateDir: string, id: string = DEFAULT_AGENT_ID): Age
     sessionDir: path.join(root, "sessions"),
     instructionsFile: path.join(root, "instructions.md"),
     terminalDir: path.join(root, "agent-terminal"),
-    tmuxSocket: `anywhere-agent-${id}`,
+    tmuxSocket: `capydesk-agent-${id}`,
   };
 }
 
@@ -91,7 +91,7 @@ export function memberPaths(stateDir: string, groupId: string, agentId: string):
     sessionDir: path.join(root, "sessions"),
     instructionsFile: path.join(root, "instructions.md"),
     terminalDir: path.join(root, "agent-terminal"),
-    tmuxSocket: `anywhere-agent-${id}`,
+    tmuxSocket: `capydesk-agent-${id}`,
   };
 }
 
@@ -116,7 +116,7 @@ export function testPaths(stateDir: string, agentId: string): AgentPaths & { roo
     sessionDir: path.join(root, "sessions"),
     instructionsFile: path.join(root, "instructions.md"),
     terminalDir: path.join(root, "agent-terminal"),
-    tmuxSocket: `anywhere-agent-${testInstanceId(agentId)}`,
+    tmuxSocket: `capydesk-agent-${testInstanceId(agentId)}`,
   };
 }
 

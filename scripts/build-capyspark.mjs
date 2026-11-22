@@ -3,7 +3,7 @@
  * "启动和打包"): build/capyspark/worker.mjs (one per agent) and
  * build/capyspark/gateway.mjs (the model gateway), plus build/capyspark/image-worker.mjs,
  * the thread the worker resizes images in. npm packages stay external and
- * load from node_modules; anywhere's own TypeScript is bundled, so the
+ * load from node_modules; CapyDesk's own TypeScript is bundled, so the
  * processes need no tsx (about 60 MB less each). lib/agent/capyspark-entry.ts
  * picks these up when NODE_ENV=production.
  */

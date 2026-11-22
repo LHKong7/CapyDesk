@@ -30,6 +30,7 @@ import {
 
 import { AgentOverlay, type OverlayMark, type OverlayWindow } from "@/components/agent-overlay";
 import { DesktopStatusStrip, type DesktopAgentChip } from "@/components/desktop-status";
+import { storageKey } from "@/components/storage-key";
 import { VncViewer, type VncViewerHandle, type ViewerState } from "@/components/vnc-viewer";
 import {
   RESOLUTION_PRESETS,
@@ -160,7 +161,7 @@ export function DesktopApp({
   // Remember display preferences per browser.
   useEffect(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("anywhere:view") ?? "{}");
+      const saved = JSON.parse(localStorage.getItem(storageKey("view")) ?? "{}");
       const timer = setTimeout(() => {
         if (saved.scale === "fit" || saved.scale === "actual") setScale(saved.scale);
         if (typeof saved.resolution === "string") setResolution(saved.resolution);
@@ -172,7 +173,7 @@ export function DesktopApp({
   }, []);
   useEffect(() => {
     try {
-      localStorage.setItem("anywhere:view", JSON.stringify({ scale, resolution }));
+      localStorage.setItem(storageKey("view"), JSON.stringify({ scale, resolution }));
     } catch {
       /* storage unavailable */
     }
@@ -399,7 +400,7 @@ export function DesktopApp({
 
         {statusError && desktop === null && (
           <Overlay>
-            <Card title="无法连接 anywhere 服务" icon={<RefreshCw className="size-5" />}>
+            <Card title="无法连接 CapyDesk 服务" icon={<RefreshCw className="size-5" />}>
               <p className="text-sm text-zinc-400">{statusError}</p>
             </Card>
           </Overlay>

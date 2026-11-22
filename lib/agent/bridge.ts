@@ -9,7 +9,7 @@
  * snapshot.
  *
  * Each bridge runs the agent described by its profile (lib/agent/profile.ts);
- * without one it runs the default agent with anywhere's original file layout.
+ * without one it runs the default agent with CapyDesk's original file layout.
  */
 import os from "node:os";
 
@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { resolveStateDir } from "../desktop/config";
 import { startDesktop, withUtf8Locale, type DesktopStatus } from "../desktop/manager";
 import {
-  REVIEW_ENTRY_TYPE,
+  isReviewEntryType,
   type ServerReply,
   type ServerRequest,
 } from "./approval-shared";
@@ -70,6 +70,7 @@ import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { AdmitCancelled } from "../system/memory";
 import { toUiEvent } from "./ui-event";
+import { envSetting } from "../system/env";
 
 type Json = Record<string, unknown>;
 
@@ -88,7 +89,7 @@ interface BridgeOptions {
   admit?: () => Promise<void> | void;
   /** Called whenever the agent's summary may have changed. */
   onChange?: () => void;
-  /** Defaults to ANYWHERE_STATE_DIR / ./.anywhere. */
+  /** Defaults to CAPYDESK_STATE_DIR / ./.capydesk. */
   stateDir?: string;
   /** Answers the agent's requests to the server: the shared desktop (its turn, screenshots, launches) and its group. */
   /** A server request from the agent; `signal` aborts when the agent withdraws it (host_cancel). */
@@ -99,7 +100,7 @@ interface BridgeOptions {
   prepareDesktop?: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   /**
    * The workspaces the agent works with; the primary one is the agent's working
-   * directory. Without it the agent works in `profile.cwd`, ANYWHERE_AGENT_CWD
+   * directory. Without it the agent works in `profile.cwd`, CAPYDESK_AGENT_CWD
    * or the home directory.
    */
   launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
@@ -474,7 +475,7 @@ export class AgentBridge {
 
       const workspaces = this.launchWorkspaces?.(profile);
       const primary = workspaces?.find((workspace) => workspace.primary);
-      const cwd = primary?.path ?? profile.cwd ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir();
+      const cwd = primary?.path ?? profile.cwd ?? envSetting("AGENT_CWD") ?? os.homedir();
       const boundary = profile.boundary ?? "off";
       const baseEnv = {
         // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
@@ -1219,7 +1220,7 @@ function usableModel(model: Json | undefined, available: ModelRef[]): ModelRef |
 }
 
 function reviewFromEntry(entry: Json | undefined): ReviewRecord | null {
-  if (!entry || entry.type !== "custom" || entry.customType !== REVIEW_ENTRY_TYPE) return null;
+  if (!entry || entry.type !== "custom" || !isReviewEntryType(entry.customType)) return null;
   const data = entry.data as ReviewRecord | undefined;
   return data && typeof data.toolCallId === "string" ? data : null;
 }

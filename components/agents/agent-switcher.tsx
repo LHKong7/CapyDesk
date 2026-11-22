@@ -53,7 +53,7 @@ export function AgentSwitcher({
     };
   }, [open]);
 
-  if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">anywhere</span>;
+  if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">CapyDesk</span>;
   const others = (agents ?? []).filter((agent) => !agent.group && (selectedGroup || agent.id !== selectedId));
   const waiting = others.some((agent) => agent.requests.length > 0);
 

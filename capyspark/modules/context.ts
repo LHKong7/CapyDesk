@@ -11,7 +11,7 @@ export function workspacesModule(context: ModuleContext): CapySparkModule {
   const { workspaces, boundary } = context.config;
   return {
     name: "workspaces",
-    promptSections: () => ({ anywhere_workspaces: workspaceGuide(workspaces, boundary.mode, boundary.sandbox) }),
+    promptSections: () => ({ capydesk_workspaces: workspaceGuide(workspaces, boundary.mode, boundary.sandbox) }),
   };
 }
 
@@ -21,7 +21,7 @@ export function groupModule(context: ModuleContext): CapySparkModule | null {
     name: "group",
     async promptSections() {
       const reply = await context.host.server<GroupReply>({ op: "group_context" }, { ok: true, prompt: null }).catch(() => null);
-      return { anywhere_group: reply?.ok && "prompt" in reply && reply.prompt ? reply.prompt : null };
+      return { capydesk_group: reply?.ok && "prompt" in reply && reply.prompt ? reply.prompt : null };
     },
   };
 }

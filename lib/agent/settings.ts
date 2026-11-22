@@ -1,6 +1,6 @@
 /**
  * Persistent agent settings (server-only). Stored next to the desktop state
- * in `.anywhere/`, so every project keeps its own agent configuration.
+ * in `.capydesk/`, so every project keeps its own agent configuration.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +15,7 @@ import {
   type CustomProviderConfig,
   type CustomProviderInput,
 } from "./providers";
+import { envSetting } from "../system/env";
 
 export interface AgentSettings {
   approvalMode: ApprovalMode;
@@ -32,15 +33,15 @@ export function agentSettingsPath(stateDir = resolveStateDir()): string {
 /**
  * The CapySpark directory (docs/agent-runtime-design.md, "CapySpark 目录"): auth.json,
  * models.json, settings.json, AGENTS.md, skills/, mcp.json and main's
- * sessions. Project-local by default; ANYWHERE_CAPYSPARK_DIR (or the older
- * ANYWHERE_IGOR_DIR and ANYWHERE_PI_AGENT_DIR) moves it.
+ * sessions. Project-local by default; CAPYDESK_CAPYSPARK_DIR (or the older
+ * ANYWHERE_CAPYSPARK_DIR, ANYWHERE_IGOR_DIR and ANYWHERE_PI_AGENT_DIR) moves it.
  */
 export function capySparkDir(stateDir = resolveStateDir()): string {
   return path.resolve(/*turbopackIgnore: true*/ configuredCapySparkDir() ?? path.join(stateDir, "capyspark"));
 }
 
 function configuredCapySparkDir(): string | undefined {
-  return process.env.ANYWHERE_CAPYSPARK_DIR || process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR || undefined;
+  return envSetting("CAPYSPARK_DIR") || process.env.ANYWHERE_IGOR_DIR || process.env.ANYWHERE_PI_AGENT_DIR || undefined;
 }
 
 /** The directory's earlier names, newest first: the runtime was Igor, and before that pi. */
@@ -120,7 +121,10 @@ export function writeAgentSettings(
 }
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const NO_AUTH_KEY = "anywhere-local-no-auth";
+/** The key saved for a service that needs none (models.json, auth.json). */
+const NO_AUTH_KEY = "capydesk-local-no-auth";
+/** Whether a saved key is the no-key marker, under its name from when the project was called anywhere too. */
+const isNoAuthKey = (key: unknown) => key === NO_AUTH_KEY || key === "anywhere-local-no-auth";
 type JsonObject = Record<string, unknown>;
 
 function isObject(value: unknown): value is JsonObject {
@@ -239,8 +243,8 @@ export function readCustomProviders(stateDir = resolveStateDir()): CustomProvide
       if (!isObject(value) || !Array.isArray(value.models)) continue;
       const credential = auth[provider];
       const noAuth = isObject(credential) && credential.type === "api_key"
-        ? credential.key === NO_AUTH_KEY
-        : value.apiKey === NO_AUTH_KEY;
+        ? isNoAuthKey(credential.key)
+        : isNoAuthKey(value.apiKey);
       for (const model of value.models) {
         if (!isObject(model)) continue;
         const overrides = isObject(value.modelOverrides) ? value.modelOverrides : {};
@@ -287,8 +291,8 @@ export function saveCustomProvider(input: CustomProviderInput, stateDir = resolv
   }
   const credential = auth[config.provider];
   const hasCredential = isObject(credential) && credential.type === "api_key" &&
-    typeof credential.key === "string" && !!credential.key && credential.key !== NO_AUTH_KEY;
-  const hasConfigKey = typeof entry.apiKey === "string" && !!entry.apiKey && entry.apiKey !== NO_AUTH_KEY;
+    typeof credential.key === "string" && !!credential.key && !isNoAuthKey(credential.key);
+  const hasConfigKey = typeof entry.apiKey === "string" && !!entry.apiKey && !isNoAuthKey(entry.apiKey);
   if (!config.noAuth && !key.trim() && !hasCredential && !hasConfigKey) {
     throw new Error("请填写 API Key，或选择无需密钥的服务。");
   }

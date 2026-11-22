@@ -1,6 +1,6 @@
 # 设计说明：自定义多 Agent
 
-> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
+> 本文写于 CapyDesk 用 pi 运行 agent 的时期。现在 agent 运行在 CapyDesk 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
 
 本文设计第一项功能：**用户按自己的需求创建多个 agent**，每个 agent 有自己的指令、模型、技能（Skills）、工具和会话，可以同时运行。尚未实现。
 
@@ -26,8 +26,8 @@
 |---|---|---|
 | 一个 `AgentBridge` | `server.ts` 里 `new AgentBridge()` | 每个 agent 一个实例，由注册表管理 |
 | 会话选择 | `bridge.ts` 用 `--continue` | 每个 agent 一个 `--session-dir`，`--continue` 只接自己的会话 |
-| 审批模式和模型 | `.anywhere/agent.json` 全局一份 | 每个 agent 一个配置文件 |
-| Agent 终端 | `agent/terminal.ts`：tmux socket `anywhere-agent`、目录 `agent-terminal/` 写死 | 按 agent id 区分 |
+| 审批模式和模型 | `.capydesk/agent.json` 全局一份 | 每个 agent 一个配置文件 |
+| Agent 终端 | `agent/terminal.ts`：tmux socket `capydesk-agent`、目录 `agent-terminal/` 写死 | 按 agent id 区分 |
 | 一个桌面 | `lib/desktop/manager.ts` 每个 state 目录一个 `desktop.json` | 桌面池 + 共享桌面上的操作租约 |
 | VNC 代理 | `vnc-proxy.ts` 的 `getVncTarget()` 只看默认桌面 | 增加 `desktop` 参数 |
 | 协议 | `protocol.ts` 的消息不带 agent 标识 | 加 `agentId` |
@@ -54,12 +54,12 @@ interface AgentProfile {
   installedSkills: boolean;   // 是否也加载本机已安装的技能（~/.agents/skills 等）
   contextFiles: boolean;      // 是否读取工作目录中的 AGENTS.md / CLAUDE.md
   approvalMode: ApprovalMode;
-  cwd?: string;               // 默认是 ANYWHERE_AGENT_CWD 或用户主目录
+  cwd?: string;               // 默认是 CAPYDESK_AGENT_CWD 或用户主目录
   desktop: { mode: "shared" | "dedicated" | "none"; desktopId?: string };
 }
 ```
 
-保存在 `.anywhere/agents/<id>/agent.json` 的 `profile` 字段里（阶段 1a 已实现，见 `lib/agent/profile-store.ts`）。`approvalMode` 和 `model` 仍在顶层，和现有 `AgentSettings` 的格式一致，所以 `agent/approval.ts` 读审批模式的方式不用改。默认 agent 继续使用 `.anywhere/agent.json`，只是多了 `profile` 字段；没有时按当前行为补默认值。指令正文也存在 `profile` 里，`instructions.md` 只是启动 pi 前生成的文件。配置的类型、校验和模板在浏览器和服务器共用的 `lib/agent/agent-config.ts` 中。
+保存在 `.capydesk/agents/<id>/agent.json` 的 `profile` 字段里（阶段 1a 已实现，见 `lib/agent/profile-store.ts`）。`approvalMode` 和 `model` 仍在顶层，和现有 `AgentSettings` 的格式一致，所以 `agent/approval.ts` 读审批模式的方式不用改。默认 agent 继续使用 `.capydesk/agent.json`，只是多了 `profile` 字段；没有时按当前行为补默认值。指令正文也存在 `profile` 里，`instructions.md` 只是启动 pi 前生成的文件。配置的类型、校验和模板在浏览器和服务器共用的 `lib/agent/agent-config.ts` 中。
 
 ### 配置怎样变成 pi 的启动参数
 
@@ -67,17 +67,17 @@ pi 的参数已经覆盖了大部分需要，只需要一个纯函数 `buildPiAr
 
 | 配置项 | pi 参数 / 环境变量 | 说明 |
 |---|---|---|
-| 指令（追加） | `--append-system-prompt .anywhere/agents/<id>/instructions.md` | 追加在 pi 的系统提示词之后。默认方式 |
-| 指令（替换） | `--system-prompt .anywhere/agents/<id>/instructions.md` | 替换 pi 的基础系统提示词，见下面的“替换系统提示词” |
+| 指令（追加） | `--append-system-prompt .capydesk/agents/<id>/instructions.md` | 追加在 pi 的系统提示词之后。默认方式 |
+| 指令（替换） | `--system-prompt .capydesk/agents/<id>/instructions.md` | 替换 pi 的基础系统提示词，见下面的“替换系统提示词” |
 | 模型、思考级别 | `--model provider/id`、`--thinking <level>` | 运行中切换模型仍用现有的 `set_model` RPC |
-| 技能 | `--no-skills`，再对每个勾选的技能加 `--skill .anywhere/skills/<name>` | `--no-skills` 关掉自动发现（包括共享 agent 目录里的 `skills/`），只加载勾选的。勾选“本机已安装的技能”时不加 `--no-skills` |
+| 技能 | `--no-skills`，再对每个勾选的技能加 `--skill .capydesk/skills/<name>` | `--no-skills` 关掉自动发现（包括共享 agent 目录里的 `skills/`），只加载勾选的。勾选“本机已安装的技能”时不加 `--no-skills` |
 | 工具 | `--tools <列表>` | 见下面的工具预设 |
 | 上下文文件 | 关闭时加 `--no-context-files` | |
-| 会话 | `--session-dir .anywhere/agents/<id>/sessions` + `--continue` | 默认 agent 不加 `--session-dir`，保持原位置 |
-| 审批 | `ANYWHERE_AGENT_SETTINGS=.anywhere/agents/<id>/agent.json` | 扩展每次调用工具前都会重读，改了立即生效 |
-| 终端 | `ANYWHERE_AGENT_ID=<id>` | 决定 tmux socket、任务目录、窗口标题 |
-| 桌面 | `DISPLAY=:<n>`；无桌面时设 `ANYWHERE_AGENT_DESKTOP=none` | 无桌面时扩展不注册图形工具，也不注入桌面说明 |
-| 凭据、自定义模型 | `PI_CODING_AGENT_DIR=.anywhere/pi`（不变） | `auth.json`、`models.json` 所有 agent 共用 |
+| 会话 | `--session-dir .capydesk/agents/<id>/sessions` + `--continue` | 默认 agent 不加 `--session-dir`，保持原位置 |
+| 审批 | `CAPYDESK_AGENT_SETTINGS=.capydesk/agents/<id>/agent.json` | 扩展每次调用工具前都会重读，改了立即生效 |
+| 终端 | `CAPYDESK_AGENT_ID=<id>` | 决定 tmux socket、任务目录、窗口标题 |
+| 桌面 | `DISPLAY=:<n>`；无桌面时设 `CAPYDESK_AGENT_DESKTOP=none` | 无桌面时扩展不注册图形工具，也不注入桌面说明 |
+| 凭据、自定义模型 | `PI_CODING_AGENT_DIR=.capydesk/pi`（不变） | `auth.json`、`models.json` 所有 agent 共用 |
 
 ### 替换系统提示词
 
@@ -85,7 +85,7 @@ pi 的系统提示词由几部分拼成：基础指令，加上工具说明、�
 
 - **仍然保留**：
   - 工具定义：作为工具参数单独发给模型，不在提示词正文里；
-  - anywhere 注入的桌面说明（`anywhere_desktop` 段落）：里面有截图坐标的换算方式和“需要密码时停下来问用户”的规则，去掉后点击会点错位置，所以有桌面的 agent 始终保留；
+  - CapyDesk 注入的桌面说明（`capydesk_desktop` 段落）：里面有截图坐标的换算方式和“需要密码时停下来问用户”的规则，去掉后点击会点错位置，所以有桌面的 agent 始终保留；
   - 审批：在工具调用钩子里执行，和提示词无关。
 - **被替换**：pi 默认的工作方式说明，比如怎样使用工具、怎样回答。
 
@@ -106,7 +106,7 @@ pi 的系统提示词由几部分拼成：基础指令，加上工具说明、�
 | `readonly`（只读） | `read, grep, find, ls, screenshot` | 只看不改的顾问 |
 | 自定义 | 从可用工具列表中勾选（包括 pi 默认不启用的 `grep`、`find`、`ls`） | |
 
-可用工具列表在 pi 启动后通过 RPC 获取，包括 anywhere 扩展注册的桌面工具和 MCP 工具。审批规则不变：`agent/approval.ts` 里的只读工具清单照旧，工具预设只决定 agent **有没有**某个工具，审批决定**能不能执行**某次调用。
+可用工具列表在 pi 启动后通过 RPC 获取，包括 CapyDesk 扩展注册的桌面工具和 MCP 工具。审批规则不变：`agent/approval.ts` 里的只读工具清单照旧，工具预设只决定 agent **有没有**某个工具，审批决定**能不能执行**某次调用。
 
 ### 新建时的模板
 
@@ -126,7 +126,7 @@ pi 的系统提示词由几部分拼成：基础指令，加上工具说明、�
 
 技能遵循 pi 实现的 Agent Skills 规范：一个目录，包含 `SKILL.md`（带 `name`、`description` frontmatter），可以附带 `scripts/`、`references/`、`assets/`。pi 启动时只把技能的名称和描述放进系统提示词，需要时模型再读完整内容。
 
-- **存放位置**：`.anywhere/skills/<name>/`。不放在共享的 `.anywhere/pi/skills/`，因为那里的技能会被每个 agent 自动加载。
+- **存放位置**：`.capydesk/skills/<name>/`。不放在共享的 `.capydesk/pi/skills/`，因为那里的技能会被每个 agent 自动加载。
 - **在网页上**：
   - 列出所有技能，显示描述和哪些 agent 在用；
   - 新建、编辑：名称、描述、正文（Markdown 编辑器）；
@@ -140,7 +140,7 @@ pi 的系统提示词由几部分拼成：基础指令，加上工具说明、�
 
 ### 技能和审批
 
-技能可以让 agent 运行附带的脚本，但这些脚本只能通过 `bash` 运行，照常经过审批。规范里的 `allowed-tools`（实验性的“预先批准工具”）**不会绕过** anywhere 的审批：审批在 anywhere 扩展的工具调用钩子里进行，需要验证 pi 不会因为这个字段跳过钩子（见“需要先验证”）。
+技能可以让 agent 运行附带的脚本，但这些脚本只能通过 `bash` 运行，照常经过审批。规范里的 `allowed-tools`（实验性的“预先批准工具”）**不会绕过** CapyDesk 的审批：审批在 CapyDesk 扩展的工具调用钩子里进行，需要验证 pi 不会因为这个字段跳过钩子（见“需要先验证”）。
 
 ## 多实例运行
 
@@ -148,11 +148,11 @@ pi 的系统提示词由几部分拼成：基础指令，加上工具说明、�
 
 - `AgentBridge` 保留原名，改为每个 agent 一个实例。构造时传入 agent 的配置（`profile`），由 `agentPaths` 算出它的文件位置，用 `buildPiArgs` 生成启动参数；其余逻辑（事件、审批对话框、历史、接管）不变。（已在阶段 0 完成。）
 - 新文件 `lib/agent/registry.ts` 负责：
-  - 读取 `.anywhere/agents/*/agent.json`，创建、复制、删除 agent；
+  - 读取 `.capydesk/agents/*/agent.json`，创建、复制、删除 agent；
   - **按需启动**：沿用现有的 `ensureStarted()`，收到第一条消息时才启动 pi；
   - **空闲回收**：空闲一段时间后停止 pi 进程（会话文件保留，下次用 `--session` 恢复），因为 pi 会把整个会话保留在内存里；
   - **启动前检查内存**：同时运行的 agent 数按机器内存决定，见“内存与并发”。
-- 删除 agent 时，会话历史移到 `.anywhere/trash/` 而不是直接删除。
+- 删除 agent 时，会话历史移到 `.capydesk/trash/` 而不是直接删除。
 
 ### 桌面
 
@@ -164,7 +164,7 @@ agent 使用桌面有三种方式：
 | `dedicated`（独占） | agent 有自己的桌面。只在内存足够时可选 | 每个桌面一套 Xvfb、桌面会话和其中运行的应用。额外的桌面默认用 Openbox、1280×800 |
 | `none`（无桌面） | 只用终端和文件 | 没有截图和点击工具；命令输出只在聊天的工具卡片里显示 |
 
-**桌面池**（`lib/desktop/pool.ts`，阶段 3 已实现）：独占桌面的目录是 `.anywhere/desktops/<agent id>/`，display 从 `:100` 起找空闲的（跳过有 X 锁或 socket 的，以及其他独占桌面记下的），重启时优先用上次的；一次只启动一个，避免两个 agent 抢同一个 display。默认会话是 Openbox（装了的话）、1280×800，可用 `ANYWHERE_DEDICATED_SESSION`、`ANYWHERE_DEDICATED_RESOLUTION` 修改。默认桌面继续使用 `.anywhere/desktop.json` 和 `:99`。独占桌面的数量上限按机器内存决定，见“内存与并发”。
+**桌面池**（`lib/desktop/pool.ts`，阶段 3 已实现）：独占桌面的目录是 `.capydesk/desktops/<agent id>/`，display 从 `:100` 起找空闲的（跳过有 X 锁或 socket 的，以及其他独占桌面记下的），重启时优先用上次的；一次只启动一个，避免两个 agent 抢同一个 display。默认会话是 Openbox（装了的话）、1280×800，可用 `CAPYDESK_DEDICATED_SESSION`、`CAPYDESK_DEDICATED_RESOLUTION` 修改。默认桌面继续使用 `.capydesk/desktop.json` 和 `:99`。独占桌面的数量上限按机器内存决定，见“内存与并发”。
 
 独占桌面的 agent 不参加共享桌面的租约（只有它自己在操作），接管和交还只影响它自己；窗口归属的标注目前只覆盖共享桌面。界面上，有独占桌面时桌面区域上方出现标签页（共享桌面 + 每个独占桌面），并跟随当前选中的 agent 切换。把 agent 改回共享或无桌面、或删除它时，它的独占桌面会停止并删除目录。
 
@@ -174,7 +174,7 @@ agent 使用桌面有三种方式：
 - 先审批，后取租约，等待用户审批时不占用桌面。
 - 持有者最后一次图形操作后空闲约 5 秒自动释放；有人排队时最长持有约 60 秒（先来先得）。
 - 桌面每次换手，租约代数加一。如果某个 agent 上次截图后桌面被别人用过，它的下一个坐标类操作会被拒绝，并提示“桌面已被<名称>操作过，请先截图”，避免拿旧截图点错位置。
-- 租约由服务器管理（`lib/desktop/lease.ts`，阶段 1b 已实现），扩展通过现有的扩展对话框通道请求（`agent/desktop-channel.ts`，标题带 `anywhere-server:` 前缀（原为 `anywhere-desktop:`，Agent Team 改为通用的服务器请求通道），与审批的 `APPROVAL_TITLE_PREFIX` 做法相同）。这类请求不显示给用户；请求来自哪个 pi 进程就是哪个 agent，不需要额外的身份验证。
+- 租约由服务器管理（`lib/desktop/lease.ts`，阶段 1b 已实现），扩展通过现有的扩展对话框通道请求（`agent/desktop-channel.ts`，标题带 `capydesk-server:` 前缀（原为 `capydesk-desktop:`，Agent Team 改为通用的服务器请求通道），与审批的 `APPROVAL_TITLE_PREFIX` 做法相同）。这类请求不显示给用户；请求来自哪个 pi 进程就是哪个 agent，不需要额外的身份验证。
 - 实现上，“租约代数”是一个动作序号：每次图形操作和每次交还桌面都加一；agent 每次截图记下当时的序号。别人在它截图之后动过桌面，它的下一个坐标或键盘操作就会被拒绝。`open_app` 和打开 Agent 终端窗口不依赖截图，不做这项检查，但仍要等轮到自己。
 
 ### 在桌面上标出谁在做什么
@@ -200,7 +200,7 @@ agent 使用桌面有三种方式：
 
 ### Agent 终端
 
-`agent/terminal.ts` 按 `ANYWHERE_AGENT_ID` 区分：tmux socket 为 `anywhere-agent-<id>`，任务目录为 `.anywhere/agents/<id>/agent-terminal/`，窗口标题为“Agent 终端 · <名称>”，窗口位置按 agent 错开。默认 agent 保持原来的 socket 和目录。
+`agent/terminal.ts` 按 `CAPYDESK_AGENT_ID` 区分：tmux socket 为 `capydesk-agent-<id>`，任务目录为 `.capydesk/agents/<id>/agent-terminal/`，窗口标题为“Agent 终端 · <名称>”，窗口位置按 agent 错开。默认 agent 保持原来的 socket 和目录。
 
 ## 协议：一条 `/agent` 连接，多路复用
 
@@ -249,7 +249,7 @@ agent 使用桌面有三种方式：
 
 ## 安全
 
-- **扩展代码不能从网页上传或编辑**。扩展在 pi 启动时直接运行，不经过任何审批；而指令和技能只是文字，它们引发的操作都要经过审批。这和现有“任意桌面会话命令只能从命令行设置”的原则一致。以后如果要支持自定义扩展，只从服务器上的目录（例如 `.anywhere/extensions/`）中选择，由管理员放进去。
+- **扩展代码不能从网页上传或编辑**。扩展在 pi 启动时直接运行，不经过任何审批；而指令和技能只是文字，它们引发的操作都要经过审批。这和现有“任意桌面会话命令只能从命令行设置”的原则一致。以后如果要支持自定义扩展，只从服务器上的目录（例如 `.capydesk/extensions/`）中选择，由管理员放进去。
 - 指令和技能**不能降低审批级别**，审批模式是唯一的开关。
 - 技能名、agent id 都用严格的格式校验，它们同时用作目录名。
 - 每个 agent 仍以启动服务的系统用户身份运行；多 agent 不改变这一点。README 中关于隔离的建议照旧适用。
@@ -295,12 +295,12 @@ agent 使用桌面有三种方式：
 - 每个 agent 的用量（tokens、费用、上下文占用）来自 pi 的 `get_session_stats`，每轮结束后更新，显示在 agent 设置里。
 - 独占桌面的上限为 0 时，设置面板里的“独占桌面”选项显示为不可用，并说明原因。
 - 2 GiB 的机器上，默认桌面建议用 Openbox（README 中已有这条建议）。
-- 环境变量 `ANYWHERE_MAX_RUNNING_AGENTS`、`ANYWHERE_MAX_DESKTOPS` 可以覆盖计算出的上限，但启动前的内存检查始终有效。
+- 环境变量 `CAPYDESK_MAX_RUNNING_AGENTS`、`CAPYDESK_MAX_DESKTOPS` 可以覆盖计算出的上限，但启动前的内存检查始终有效。
 
 ## 存储布局
 
 ```
-.anywhere/
+.capydesk/
   agent.json, desktop.json, agent-terminal/, pi/sessions/   # 默认 agent，保持原样
   pi/auth.json, pi/models.json                              # 所有 agent 共用
   history-images/                                           # 所有 agent 共用（按内容寻址）
@@ -327,7 +327,7 @@ agent 使用桌面有三种方式：
 | `lib/desktop/vnc-proxy.ts`、`app/api/desktop/route.ts` | 增加 `desktop` 参数 |
 | `lib/agent/protocol.ts`、`agent-ws.ts` | `agentId` 信封、订阅、agent 和技能的消息及其校验 |
 | `agent/extension.ts` | 无桌面时不注册图形工具、不注入桌面说明 |
-| `agent/terminal.ts` | 按 `ANYWHERE_AGENT_ID` 区分 socket、目录、窗口标题和位置 |
+| `agent/terminal.ts` | 按 `CAPYDESK_AGENT_ID` 区分 socket、目录、窗口标题和位置 |
 | `agent/tools.ts`、`agent/desktop-channel.ts`（阶段 1b） | 图形工具执行前等轮到自己、检查截图是否过期；截图后报告；报告 `open_app` 启动的进程 |
 | `components/use-agents.ts`（替代 `use-agent.ts`，阶段 1a） | 一条连接：所有 agent 的摘要，加上当前选中 agent 的快照和实时事件 |
 | `components/agent-overlay.tsx` | 按 agent 着色的动作标记和名牌、窗口名牌和边框 |
@@ -350,12 +350,12 @@ agent 使用桌面有三种方式：
 ## 需要先验证的 pi 行为
 
 1. `--no-skills` 加上若干个 `--skill <目录>` 时，只加载列出的技能，并且共享 agent 目录里的 `skills/` 和 `~/.agents/skills/` 都不会加载。**阶段 0 已部分验证**（pi 1.5.2，用 `get_commands` 查看）：加 `--no-skills` 时只有技能库里勾选的技能，共享 agent 目录里的技能不出现；不加时两者都有。`~/.agents/skills/` 尚未测试。**阶段 2 再次验证**：在网页上给无桌面 agent 勾选上传的技能并关闭“本机已安装的技能”后，`/skill:csv-report` 展开成 `<skill name="csv-report" location="…/skills/csv-report/SKILL.md">`；勾选前同一命令只是普通文字。
-2. `--tools` 的白名单对 anywhere 扩展注册的工具（包括替换后的 `bash`）同样有效。
+2. `--tools` 的白名单对 CapyDesk 扩展注册的工具（包括替换后的 `bash`）同样有效。
 3. `--append-system-prompt <文件>` 和扩展在 `before_agent_start` 中注入的桌面说明可以同时生效。
 4. `--session-dir` 和 `--continue` 组合使用时只看指定目录；`history-store.ts` 对会话目录没有其它假设。**阶段 0 已部分验证**：新会话文件直接建在 `agents/<id>/sessions/` 下（不像默认位置那样按工作目录分子目录）。**阶段 1b 已验证**：用 mock 模型对话后重启服务器，无桌面 agent 用 `--continue` 接回了该目录里的会话。
 5. 技能 frontmatter 里的 `allowed-tools` 不会让工具调用跳过扩展的审批钩子。（阶段 2 的做法：保存和上传时直接去掉这个字段，并在界面上提示，所以即使 pi 会认它也不影响审批。）
 6. 多个扩展对话框可以同时挂起（租约请求和审批请求同时存在时互不影响）。
-7. 用 `--system-prompt` 替换后，pi 是否仍然拼上工具说明、技能列表、上下文文件和扩展注入的段落（尤其是 anywhere 的桌面说明）。
+7. 用 `--system-prompt` 替换后，pi 是否仍然拼上工具说明、技能列表、上下文文件和扩展注入的段落（尤其是 CapyDesk 的桌面说明）。
 8. 实测基础占用、单个 pi 进程（短会话和长会话）和一个 Openbox 桌面加浏览器的内存，校准“内存与并发”中的三个估计值。
 9. `xdotool` 能取到常见应用（Firefox、文件管理器、xfce4-terminal）窗口的 pid；取不到的应用按“启动后几秒内出现的新窗口”归属是否可靠。另外确认 `xdotool search --onlyvisible --name '.*'` 能列出所有应用窗口，以及 `getwindowgeometry` 给出的是窗口在屏幕上的位置（`lib/desktop/windows.ts` 依赖这两点）。
 
@@ -363,7 +363,7 @@ agent 使用桌面有三种方式：
 
 | 问题 | 决定 |
 |---|---|
-| 是否允许完全替换系统提示词 | 允许。替换的是 pi 的基础指令，anywhere 的桌面说明、工具定义和审批不受影响 |
+| 是否允许完全替换系统提示词 | 允许。替换的是 pi 的基础指令，CapyDesk 的桌面说明、工具定义和审批不受影响 |
 | 技能的导入方式 | 只支持上传（zip 或单个 `SKILL.md`），暂不支持从 git 仓库或网址导入 |
 | 新 agent 默认用哪种桌面 | 共享桌面，并在画面上标出每个 agent 在做什么、在操作哪个窗口 |
 | 目标机器 | 以 2 GiB 内存为基准，按机器内存自动扩展上限，启动前再检查实际可用内存 |

@@ -15,7 +15,7 @@ const GiB = 1024 ** 3;
 const skip = !versionsAvailable() && "needs git";
 
 function temp(t: TestContext) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-versions-")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-versions-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -131,7 +131,7 @@ test("registry: an agent's run becomes a version it can undo from the chat; pane
 
   await registry.handle({ type: "file_history", requestId: "h", workspaceId }, client);
   const versions = (reply("h").data as { versions: VersionInfo[] }).versions;
-  assert.deepEqual(versions.map((version) => [version.kind, version.author]), [["run", "研究员"], ["user", "用户"], ["base", "anywhere"]]);
+  assert.deepEqual(versions.map((version) => [version.kind, version.author]), [["run", "研究员"], ["user", "用户"], ["base", "CapyDesk"]]);
   await registry.handle({ type: "read_version", requestId: "r", workspaceId, path: "brief.md", commit: versions[1].commit }, client);
   assert.equal((reply("r").data as { text: string }).text, "v1");
 

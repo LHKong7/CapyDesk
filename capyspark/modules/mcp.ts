@@ -146,7 +146,7 @@ function isTransientError(error: unknown): boolean {
 }
 
 function signInMessage(server: string): string {
-  return `MCP server "${server}" requires sign-in. The user can sign in on anywhere's settings page (模型服务 → MCP 服务器).`;
+  return `MCP server "${server}" requires sign-in. The user can sign in on CapyDesk's settings page (模型服务 → MCP 服务器).`;
 }
 
 // --- the server log (pi's log.js) --------------------------------------------------------------

@@ -1,7 +1,7 @@
 /**
  * Conformance of CapySpark with pi (docs/agent-runtime-design.md, "测试", 一致性):
  * the same scripted scenarios (`PLAN:` prompts for scripts/mock-llm.mjs) run
- * on both engines, and what the anywhere server gets from them must match:
+ * on both engines, and what the CapyDesk server gets from them must match:
  * the events after `toUiEvent` (plus the raw events the bridge reads itself),
  * the host requests in between, the session file's entries, the session read
  * back through lib/agent/history-store.ts, the last answer, and the files left
@@ -9,8 +9,8 @@
  * entry ids, tool call ids (numbered in order of appearance), timestamps,
  * durations, temp paths and the system prompt's text.
  *
- * pi's results (pi 1.5.2 with anywhere's extension) were recorded into
- * scripts/fixtures/capyspark-conformance/ before pi was removed from anywhere; they
+ * pi's results (pi 1.5.2 with CapyDesk's extension) were recorded into
+ * scripts/fixtures/capyspark-conformance/ before pi was removed from CapyDesk; they
  * can no longer be re-recorded. The test (`npm run test:capyspark`) runs the
  * scenarios on CapySpark and compares them with those fixtures, minus the intended
  * differences in `WHITELIST`. A changed scenario needs its fixture edited by
@@ -283,7 +283,7 @@ const WHITELIST = {
   capySparkOnlyTools: ["grep", "find", "ls"],
   /**
    * System prompt sections pi has and CapySpark leaves out: `docs` points at pi's
-   * own documentation, which is no help for anywhere's agents.
+   * own documentation, which is no help for CapyDesk's agents.
    */
   piOnlySections: ["docs"],
 };
@@ -394,7 +394,7 @@ function childEnv(): Record<string, string | undefined> {
 
 async function startEngine(engine: Engine, setup: Setup, profile: AgentProfile, stateDir: string, work: string): Promise<AgentProcess> {
   const paths = agentPaths(stateDir, profile.id);
-  if (engine === "pi") throw new Error("pi is no longer part of anywhere: its results are the recorded fixtures.");
+  if (engine === "pi") throw new Error("pi is no longer part of CapyDesk: its results are the recorded fixtures.");
   const gateway = setup.gateway!;
   const config = buildCapySparkConfig({
     profile,

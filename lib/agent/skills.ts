@@ -5,7 +5,7 @@
  *
  * Skills come from the web editor or an upload (a .zip with one skill, or a
  * single SKILL.md). The `allowed-tools` field is removed: skills never
- * pre-approve anything in anywhere; approvals stay with the agent's mode.
+ * pre-approve anything in CapyDesk; approvals stay with the agent's mode.
  */
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -42,7 +42,7 @@ function unquote(value: string): string {
   return text;
 }
 
-/** Read the frontmatter fields anywhere needs; keep everything else as it was. */
+/** Read the frontmatter fields CapyDesk needs; keep everything else as it was. */
 export function parseSkillMarkdown(source: string): ParsedSkill {
   const text = source.replace(/^﻿/, "").replace(/\r\n/g, "\n");
   const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);

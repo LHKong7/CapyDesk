@@ -13,7 +13,7 @@ import { deleteSkill, importSkill, listSkills, parseSkillMarkdown, readSkill, sa
 import { readZip } from "../lib/agent/zip";
 
 function tempState(t: TestContext) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-skills-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-skills-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

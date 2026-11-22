@@ -7,7 +7,7 @@
  *     trash/           files deleted from the file panel
  *
  * The home workspace ("home") is built in: the directory agents have always
- * worked in (ANYWHERE_AGENT_CWD or the home directory). It isn't stored.
+ * worked in (CAPYDESK_AGENT_CWD or the home directory). It isn't stored.
  */
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -25,6 +25,7 @@ import {
   type WorkspaceInfo,
 } from "./workspace-config";
 import { isWithin, realpathDeep } from "./paths";
+import { envSetting } from "../system/env";
 
 const SYSTEM_DIRS = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin", "/snap", "/sys", "/usr", "/var"];
 const SIZE_TTL_MS = 30_000;
@@ -35,16 +36,16 @@ type Json = Record<string, unknown>;
 
 export interface WorkspaceManagerOptions {
   stateDir: string;
-  /** Directories under which existing folders may be attached; default ANYWHERE_WORKSPACE_ROOTS or the home directory. */
+  /** Directories under which existing folders may be attached; default CAPYDESK_WORKSPACE_ROOTS or the home directory. */
   roots?: string[];
-  /** The home workspace's directory; default ANYWHERE_AGENT_CWD or the home directory. */
+  /** The home workspace's directory; default CAPYDESK_AGENT_CWD or the home directory. */
   homePath?: string;
   log?: (message: string) => void;
 }
 
-/** ANYWHERE_WORKSPACE_ROOTS (separated like PATH), or the home directory. */
+/** CAPYDESK_WORKSPACE_ROOTS (separated like PATH), or the home directory. */
 export function workspaceRoots(env: NodeJS.ProcessEnv = process.env): string[] {
-  const configured = (env.ANYWHERE_WORKSPACE_ROOTS ?? "").split(path.delimiter).map((item) => item.trim()).filter(Boolean);
+  const configured = (envSetting("WORKSPACE_ROOTS", env) ?? "").split(path.delimiter).map((item) => item.trim()).filter(Boolean);
   return configured.length ? configured : [os.homedir()];
 }
 
@@ -105,7 +106,7 @@ export class WorkspaceManager {
         return [];
       }
     });
-    this.homePath = options.homePath ?? process.env.ANYWHERE_AGENT_CWD ?? os.homedir();
+    this.homePath = options.homePath ?? envSetting("AGENT_CWD") ?? os.homedir();
     this.load();
   }
 
@@ -233,7 +234,7 @@ export class WorkspaceManager {
   private attachProblem(target: string, checkRoots: boolean): string | null {
     if (target === "/") return "不能关联根目录。";
     if (SYSTEM_DIRS.some((dir) => isWithin(dir, target))) return "不能关联系统目录。";
-    if (isWithin(this.realStateDir, target)) return "不能关联 anywhere 的状态目录。";
+    if (isWithin(this.realStateDir, target)) return "不能关联 CapyDesk 的状态目录。";
     if (checkRoots && !this.roots.some((root) => isWithin(root, target))) {
       return `只能关联这些目录之下的文件夹：${this.roots.join("、") || "（没有允许的目录）"}。`;
     }

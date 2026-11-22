@@ -15,7 +15,7 @@ function boundaryGuide(mode: BoundaryMode, sandbox: boolean): string[] {
   if (mode === "off") return [];
   const lines = mode === "strict"
     ? ["- Boundary (strict): you may read and write only inside these workspaces (read-only ones only read). Anything else is refused."]
-    : ["- Boundary: write only inside your writable workspaces; writing anywhere else needs the user's approval each time. anywhere's own state directory is off limits."];
+    : ["- Boundary: write only inside your writable workspaces; writing anywhere else needs the user's approval each time. CapyDesk's own state directory is off limits."];
   lines.push(sandbox
     ? `- Shell commands run in a sandbox: only your writable workspaces and /tmp can be written${mode === "strict" ? ", and HOME is a private directory" : ""}. If a command fails because it must write somewhere else, stop and tell the user which directory it needs, so they can add it as a workspace.`
     : mode === "strict" ? "- Shell commands are not sandboxed here, so each one needs the user's approval." : "- Keep shell commands inside your workspaces too.");

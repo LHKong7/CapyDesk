@@ -15,7 +15,7 @@
         "role": "system",
         "content": "",
         "sections": [
-          "anywhere_desktop",
+          "capydesk_desktop",
           "cwd",
           "docs",
           "preamble",
@@ -152,7 +152,7 @@
         "role": "system",
         "content": "",
         "sections": [
-          "anywhere_desktop",
+          "capydesk_desktop",
           "cwd",
           "docs",
           "preamble",
@@ -648,7 +648,7 @@
       "type": "entry_appended",
       "entry": {
         "type": "custom",
-        "customType": "anywhere-review",
+        "customType": "capydesk-review",
         "data": {
           "toolCallId": "call#1",
           "toolName": "write",
@@ -885,7 +885,7 @@
       "type": "entry_appended",
       "entry": {
         "type": "custom",
-        "customType": "anywhere-review",
+        "customType": "capydesk-review",
         "data": {
           "toolCallId": "call#2",
           "toolName": "write",
@@ -1095,7 +1095,7 @@
         "role": "system",
         "content": "",
         "sections": [
-          "anywhere_desktop",
+          "capydesk_desktop",
           "cwd",
           "docs",
           "preamble",
@@ -1345,7 +1345,7 @@
     },
     {
       "type": "custom",
-      "customType": "anywhere-review",
+      "customType": "capydesk-review",
       "data": {
         "toolCallId": "call#1",
         "toolName": "write",
@@ -1417,7 +1417,7 @@
     },
     {
       "type": "custom",
-      "customType": "anywhere-review",
+      "customType": "capydesk-review",
       "data": {
         "toolCallId": "call#2",
         "toolName": "write",

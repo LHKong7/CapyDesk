@@ -15,7 +15,7 @@ const image = (bytes = jpeg, mimeType = "image/jpeg") => ({ type: "image" as con
 const imageUrl = (message: ChatMessage) => (message.content as (ContentBlock & { url?: string })[])[0].url!;
 
 function fixture() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-history-media-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-history-media-"));
   return { dir, media: new HistoryMedia(dir), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 

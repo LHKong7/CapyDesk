@@ -2,7 +2,7 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { open, stat, type FileHandle } from "node:fs/promises";
 
-import { REVIEW_ENTRY_TYPE } from "./approval-shared";
+import { isReviewEntryType } from "./approval-shared";
 import type { ChatMessage, ReviewRecord } from "./protocol";
 
 const CHUNK_BYTES = 64 * 1024;
@@ -184,7 +184,7 @@ function messageFromEntry(entry: Entry): StoredMessage | null {
 }
 
 function reviewFromEntry(entry: Entry): ReviewRecord | null {
-  if (entry.type !== "custom" || entry.customType !== REVIEW_ENTRY_TYPE) return null;
+  if (entry.type !== "custom" || !isReviewEntryType(entry.customType)) return null;
   const value = record(entry.data);
   return value && typeof value.toolCallId === "string" && typeof value.toolName === "string" &&
     ["user", "agent", "auto"].includes(String(value.mode)) &&

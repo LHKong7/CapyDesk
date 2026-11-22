@@ -85,7 +85,7 @@ export interface ToolContext {
   terminal: TerminalBackend;
   /**
    * With a workspace boundary: whether a path a search found must be left
-   * out of its results (anywhere's state directory, when a workspace contains it).
+   * out of its results (CapyDesk's state directory, when a workspace contains it).
    */
   hidden?: (absolutePath: string) => boolean;
   /**

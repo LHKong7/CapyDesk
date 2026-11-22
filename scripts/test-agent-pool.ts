@@ -15,7 +15,7 @@ import { candidateDisplays } from "../lib/desktop/pool";
 const GiB = 1024 ** 3;
 
 function tempState(t: TestContext) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-pool-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-pool-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

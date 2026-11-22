@@ -40,5 +40,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# anywhere runtime state (pids, logs)
-/.anywhere/
+# CapyDesk runtime state (pids, logs)
+/.capydesk/
+# its name before the rename (a link to .capydesk once moved)
+/.anywhere

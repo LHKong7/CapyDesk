@@ -1,7 +1,7 @@
 /**
  * Agent processes over their lifetime, through a real AgentRegistry with a
  * stand-in for CapySpark (scripts/fixtures/fake-capyspark-worker.mjs, run as
- * ANYWHERE_CAPYSPARK_ENTRY): what happens when an agent is deleted, stopped,
+ * CAPYDESK_CAPYSPARK_ENTRY): what happens when an agent is deleted, stopped,
  * crashes or is asked twice while it starts.
  */
 import assert from "node:assert/strict";
@@ -16,7 +16,7 @@ import { AgentRegistry } from "../lib/agent/registry";
 
 const GiB = 1024 ** 3;
 const FAKE_WORKER = path.join(import.meta.dirname, "fixtures", "fake-capyspark-worker.mjs");
-const FAKE_VARIABLES = ["FAKE_LOG", "FAKE_READY_DELAY", "FAKE_START_DELAY", "FAKE_RUN_MS", "FAKE_CRASH_ON", "ANYWHERE_CAPYSPARK_ENTRY"];
+const FAKE_VARIABLES = ["FAKE_LOG", "FAKE_READY_DELAY", "FAKE_START_DELAY", "FAKE_RUN_MS", "FAKE_CRASH_ON", "CAPYDESK_CAPYSPARK_ENTRY"];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(condition: () => boolean, what: string, timeoutMs = 5_000) {
@@ -38,10 +38,10 @@ interface Logged {
 }
 
 function setup(t: TestContext, { maxRunningAgents = 8 } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-lifecycle-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-lifecycle-"));
   const logFile = path.join(dir, "fake.log");
   const saved = Object.fromEntries(FAKE_VARIABLES.map((name) => [name, process.env[name]]));
-  process.env.ANYWHERE_CAPYSPARK_ENTRY = FAKE_WORKER;
+  process.env.CAPYDESK_CAPYSPARK_ENTRY = FAKE_WORKER;
   process.env.FAKE_LOG = logFile;
   const registry = new AgentRegistry({
     stateDir: dir,

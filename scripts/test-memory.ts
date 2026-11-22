@@ -13,7 +13,7 @@ import type { AgentSnapshot } from "../lib/agent/protocol";
 import { MAX_LOG_TAIL_BYTES, tailFile } from "../lib/desktop/log-tail";
 
 test("log tail reads a bounded suffix of a large file, including long UTF-8 lines", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-log-tail-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-log-tail-"));
   const file = path.join(dir, "desktop.log");
   try {
     fs.writeFileSync(file, "one\ntwo\nthree\n");

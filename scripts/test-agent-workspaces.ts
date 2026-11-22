@@ -18,7 +18,7 @@ import { workspaceRelativePath, type WorkspaceSummary } from "../lib/workspace/w
 
 const GiB = 1024 ** 3;
 
-function temp(t: TestContext, prefix = "anywhere-ws-") {
+function temp(t: TestContext, prefix = "capydesk-ws-") {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -27,7 +27,7 @@ function temp(t: TestContext, prefix = "anywhere-ws-") {
 /** A state directory and a "home" next to it with a project folder. */
 function setup(t: TestContext) {
   const base = temp(t);
-  const stateDir = path.join(base, "home", "project", ".anywhere");
+  const stateDir = path.join(base, "home", "project", ".capydesk");
   const home = path.join(base, "home");
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(path.join(home, "repo"), { recursive: true });
@@ -132,8 +132,8 @@ test("file panel: list, read, upload, folders, rename, delete; never the state d
   ]);
   // The state directory inside the project folder is not listed, and can't be opened.
   assert.deepEqual(listDir(scope, "project").entries, []);
-  assert.throws(() => listDir(scope, "project/.anywhere"), /不能在文件面板/);
-  assert.throws(() => readFile(scope, "project/.anywhere/agent.json"), /不能在文件面板/);
+  assert.throws(() => listDir(scope, "project/.capydesk"), /不能在文件面板/);
+  assert.throws(() => readFile(scope, "project/.capydesk/agent.json"), /不能在文件面板/);
   assert.throws(() => readFile(scope, "etc-link/hostname"), /不在这个工作区/);
   assert.throws(() => readFile(scope, "../x"), /路径无效/);
 

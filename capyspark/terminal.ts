@@ -76,7 +76,7 @@ export class AgentTerminal {
   constructor(
     private readonly jobDir: string,
     private readonly runnerPath: string,
-    { socket = "anywhere-agent", title = "Agent Terminal", window = true, beforeOpenWindow, sandbox, watch, onChanged }: AgentTerminalOptions = {},
+    { socket = "capydesk-agent", title = "Agent Terminal", window = true, beforeOpenWindow, sandbox, watch, onChanged }: AgentTerminalOptions = {},
   ) {
     this.fifo = path.join(jobDir, "queue");
     this.socket = socket;
@@ -119,7 +119,7 @@ export class AgentTerminal {
     // on the same socket): it would never read this one's jobs.
     const version = createHash("sha1").update(`${fs.readFileSync(this.runnerPath)}\0${this.jobDir}`).digest("hex").slice(0, 12);
     if (exists) {
-      const running = await this.tmux("show-options", "-v", "-t", SESSION, "@anywhere_runner").catch(() => "");
+      const running = await this.tmux("show-options", "-v", "-t", SESSION, "@capydesk_runner").catch(() => "");
       if (running.trim() !== version) {
         await this.tmux("kill-session", "-t", SESSION).catch(() => {});
         exists = false;
@@ -130,7 +130,7 @@ export class AgentTerminal {
         "new-session", "-d", "-s", SESSION, "-x", "120", "-y", "34",
         `bash ${shellQuote(this.runnerPath)} ${shellQuote(this.jobDir)} ${shellQuote(this.title)}`,
       );
-      await this.tmux("set-option", "-t", SESSION, "@anywhere_runner", version);
+      await this.tmux("set-option", "-t", SESSION, "@capydesk_runner", version);
       await this.tmux("set-option", "-t", SESSION, "status", "off");
       await this.tmux("set-option", "-t", SESSION, "history-limit", "20000");
       await this.tmux("set-option", "-t", SESSION, "mouse", "on");

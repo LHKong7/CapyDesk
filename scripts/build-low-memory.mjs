@@ -7,8 +7,8 @@ const require = createRequire(import.meta.url);
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const next = require.resolve("next/dist/bin/next");
 const tsc = require.resolve("typescript/bin/tsc");
-const env = { ...process.env, ANYWHERE_LOW_MEMORY_BUILD: "1" };
-delete env.ANYWHERE_BUILD_TYPECHECKED;
+const env = { ...process.env, CAPYDESK_LOW_MEMORY_BUILD: "1" };
+delete env.CAPYDESK_BUILD_TYPECHECKED;
 
 let activeChild;
 let cancelled;
@@ -77,7 +77,7 @@ try {
   ) {
     await run("Build production bundle", [next, "build"], {
       ...env,
-      ANYWHERE_BUILD_TYPECHECKED: "1",
+      CAPYDESK_BUILD_TYPECHECKED: "1",
     });
   }
 } catch (error) {

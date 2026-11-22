@@ -29,7 +29,7 @@ function capySparkConfig(state: string, workspaces: CapySparkConfig["workspaces"
 }
 
 function temp(t: TestContext) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-boundary-")));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-boundary-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -37,7 +37,7 @@ function temp(t: TestContext) {
 /**
  * home/                      the user's home directory
  *   project/                 attached workspace "代码" (writable), contains the state directory
- *     .anywhere/             state directory
+ *     .capydesk/             state directory
  *       pi/auth.json
  *       workspaces/ws-1/files  managed workspace "报告" (writable)
  *   docs/                    attached workspace "资料" (read-only)
@@ -47,7 +47,7 @@ function layout(t: TestContext, mode: BoundaryRules["mode"]) {
   const root = temp(t);
   const home = path.join(root, "home");
   const project = path.join(home, "project");
-  const state = path.join(project, ".anywhere");
+  const state = path.join(project, ".capydesk");
   const managed = path.join(state, "workspaces", "ws-1", "files");
   const docs = path.join(home, "docs");
   for (const dir of [path.join(state, "pi"), managed, docs]) fs.mkdirSync(dir, { recursive: true });
@@ -87,12 +87,12 @@ test("confirm: writes outside writable workspaces ask; the state directory is re
   assert.deepEqual(check("write", { path: path.join(home, "docs", "a.md") }), { action: "ask", title: "越界写入：资料 / a.md（只读工作区）" });
   // Through a symlink out of the workspace: judged by where it really points.
   assert.equal(check("write", { path: "escape/hosts" }).action, "ask");
-  assert.equal(check("read", { path: "~/.anywhere-not-here" }).action, "allow");
+  assert.equal(check("read", { path: "~/.capydesk-not-here" }).action, "allow");
   assert.equal(check("read", { path: "escape/hostname" }).action, "allow");
   for (const [tool, input] of [
     ["read", { path: "../../../pi/auth.json" }],
     ["write", { path: "../../../pi/auth.json" }],
-    ["ls", { path: path.join(home, "project", ".anywhere") }],
+    ["ls", { path: path.join(home, "project", ".capydesk") }],
     ["grep", { pattern: "secret", path: "../../.." }],
   ] as const) {
     const decision = check(tool, input);
@@ -149,28 +149,28 @@ test("CapySpark takes its boundary from its configuration; the prompt explains i
 test("sandbox arguments: hide first, then mount back, shallow to deep", () => {
   const args = sandboxArgs({
     mode: "strict",
-    stateDir: "/home/me/project/.anywhere",
+    stateDir: "/home/me/project/.capydesk",
     home: "/home/me",
-    tmpDir: "/home/me/project/.anywhere/agents/a/tmp",
-    homeDir: "/home/me/project/.anywhere/agents/a/home",
+    tmpDir: "/home/me/project/.capydesk/agents/a/tmp",
+    homeDir: "/home/me/project/.capydesk/agents/a/home",
     workspaces: [
-      { path: "/home/me/project/.anywhere/workspaces/ws-1/files", access: "write" },
+      { path: "/home/me/project/.capydesk/workspaces/ws-1/files", access: "write" },
       { path: "/home/me/project", access: "read" },
     ],
-  }, { commandFile: "/home/me/project/.anywhere/agents/a/agent-terminal/j.cmd", cwd: "/home/me/project/.anywhere/workspaces/ws-1/files" })!;
+  }, { commandFile: "/home/me/project/.capydesk/agents/a/agent-terminal/j.cmd", cwd: "/home/me/project/.capydesk/workspaces/ws-1/files" })!;
   const mounts = args.join(" ");
   const order = [
-    "--bind /home/me/project/.anywhere/agents/a/tmp /tmp",
+    "--bind /home/me/project/.capydesk/agents/a/tmp /tmp",
     "--tmpfs /home/me ",
     "--ro-bind /home/me/project /home/me/project",
-    "--tmpfs /home/me/project/.anywhere",
-    "--bind /home/me/project/.anywhere/workspaces/ws-1/files",
-    "--bind /home/me/project/.anywhere/agents/a/home /home/me/project/.anywhere/agents/a/home",
-    "--ro-bind /home/me/project/.anywhere/agents/a/agent-terminal/j.cmd",
+    "--tmpfs /home/me/project/.capydesk",
+    "--bind /home/me/project/.capydesk/workspaces/ws-1/files",
+    "--bind /home/me/project/.capydesk/agents/a/home /home/me/project/.capydesk/agents/a/home",
+    "--ro-bind /home/me/project/.capydesk/agents/a/agent-terminal/j.cmd",
   ].map((part) => mounts.indexOf(part));
   assert.ok(order.every((index) => index >= 0), mounts);
   assert.deepEqual([...order].sort((a, b) => a - b), order, mounts);
-  assert.deepEqual(args.slice(-6), ["--setenv", "TMPDIR", "/tmp", "--chdir", "/home/me/project/.anywhere/workspaces/ws-1/files", "--die-with-parent", "--"].slice(-6));
+  assert.deepEqual(args.slice(-6), ["--setenv", "TMPDIR", "/tmp", "--chdir", "/home/me/project/.capydesk/workspaces/ws-1/files", "--die-with-parent", "--"].slice(-6));
   assert.ok(args.includes("HOME"));
   assert.equal(sandboxArgs({ mode: "off", stateDir: "/s", home: "/h", tmpDir: "/t", homeDir: "/hh", workspaces: [] }, { commandFile: "/c", cwd: "/" }), null);
 });
@@ -182,7 +182,7 @@ test("a sandboxed command in the Agent Terminal: workspaces writable, state dire
   const jobs = path.join(state, "agents", "a", "agent-terminal");
   const tmp = path.join(state, "agents", "a", "tmp");
   fs.mkdirSync(tmp, { recursive: true });
-  const socket = `anywhere-test-${process.pid}`;
+  const socket = `capydesk-test-${process.pid}`;
   t.after(() => spawnSync("tmux", ["-L", socket, "kill-server"]));
   const spec = {
     mode: "confirm" as const,
@@ -210,7 +210,7 @@ test("a sandboxed command in the Agent Terminal: workspaces writable, state dire
   assert.ok(!fs.existsSync(path.join(project, "x")));
   assert.notEqual((await run(`touch ${JSON.stringify(path.join(home, "docs", "x"))}`)).exitCode, 0);
   assert.ok(!fs.existsSync(path.join(home, "docs", "x")));
-  assert.notEqual((await run("touch /usr/anywhere-test")).exitCode, 0);
+  assert.notEqual((await run("touch /usr/capydesk-test")).exitCode, 0);
   assert.equal((await run(`cat ${JSON.stringify(path.join(home, "docs", "a.md"))}`)).output, "doc");
   assert.deepEqual(await run("echo t > /tmp/t && cat /tmp/t"), { exitCode: 0, output: "t" });
   assert.ok(fs.existsSync(path.join(tmp, "t")));

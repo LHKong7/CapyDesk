@@ -1,15 +1,15 @@
 # 设计说明：聊天控制 pi agent，虚拟桌面实时展示
 
-> 本文写于 anywhere 用 pi 运行 agent 的时期。现在 agent 运行在 anywhere 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
+> 本文写于 CapyDesk 用 pi 运行 agent 的时期。现在 agent 运行在 CapyDesk 自己的 CapySpark 上，pi 已删除；文中 pi 进程、`agent/` 扩展和标题前缀通道的部分，对应的实现见 [agent-runtime-design.md](agent-runtime-design.md)。
 
-本文说明 anywhere 中 agent 功能的设计，以及当前实现的样子。使用方法见 [README](../README.md)。
+本文说明 CapyDesk 中 agent 功能的设计，以及当前实现的样子。使用方法见 [README](../README.md)。
 
 ## 目标
 
 - **通用智能体**：agent 可以完成这台电脑上的各种任务，不限于写代码。它可以用终端，也可以操作图形界面。
 - **看得见**：agent 的每一步都发生在用户正在看的虚拟桌面上。没有在后台悄悄执行的操作。
 - **控得住**：用户可以随时插话、停止、接管桌面；有风险的操作按审批模式处理。
-- **自用**：一个项目对应一个用户、一个桌面、一个 agent。配置和会话都保存在项目的 `.anywhere/` 目录里。
+- **自用**：一个项目对应一个用户、一个桌面、一个 agent。配置和会话都保存在项目的 `.capydesk/` 目录里。
 
 ## 架构
 
@@ -49,7 +49,7 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 | `read` / `write` / `edit` | 终端里出现 `[read]`、`[write]`、`[edit]` 行，编辑操作附带彩色 diff | 在 `tool_result` 钩子里输出 |
 | `screenshot` | （在聊天中显示截图） | 用 ImageMagick 的 `import` 截屏，缩放后转成 JPEG |
 | `click`、`type_text`、`press_keys`、`scroll`、`drag`、`move_mouse` | 鼠标和键盘真的在动；网页在目标位置画出波纹，并显示一行说明 | 通过 xdotool 操作；网页上的提示层由工具参数生成 |
-| `open_app` | 应用窗口出现在桌面上 | 以独立进程启动，日志写到 `.anywhere/logs/apps.log` |
+| `open_app` | 应用窗口出现在桌面上 | 以独立进程启动，日志写到 `.capydesk/logs/apps.log` |
 
 **坐标**：截图会缩放到 1280×800 以内。模型给出的是截图上的坐标，工具执行时换算回桌面的实际像素。网页上的提示层用同一个函数（`lib/agent/coords.ts`）把位置画到 noVNC 画布上。
 
@@ -63,7 +63,7 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 
 ## 审批模式
 
-在聊天顶部切换，保存在 `.anywhere/agent.json`。扩展在每次调用工具前都会重新读取这个文件，所以切换后立即生效。
+在聊天顶部切换，保存在 `.capydesk/agent.json`。扩展在每次调用工具前都会重新读取这个文件，所以切换后立即生效。
 
 | 模式 | 需要审批的工具 | 处理方式 |
 |---|---|---|
@@ -74,7 +74,7 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 - 只读工具（read、ls、grep、find、screenshot、wait、scroll、move_mouse）在任何模式下都不需要审批。
 - 自审模式下不审查点击：只有坐标、看不到屏幕，审查无法判断。
 - 被拒绝的调用会返回原因给模型，并提示它换一种做法或询问用户。
-- 每个审批结果都会作为自定义条目（`anywhere-review`）写进 pi 会话，显示为工具卡片上的标签，重新打开会话后依然可见。
+- 每个审批结果都会作为自定义条目（`capydesk-review`）写进 pi 会话，显示为工具卡片上的标签，重新打开会话后依然可见。
 
 ## 通信协议（`/agent`）
 
@@ -92,20 +92,20 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
   - `event`：pi 的原始事件
   - `meta`：部分状态更新
   - `error`
-- 服务器会检查 Origin（同源，或在 `ANYWHERE_ALLOWED_ORIGINS` 中），并校验收到的每条消息的结构。
-- 同源请求还要求 Host 是 localhost、IP 地址，或在 `ANYWHERE_ALLOWED_HOSTS` 中，用来防止 DNS 重绑定（恶意网站把自己的域名解析到 127.0.0.1，冒充同源）。
+- 服务器会检查 Origin（同源，或在 `CAPYDESK_ALLOWED_ORIGINS` 中），并校验收到的每条消息的结构。
+- 同源请求还要求 Host 是 localhost、IP 地址，或在 `CAPYDESK_ALLOWED_HOSTS` 中，用来防止 DNS 重绑定（恶意网站把自己的域名解析到 127.0.0.1，冒充同源）。
 
 ## 数据存放位置
 
 | 路径 | 内容 |
 |---|---|
-| `.anywhere/agent.json` | 审批模式、选择的模型 |
-| `.anywhere/pi/auth.json` | 在网页上保存的 API Key（权限 600） |
-| `.anywhere/pi/sessions/` | pi 的会话记录（JSONL，包含截图） |
-| `.anywhere/agent-terminal/` | Agent 终端的任务文件和 FIFO |
-| `.anywhere/logs/` | 桌面进程和 `open_app` 启动的应用的日志 |
+| `.capydesk/agent.json` | 审批模式、选择的模型 |
+| `.capydesk/pi/auth.json` | 在网页上保存的 API Key（权限 600） |
+| `.capydesk/pi/sessions/` | pi 的会话记录（JSONL，包含截图） |
+| `.capydesk/agent-terminal/` | Agent 终端的任务文件和 FIFO |
+| `.capydesk/logs/` | 桌面进程和 `open_app` 启动的应用的日志 |
 
-整个 `.anywhere/` 目录已加入 `.gitignore`。
+整个 `.capydesk/` 目录已加入 `.gitignore`。
 
 ## 安全
 

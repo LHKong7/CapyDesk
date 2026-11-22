@@ -1,5 +1,5 @@
 /**
- * Test an agent from the command line: asks the running anywhere server (the
+ * Test an agent from the command line: asks the running CapyDesk server (the
  * same `test_agent` request as the 测试 dialog, lib/agent/agent-test.ts) and
  * prints the report as it comes in. Exits 1 when a check failed.
  *

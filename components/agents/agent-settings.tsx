@@ -88,7 +88,7 @@ function desktopChoices(maxDesktops: number): { value: DesktopMode; label: strin
 }
 
 export const BOUNDARY_CHOICES: { value: BoundaryMode; label: string; description: string }[] = [
-  { value: "confirm", label: "越界写需确认", description: "写到可写工作区以外要你批准；读不到 anywhere 的状态目录（API Key、其他 agent 的会话）；终端命令在沙箱里运行" },
+  { value: "confirm", label: "越界写需确认", description: "写到可写工作区以外要你批准；读不到 CapyDesk 的状态目录（API Key、其他 agent 的会话）；终端命令在沙箱里运行" },
   { value: "strict", label: "严格", description: "只能读写授权的工作区，其他一律拒绝；终端命令看不到主目录" },
   { value: "off", label: "不限制", description: "不检查路径，终端命令直接运行（默认 agent 和以前的 agent 的行为）" },
 ];
@@ -592,7 +592,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
           checked={draft.installedSkills}
           onChange={(on) => set("installedSkills", on)}
           label="也加载本机已安装的技能"
-          hint="CapySpark 目录里的技能（.anywhere/capyspark/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
+          hint="CapySpark 目录里的技能（.capydesk/capyspark/skills）和 ~/.agents/skills 里的技能。关闭后只加载上面勾选的。"
         />
       </Field>
 
@@ -760,12 +760,12 @@ export function AgentSettingsDialog({
       <p className="text-xs leading-relaxed text-zinc-500">
         修改指令、工具、桌面、工作区、边界、技能、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
-        {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .anywhere/trash/。</span>}
+        {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .capydesk/trash/。</span>}
       </p>
       {confirmDelete && ownWorkspace && (
         <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
           <input type="checkbox" className="accent-red-400" checked={deleteWorkspace} onChange={(e) => setDeleteWorkspace(e.target.checked)} />
-          也删除为它新建的工作区「{ownWorkspace}」（文件移到 .anywhere/trash/）
+          也删除为它新建的工作区「{ownWorkspace}」（文件移到 .capydesk/trash/）
         </label>
       )}
     </Modal>

@@ -82,7 +82,7 @@ test("ScriptedGateway adds the script model and passes every other model through
   const gateway = new ScriptedGateway(inner);
   assert.equal((await gateway.getModel(SELF_TEST_MODEL.provider, SELF_TEST_MODEL.id)).available, true);
   await gateway.getModel("mock", "m");
-  assert.deepEqual((await gateway.listModels(true)).map((model) => `${model.provider}/${model.id}`), ["mock/m", "anywhere-test/script"]);
+  assert.deepEqual((await gateway.listModels(true)).map((model) => `${model.provider}/${model.id}`), ["mock/m", "capydesk-test/script"]);
   const stream = gateway.stream(SCRIPT_MODEL, { messages: [user('PLAN: [{"say":"hi"}]')] }, {}, new AbortController().signal);
   const events = [];
   for await (const event of stream) events.push(event.type);
@@ -135,7 +135,7 @@ const byId = (report: AgentTestReport) => Object.fromEntries(report.checks.map((
 const statusOf = (report: AgentTestReport) => Object.fromEntries(report.checks.map((check) => [check.id, check.status]));
 
 before(async () => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-agent-test-")));
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-agent-test-")));
   const port = await freePort();
   mock = spawn(process.execPath, [path.join(import.meta.dirname, "mock-llm.mjs"), "--port", String(port), "--delay", "0"], { stdio: ["ignore", "pipe", "inherit"] });
   await new Promise<void>((resolve) => mock.stdout!.on("data", (chunk) => String(chunk).includes("listening") && resolve()));
@@ -143,7 +143,7 @@ before(async () => {
   const tmuxDir = path.join(root, "tmux");
   fs.mkdirSync(tmuxDir, { mode: 0o700 });
   process.env.TMUX_TMPDIR = tmuxDir;
-  process.env.ANYWHERE_STATE_DIR = root;
+  process.env.CAPYDESK_STATE_DIR = root;
   const capySparkDir = path.join(root, "capyspark");
   fs.mkdirSync(capySparkDir, { recursive: true });
   fs.writeFileSync(path.join(capySparkDir, "models.json"), JSON.stringify({

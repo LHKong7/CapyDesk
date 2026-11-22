@@ -19,7 +19,7 @@ import { GROUP_TEMPLATES, newMemberId } from "../lib/group/templates";
 const GiB = 1024 ** 3;
 
 function temp(t: TestContext) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-groups-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-groups-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -113,7 +113,7 @@ test("groups: validation, instance ids and member paths", () => {
     sessionDir: "/s/groups/0a1b2c3d/members/agent-a/sessions",
     instructionsFile: "/s/groups/0a1b2c3d/members/agent-a/instructions.md",
     terminalDir: "/s/groups/0a1b2c3d/members/agent-a/agent-terminal",
-    tmuxSocket: `anywhere-agent-${id}`,
+    tmuxSocket: `capydesk-agent-${id}`,
   });
   assert.equal(memberPaths("/s", "0a1b2c3d", "main").settingsFile, "/s/agent.json");
 });

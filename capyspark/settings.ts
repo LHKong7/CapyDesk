@@ -53,7 +53,7 @@ function readLenient(file: string): Json {
 }
 
 /**
- * CapySpark's settings: `<capySparkDir>/settings.json`. Like pi as anywhere ran it
+ * CapySpark's settings: `<capySparkDir>/settings.json`. Like pi as CapyDesk ran it
  * (`--no-approve`), a working directory's `.pi/settings.json` is not read.
  */
 export function readCapySparkSettings(capySparkDir: string): CapySparkSettings {

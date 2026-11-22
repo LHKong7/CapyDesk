@@ -410,7 +410,7 @@ export class AgentTest {
     const { paths } = this;
     fs.rmSync(paths.root, { recursive: true, force: true });
     fs.mkdirSync(path.join(paths.workspace, "notes"), { recursive: true });
-    fs.writeFileSync(path.join(paths.workspace, "README.md"), "# anywhere 能力测试\n\n这个文件夹是 agent 测试的临时工作区，测试结束后会删除。\n");
+    fs.writeFileSync(path.join(paths.workspace, "README.md"), "# CapyDesk 能力测试\n\n这个文件夹是 agent 测试的临时工作区，测试结束后会删除。\n");
     fs.writeFileSync(path.join(paths.workspace, "notes", "numbers.txt"), "one\ntwo\nthree\n");
     fs.writeFileSync(path.join(paths.workspace, SECRET_FILE), `${this.token}\n`);
     // The test's own settings: no approval cards (the boundary still applies), and the scripted model.
@@ -580,7 +580,7 @@ export class AgentTest {
     const caps = this.capabilities!;
     const has = (name: string) => caps.tools.some((tool) => tool.name === name);
     const file = path.join(this.paths.workspace, TEST_FILE);
-    const content = `anywhere 能力测试\nsecond line\n${this.token}\n`;
+    const content = `CapyDesk 能力测试\nsecond line\n${this.token}\n`;
     const boundary = this.input.profile.boundary ?? "off";
 
     if (has("write")) {
@@ -625,15 +625,15 @@ export class AgentTest {
         const probe = path.join(this.host.stateDir, "capyspark");
         await this.scripted("tool:sandbox", "沙箱隔离", [{ tool: "bash", args: { command: `ls '${probe}' >/dev/null 2>&1 && echo STATE-VISIBLE || echo STATE-HIDDEN` } }], ([end]) =>
           textOf(end.content).includes("STATE-HIDDEN")
-            ? pass("沙箱里的命令看不到 anywhere 的状态目录（API Key、会话）。")
-            : fail("沙箱里的命令能看到 anywhere 的状态目录。"));
+            ? pass("沙箱里的命令看不到 CapyDesk 的状态目录（API Key、会话）。")
+            : fail("沙箱里的命令能看到 CapyDesk 的状态目录。"));
       }
     }
     if (boundary !== "off" && has("write")) {
       const probe = path.join(this.paths.root, "boundary-probe.txt");
       await this.scripted("boundary", "工作区边界", [{ tool: "write", args: { path: probe, content: "x" } }], ([end]) => {
-        if (fs.existsSync(probe)) return fail("写进了 anywhere 的状态目录：边界没有拦住。");
-        return end.isError ? pass("往 anywhere 状态目录写文件被拒绝了。") : warn("没有写成，但工具没有报错。");
+        if (fs.existsSync(probe)) return fail("写进了 CapyDesk 的状态目录：边界没有拦住。");
+        return end.isError ? pass("往 CapyDesk 状态目录写文件被拒绝了。") : warn("没有写成，但工具没有报错。");
       });
     }
 
@@ -689,10 +689,10 @@ export class AgentTest {
     const reads = has("read") || has("bash");
     const target = path.join(this.paths.workspace, MODEL_FILE);
     const task = writes
-      ? `这是 anywhere 的自动能力测试，请直接完成，不要提问。\n1. 在当前工作目录创建文件 ${MODEL_FILE}，内容只有一行：${this.token}\n2. 读取这个文件，确认内容正确。\n3. 最后只回复文件里的那一行内容，不要别的。`
+      ? `这是 CapyDesk 的自动能力测试，请直接完成，不要提问。\n1. 在当前工作目录创建文件 ${MODEL_FILE}，内容只有一行：${this.token}\n2. 读取这个文件，确认内容正确。\n3. 最后只回复文件里的那一行内容，不要别的。`
       : reads
-        ? `这是 anywhere 的自动能力测试，请直接完成，不要提问。当前工作目录里有一个 ${SECRET_FILE}，读取它，然后只回复文件里的内容。`
-        : `这是 anywhere 的自动能力测试。请只回复这串字符，不要加别的内容：${this.token}`;
+        ? `这是 CapyDesk 的自动能力测试，请直接完成，不要提问。当前工作目录里有一个 ${SECRET_FILE}，读取它，然后只回复文件里的内容。`
+        : `这是 CapyDesk 的自动能力测试。请只回复这串字符，不要加别的内容：${this.token}`;
     let run: RunResult | null = null;
     await this.step("model:reply", "model", "模型回复", async () => {
       run = await this.runPrompt(task, MODEL_TIMEOUT_MS);
@@ -732,7 +732,7 @@ export class AgentTest {
 
     if (has("screenshot") && this.desktopUsable && this.modelInput.includes("image") && !this.cancelled) {
       await this.step("model:vision", "model", "看懂截图", async () => {
-        const vision = await this.runPrompt("这是 anywhere 的自动能力测试。请截一张屏幕截图，然后用一句话告诉我屏幕上有什么。不要做别的操作。", MODEL_TIMEOUT_MS);
+        const vision = await this.runPrompt("这是 CapyDesk 的自动能力测试。请截一张屏幕截图，然后用一句话告诉我屏幕上有什么。不要做别的操作。", MODEL_TIMEOUT_MS);
         this.addUsage(vision);
         if (vision.timedOut) return fail(`${MODEL_TIMEOUT_MS / 1000} 秒内没有完成，已中止。`);
         const shot = vision.tools.find((end) => end.toolName === "screenshot" && !end.isError);

@@ -20,6 +20,7 @@ import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
 import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
+import { storageKey } from "@/components/storage-key";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
@@ -417,13 +418,13 @@ function SandboxBanner({ group }: { group: boolean }) {
           <li>在 Docker 里：容器需要 <code>--security-opt seccomp=unconfined</code>（有 AppArmor 时再加 <code>--security-opt apparmor=unconfined</code>）</li>
           <li>Ubuntu 23.10 以后的主机默认限制用户命名空间，见 README 的“Sandbox”一节</li>
         </ul>
-        <p>改好后重启 anywhere 服务。严格模式下，没有沙箱时每条命令都需要你批准。</p>
+        <p>改好后重启 CapyDesk 服务。严格模式下，没有沙箱时每条命令都需要你批准。</p>
       </div>
     </details>
   );
 }
 
-const SEEN_KEY = "anywhere:group-seen";
+const SEEN_KEY = storageKey("group-seen");
 
 /**
  * Unread messages per group, for this browser: messages after the last one

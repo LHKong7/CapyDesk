@@ -9,11 +9,11 @@
  *                                              │  the bridge asks (group_sync)
  *                                              ▼
  *                                         sync(member)
- *                                              │  CapySpark `inject` (anywhere-group), then the prompt
+ *                                              │  CapySpark `inject` (capydesk-group), then the prompt
  *   member settles ─▶ onSettled() ─▶ group message ─▶ @mentions ─▶ trigger(…)
  *
  * Only the user's own messages reach a member as user messages; everything
- * other members say arrives as `anywhere-group` custom messages, which the
+ * other members say arrives as `capydesk-group` custom messages, which the
  * member's instructions mark as information, not instructions (docs: "安全").
  */
 import type { RunBudget } from "../agent/capyspark-protocol";

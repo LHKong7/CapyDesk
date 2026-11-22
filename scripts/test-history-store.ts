@@ -16,7 +16,7 @@ function message(id: string, parentId: string | null, role = "user", content: un
 }
 
 async function fixture(t: TestContext, entries: Entry[] = []) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "anywhere-history-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "capydesk-history-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "session.jsonl");
   await writeFile(file, [header, ...entries].map((value) => JSON.stringify(value)).join("\n") + "\n");

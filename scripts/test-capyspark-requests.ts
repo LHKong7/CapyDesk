@@ -11,8 +11,8 @@
  * Chat Completions provider whose URL looks like OpenRouter's, the kind of
  * target pi adds its attribution headers for.
  *
- * pi's requests (pi 1.5.2 with anywhere's extension) were recorded into
- * scripts/fixtures/capyspark-requests/ before pi was removed from anywhere; they
+ * pi's requests (pi 1.5.2 with CapyDesk's extension) were recorded into
+ * scripts/fixtures/capyspark-requests/ before pi was removed from CapyDesk; they
  * can no longer be re-recorded. After upgrading pi-ai or changing a provider
  * entry below, check the differences by hand and update the fixtures.
  *

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "anywhere",
+  title: "CapyDesk",
   description: "A headless Ubuntu desktop, rendered on the CPU and streamed to your browser.",
 };
 

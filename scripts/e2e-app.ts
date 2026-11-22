@@ -5,7 +5,7 @@
  * model (scripts/mock-llm.mjs), and what the browser would see (transcripts,
  * approval cards, review badges, group messages, files) must equal what pi
  * gave in the same scenarios. pi's results were recorded into
- * scripts/fixtures/capyspark-app/pi.json before pi was removed from anywhere.
+ * scripts/fixtures/capyspark-app/pi.json before pi was removed from CapyDesk.
  *
  *   npm run test:app                          # every scenario
  *   ONLY="group" npm run test:app             # scenarios whose name matches
@@ -493,17 +493,18 @@ const SCENARIOS: Scenario[] = [
 
 async function runEngine(engine: Engine, port: number, display: number): Promise<Record<string, unknown>> {
   const stateDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `capyspark-e2e-${engine}-`)));
-  process.env.ANYWHERE_STATE_DIR = stateDir;
-  // tmux servers of their own: main's Agent Terminal socket is "anywhere-agent", which a server
+  process.env.CAPYDESK_STATE_DIR = stateDir;
+  // tmux servers of their own: main's Agent Terminal socket is "capydesk-agent", which a server
   // running on this machine uses too (its runner would be replaced, and its command killed).
   const tmuxDir = path.join(stateDir, "tmux");
   fs.mkdirSync(tmuxDir, { mode: 0o700 });
   process.env.TMUX_TMPDIR = tmuxDir;
-  process.env.ANYWHERE_DISPLAY = `:${display}`;
-  process.env.ANYWHERE_SESSION = "openbox";
-  process.env.ANYWHERE_RESOLUTION = "1280x800x24";
-  delete process.env.ANYWHERE_VNC_PORT; // 5900 + display, so each desktop has its own
-  process.env.ANYWHERE_AGENT_CWD = path.join(stateDir, "home");
+  process.env.CAPYDESK_DISPLAY = `:${display}`;
+  process.env.CAPYDESK_SESSION = "openbox";
+  process.env.CAPYDESK_RESOLUTION = "1280x800x24";
+  delete process.env.CAPYDESK_VNC_PORT; // 5900 + display, so each desktop has its own
+  delete process.env.ANYWHERE_VNC_PORT; // (its name before the rename)
+  process.env.CAPYDESK_AGENT_CWD = path.join(stateDir, "home");
   fs.mkdirSync(path.join(stateDir, "home"), { recursive: true });
   const capySparkDir = path.join(stateDir, "capyspark");
   fs.mkdirSync(capySparkDir, { recursive: true });

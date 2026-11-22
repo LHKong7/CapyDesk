@@ -1,5 +1,5 @@
 /**
- * The protocol between the anywhere server and a CapySpark process
+ * The protocol between the CapyDesk server and a CapySpark process
  * (capyspark/worker.ts; docs/agent-runtime-design.md, "协议"): JSONL on stdio,
  * commands with the names and fields pi's RPC mode used, pi's event shapes,
  * plus typed requests from the agent to the server (`host_request`).
@@ -19,7 +19,7 @@ export const CAPYSPARK_PROTOCOL = 1;
  * `PLAN: [...]` of the latest user message. Only a CapySpark process started
  * with `selfTest` has it.
  */
-export const SELF_TEST_MODEL = { provider: "anywhere-test", id: "script" } as const;
+export const SELF_TEST_MODEL = { provider: "capydesk-test", id: "script" } as const;
 
 // --- requests from the agent to the server ------------------------------------
 

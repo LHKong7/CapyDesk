@@ -1,6 +1,6 @@
 /**
  * CapySpark's modules (docs/agent-runtime-design.md, "模块"): what pi did with
- * anywhere's extension — the permission pipeline, the Agent Terminal echo,
+ * CapyDesk's extension — the permission pipeline, the Agent Terminal echo,
  * desktop tools, workspaces, groups, MCP — compiled in, with only the hooks
  * they use. A module that throws in `beforeToolCall` blocks the call.
  */
@@ -10,7 +10,7 @@ import type { LoopEvent, ToolCallInfo } from "../loop";
 import type { AgentMessage } from "../messages";
 import type { ToolDef, ToolResult } from "../tools/types";
 
-/** Requests from CapySpark to the anywhere server. */
+/** Requests from CapySpark to the CapyDesk server. */
 export interface HostClient {
   request(request: HostRequest, signal?: AbortSignal): Promise<HostReply>;
   /** A server request (desktop lease, file activity, group context); `fallback` when no server answers. */
