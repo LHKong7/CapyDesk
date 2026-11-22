@@ -163,8 +163,13 @@ export class AgentBridge {
   private settledRuns = 0;
   /** Server requests being answered, by request id, so the agent can withdraw one. */
   private readonly serverRequests = new Map<string, AbortController>();
-  /** Open permission requests: the option labels shown and the choices they stand for. */
-  private permissionOptions = new Map<string, { labels: string[]; choices: PermissionChoice[] }>();
+  /** Browser card ids map to one worker's RPC request; worker ids repeat after a restart. */
+  private permissionOptions = new Map<string, {
+    rpcId: string;
+    agent: AgentProcess;
+    labels: string[];
+    choices: PermissionChoice[];
+  }>();
   private transcript = emptyTranscript();
   private clients = new Set<AgentClient>();
   private sessionFile: string | undefined;
@@ -522,10 +527,14 @@ export class AgentBridge {
       const failed = this.agentProcess;
       // Detach first so onAgentExit doesn't replace this error with "exited unexpectedly".
       this.agentProcess = null;
+      this.permissionOptions.clear();
       const stderr = failed?.getStderr();
       // Waiting for a run slot was cancelled (its group was stopped): not an error.
       const cancelled = err instanceof Error && err.name === "AdmitCancelled";
-      this.setMeta(cancelled ? { status: "stopped", error: undefined } : { status: "error", error: stderr ? `${message}\n${stderr}` : message });
+      this.setMeta({
+        ...(cancelled ? { status: "stopped" as const, error: undefined } : { status: "error" as const, error: stderr ? `${message}\n${stderr}` : message }),
+        pendingRequests: [],
+      });
       await failed?.stop();
       this.revokeToken();
       throw err;
@@ -569,6 +578,7 @@ export class AgentBridge {
   private onAgentExit(agent: AgentProcess, stderr: string, code: number | null) {
     if (this.agentProcess !== agent) return; // An intentional restart.
     this.agentProcess = null;
+    this.permissionOptions.clear();
     this.revokeToken();
     const running = this.meta.status === "running";
     this.log(`agent ${this.id} exited (code ${code})`);
@@ -594,6 +604,7 @@ export class AgentBridge {
   private async restartAgent() {
     while (this.starting) await this.starting;
     if (this.stopping) await this.stopping;
+    this.cancelPendingRequests();
     const old = this.agentProcess;
     const running = Boolean(old) && this.meta.status === "running";
     this.agentProcess = null;
@@ -743,6 +754,7 @@ export class AgentBridge {
         break;
       case "agent_settled":
         this.settledRuns++;
+        this.permissionOptions.clear();
         this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
         break;
       case "queue_update":
@@ -762,7 +774,9 @@ export class AgentBridge {
         this.notify("error", `CapySpark 模块出错（${event.mod}）：${event.error}`);
         break;
       case "host_request_cancelled":
-        this.dropRequest(String(event.id));
+        for (const [id, permission] of this.permissionOptions) {
+          if (permission.agent === this.agentProcess && permission.rpcId === String(event.id)) this.dropRequest(id);
+        }
         // A server request it no longer waits for (e.g. a desktop turn a note gave up on).
         this.serverRequests.get(String(event.id))?.abort();
         break;
@@ -893,13 +907,16 @@ export class AgentBridge {
       return;
     }
     if (request.kind === "permission") {
+      const agent = this.agentProcess;
+      if (!agent) return;
       // The session grant covers the whole tool, so name the tool, not this call ("点击", not "双击").
       const { label } = describeTool(request.toolName);
       const labels = request.choices.map((choice) =>
         choice === "allow" ? "允许" : choice === "deny" ? "拒绝" : `本次会话都允许「${label}」`);
-      this.permissionOptions.set(id, { labels, choices: request.choices });
+      const cardId = `approval-${randomUUID()}`;
+      this.permissionOptions.set(cardId, { rpcId: id, agent, labels, choices: request.choices });
       const ui: UIRequest = {
-        id,
+        id: cardId,
         method: "select",
         title: request.title,
         options: labels,
@@ -939,12 +956,13 @@ export class AgentBridge {
   private answerRequest(message: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean }) {
     const permission = this.permissionOptions.get(message.id);
     this.permissionOptions.delete(message.id);
+    if (!permission || permission.agent !== this.agentProcess) return;
     if (message.cancelled) {
-      this.agentProcess?.respondHost(message.id, { cancelled: true });
+      permission.agent.respondHost(permission.rpcId, { cancelled: true });
     } else {
       // Every card is a permission request; an answer that is none of its choices dismisses it.
-      const index = !permission || message.value === undefined ? -1 : permission.labels.indexOf(message.value);
-      this.agentProcess?.respondHost(message.id, index === -1 ? { cancelled: true } : { choice: permission!.choices[index] });
+      const index = message.value === undefined ? -1 : permission.labels.indexOf(message.value);
+      permission.agent.respondHost(permission.rpcId, index === -1 ? { cancelled: true } : { choice: permission.choices[index] });
     }
   }
 
@@ -956,9 +974,10 @@ export class AgentBridge {
 
   /** Cancel every open dialog so blocked tool calls can unwind. */
   private cancelPendingRequests() {
-    for (const request of this.meta.pendingRequests) {
+    for (const permission of this.permissionOptions.values()) {
+      if (permission.agent !== this.agentProcess) continue;
       try {
-        this.agentProcess?.respondHost(request.id, { cancelled: true });
+        permission.agent.respondHost(permission.rpcId, { cancelled: true });
       } catch {
         /* already gone */
       }
