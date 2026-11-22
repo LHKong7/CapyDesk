@@ -83,7 +83,7 @@ export function failedMessage(model: Pick<Model<Api>, "api" | "provider" | "id">
 }
 
 /** A push-based async iterable of events with a final result. */
-class EventQueue implements LlmStream {
+export class EventQueue implements LlmStream {
   private events: LlmEvent[] = [];
   private waiting: ((value: IteratorResult<LlmEvent>) => void) | null = null;
   private ended = false;

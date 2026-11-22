@@ -20,6 +20,7 @@
     "desktop:status": "tsx cli/anywhere.ts status",
     "desktop:doctor": "tsx cli/anywhere.ts doctor",
     "mock:llm": "node scripts/mock-llm.mjs",
+    "agent:test": "tsx scripts/agent-test.ts",
     "test:capyspark": "node --import tsx --test scripts/test-capyspark-*.ts capyspark/*.test.ts",
     "test:app": "node --import tsx scripts/e2e-app.ts"
   },

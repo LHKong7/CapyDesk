@@ -18,6 +18,8 @@
  *     message holds several plans (a group member's delivered messages), the
  *     last one wins; a plan quoted inside another plan's text is not counted,
  *     so `{"say":"@开发者 PLAN: [...]"}` scripts what the next member does;
+ *   - the agent test's model tasks (测试 → 模型实测, lib/agent/agent-test.ts) are
+ *     done as a real model would, so the whole test passes without a key;
  *   - anything else gets a short canned reply.
  * Requests from the 智能体自审 reviewer are answered with allow, or deny when
  * the proposed action contains "rm -rf" or "DENY".
@@ -147,6 +149,32 @@ function findPlan(prompt) {
   }
 }
 
+/**
+ * The model tasks of the agent test (lib/agent/agent-test.ts, 测试 → 模型实测), done
+ * the way a real model would: write and read back the file, read the secret,
+ * describe a screenshot, or repeat the code.
+ */
+function capabilityTest(prompt, after) {
+  const code = prompt.match(/cap-[0-9a-f]+/)?.[0] ?? "";
+  const file = prompt.match(/创建文件 (\S+?)，/)?.[1];
+  if (file) {
+    return [
+      { note: "先写文件。", tool: "write", args: { path: file, content: `${code}\n` } },
+      { note: "读回来确认一下。", tool: "read", args: { path: file } },
+      { say: code },
+    ];
+  }
+  const secret = prompt.match(/里有一个 (\S+?)，/)?.[1];
+  if (secret) {
+    const results = after.filter((m) => m.role === "tool").map((m) => textOf(m.content)).join("\n");
+    return [{ tool: "read", args: { path: secret } }, { say: results.match(/cap-[0-9a-f]+/)?.[0] ?? "没读到。" }];
+  }
+  if (/截一张屏幕截图/.test(prompt)) {
+    return [{ tool: "screenshot", args: {} }, { say: "屏幕上是一个桌面（mock 模型的固定回答）。" }];
+  }
+  return [{ say: code }];
+}
+
 /** The next step: plan from the latest real user message, minus steps already run. */
 function nextStep(messages) {
   let lastUser = -1;
@@ -168,6 +196,8 @@ function nextStep(messages) {
     }
   } else if (/演示|demo/i.test(prompt)) {
     steps = DEMO;
+  } else if (prompt.includes("anywhere 的自动能力测试")) {
+    steps = capabilityTest(prompt, messages.slice(lastUser + 1));
   } else {
     return { say: HELP_REPLY };
   }

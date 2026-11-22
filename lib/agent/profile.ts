@@ -95,6 +95,31 @@ export function memberPaths(stateDir: string, groupId: string, agentId: string):
   };
 }
 
+/** The id of an agent's test instance (lib/agent/agent-test.ts); never a stored agent's id. */
+export function testInstanceId(agentId: string): string {
+  return `t-${agentId}`;
+}
+
+/**
+ * Where an agent test runs (`<stateDir>/agents/<id>/test/`, removed after
+ * the test): its own settings file (approval mode and model of the test, not
+ * the agent's), sessions, scratch workspace, sandbox directories and Agent
+ * Terminal, so testing never touches the agent's conversations or files.
+ */
+export function testPaths(stateDir: string, agentId: string): AgentPaths & { root: string; workspace: string } {
+  const root = path.join(agentDir(stateDir, agentId), "test");
+  return {
+    id: testInstanceId(agentId),
+    root,
+    workspace: path.join(root, "workspace"),
+    settingsFile: path.join(root, "agent.json"),
+    sessionDir: path.join(root, "sessions"),
+    instructionsFile: path.join(root, "instructions.md"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `anywhere-agent-${testInstanceId(agentId)}`,
+  };
+}
+
 /** `<stateDir>/agents/<id>`: everything of one agent except the default agent's original files. */
 export function agentDir(stateDir: string, id: string): string {
   if (!isAgentId(id)) throw new Error(`Invalid agent id "${id}".`);
@@ -148,6 +173,8 @@ export interface CapySparkLaunch {
   sessionFile?: string;
   gateway: { socket: string; token: string };
   terminalRunner: string;
+  /** An agent test's process: it also offers the scripted test model. */
+  selfTest?: boolean;
 }
 
 /** An agent profile as CapySpark's configuration (sent with `init`). */
@@ -193,5 +220,6 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     contextFiles: profile.contextFiles !== false,
     mcp: profile.mcp?.servers ? { servers: profile.mcp.servers } : {},
     limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
+    ...(launch.selfTest ? { selfTest: true } : {}),
   };
 }

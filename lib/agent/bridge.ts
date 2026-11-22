@@ -26,7 +26,7 @@ import {
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
 import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
-import type { HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
+import type { CapySparkCapabilities, HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
 import { CapySparkProcess } from "./capyspark-process";
 import type { ModelGateway } from "./model-gateway";
 import { describeTool } from "./tool-meta";
@@ -118,6 +118,8 @@ interface BridgeOptions {
   onCredentialsSaved?: () => void | Promise<void>;
   /** CapySpark's model gateway (needed when the agent runs on CapySpark). */
   gateway?: ModelGateway;
+  /** An agent test's instance (lib/agent/agent-test.ts): its process also offers the scripted test model. */
+  selfTest?: boolean;
 }
 
 export interface BridgeGroup {
@@ -143,6 +145,7 @@ export class AgentBridge {
   private readonly onRunStarted?: () => void;
   private readonly onCredentialsSaved?: () => void | Promise<void>;
   private readonly gateway?: ModelGateway;
+  private readonly selfTest: boolean;
   /** This agent's token at the model gateway (CapySpark), revoked when the process ends. */
   private gatewayToken: string | null = null;
   private _group: BridgeGroup | undefined;
@@ -183,6 +186,7 @@ export class AgentBridge {
     this.onRunStarted = options.onRunStarted;
     this.onCredentialsSaved = options.onCredentialsSaved;
     this.gateway = options.gateway;
+    this.selfTest = options.selfTest === true;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -219,8 +223,20 @@ export class AgentBridge {
     return () => this.clients.delete(client);
   }
 
-  private snapshot(): AgentSnapshot {
+  /** Everything a newly connected tab gets: the agent's state and its live transcript. */
+  snapshot(): AgentSnapshot {
     return { ...this.meta, transcript: this.transcript };
+  }
+
+  /** Start the agent's process now (an agent test waits for it); rejects when it can't start. */
+  async start(): Promise<void> {
+    await this.ensureStarted();
+  }
+
+  /** The tools and skills the running agent has (an agent test asks). */
+  async capabilities(): Promise<CapySparkCapabilities> {
+    const agent = await this.ensureStarted();
+    return agent.send<CapySparkCapabilities>({ type: "get_capabilities" });
   }
 
   get id(): string {
@@ -463,6 +479,7 @@ export class AgentBridge {
           sessionFile: this.sessionFile,
           gateway: { socket: this.gateway.socket, token },
           terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
+          selfTest: this.selfTest,
         }),
       });
       agent.on("event", (event) => { if (this.agentProcess === agent) this.onAgentEvent(event); });

@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, Trash2, TriangleAlert, X } from "lucide-react";
+import { Copy, FlaskConical, Trash2, TriangleAlert, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import {
@@ -670,6 +670,7 @@ export function AgentSettingsDialog({
   onDelete,
   ownWorkspace,
   listMcpServers,
+  onTest,
   onClose,
 }: {
   profile: AgentProfile;
@@ -690,6 +691,8 @@ export function AgentSettingsDialog({
   ownWorkspace?: string;
   /** CapySpark's MCP servers, to pick from (keep the function stable). */
   listMcpServers?: () => Promise<McpServerList>;
+  /** Open the agent test (it tests the saved settings). */
+  onTest?: () => void;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(() => toDraft(profile));
@@ -715,6 +718,11 @@ export function AgentSettingsDialog({
           <Button onClick={onDuplicate}>
             <Copy className="size-3.5" /> 复制
           </Button>
+          {onTest && (
+            <Button onClick={onTest}>
+              <FlaskConical className="size-3.5" /> 测试
+            </Button>
+          )}
           <span className="ml-auto" />
           <Button onClick={onClose}>取消</Button>
           <Button primary disabled={invalid !== null} onClick={() => onSave(fromDraft(draft, base))}>

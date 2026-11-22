@@ -136,6 +136,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | `get_session_stats` | | Token and cost totals of the session file, context usage |
 | `get_last_assistant_text` | | Text of the last assistant reply |
 | `get_available_models` | | Models with credentials, from the gateway |
+| `get_capabilities` | | `CapySparkCapabilities`: the active tools (names and labels), the skills the next run loads, skill warnings, the model; the agent test asks |
 
 Closing stdin, `SIGTERM` or `SIGHUP` shuts the worker down: it cancels host requests, aborts, disposes modules and exits.
 
@@ -190,6 +191,7 @@ A worker asks the server with `host_request` and waits for `host_response`. A `h
 | `contextFiles` | Load `AGENTS.md`/`CLAUDE.md` files |
 | `mcp` | `{servers?}`; undefined means every enabled server |
 | `limits` | `{maxTurnsPerRun?}`; no limit by default |
+| `selfTest?` | An agent test's instance (`lib/agent/agent-test.ts`): the worker wraps the gateway in a `ScriptedGateway` (`capyspark/script-model.ts`), which adds the scripted model `anywhere-test/script` (it replays the latest user message's `PLAN: [...]`, no network, no tokens); every other model still goes to the gateway |
 
 ## The agent loop
 

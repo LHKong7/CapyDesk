@@ -17,6 +17,7 @@ import {
   type SkillSummary,
   type WorkspaceRequest,
 } from "@/lib/agent/protocol";
+import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -27,6 +28,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "create_group" | "update_group" | "delete_group" | "group_new_topic" | "load_group_history" }>
   | Extract<ClientMessage, { type: "list_providers" | "provider_login" | "provider_logout" }>
   | Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>
+  | Extract<ClientMessage, { type: "test_agent" }>
   | WorkspaceRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
@@ -100,6 +102,11 @@ export interface AgentsConnection {
   /** Create an agent and select it once the server confirms. */
   createAgent(profile: AgentProfileInput): boolean;
   duplicateAgent(agentId: string): boolean;
+  /** Each agent's latest test report (running or done), from any tab. */
+  agentTests: Record<string, AgentTestReport>;
+  /** Test an agent; resolves with the report when the test is done. */
+  testAgent(agentId: string, options: AgentTestOptions): Promise<AgentTestReport>;
+  cancelAgentTest(agentId: string): boolean;
 }
 
 const SELECTED_KEY = "anywhere:selected-agent";
@@ -134,6 +141,7 @@ export function useAgents(): AgentsConnection {
   const [fileTicks, setFileTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [group, setGroup] = useState<GroupView | null>(null);
+  const [agentTests, setAgentTests] = useState<Record<string, AgentTestReport>>({});
   const groupRef = useRef<string | null>(null);
   /** Requests waiting for their reply, by request id. */
   const replies = useRef(new Map<string, { resolve: (data: unknown) => void; reject: (error: Error) => void }>());
@@ -285,6 +293,16 @@ export function useAgents(): AgentsConnection {
               ? { ...current, messages: [...current.messages, message.message] }
               : current);
             return;
+          case "agent_test": {
+            const { agentId, report } = message;
+            setAgentTests((tests) => {
+              const next = { ...tests };
+              if (report) next[agentId] = report;
+              else delete next[agentId];
+              return next;
+            });
+            return;
+          }
           case "reply": {
             const pending = replies.current.get(message.requestId);
             replies.current.delete(message.requestId);
@@ -369,6 +387,13 @@ export function useAgents(): AgentsConnection {
     socket.send(JSON.stringify({ ...message, requestId }));
   }), []);
 
+  const testAgent = useCallback(
+    (agentId: string, options: AgentTestOptions) => request<AgentTestReport>({ type: "test_agent", agentId, options }),
+    [request],
+  );
+
+  const cancelAgentTest = useCallback((agentId: string) => sendRaw({ type: "cancel_agent_test", agentId }), [sendRaw]);
+
   const openGroup = useCallback((groupId: string | null) => {
     if (groupRef.current === groupId) return;
     groupRef.current = groupId;
@@ -445,5 +470,8 @@ export function useAgents(): AgentsConnection {
     onLogin,
     createAgent,
     duplicateAgent,
+    agentTests,
+    testAgent,
+    cancelAgentTest,
   };
 }

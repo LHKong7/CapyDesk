@@ -13,7 +13,7 @@ import path from "node:path";
 import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRecoverableLength, isRetryableAssistantError } from "@earendil-works/pi-ai";
 
-import type { CapySparkConfig, CapySparkConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/capyspark-protocol";
+import type { CapySparkCapabilities, CapySparkConfig, CapySparkConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/capyspark-protocol";
 import { checkFileTool, zoneOf, type BoundaryRules } from "../lib/workspace/boundary";
 import { realpathDeep } from "../lib/workspace/paths";
 import * as compaction from "./compaction";
@@ -932,6 +932,18 @@ export class AgentSession implements ModuleSession {
 
   async availableModels() {
     return { models: await this.deps.gateway.listModels(true) };
+  }
+
+  /** The tools the model is given now and the skills the next run loads (the agent test asks). */
+  capabilities(): CapySparkCapabilities {
+    const { config } = this;
+    const { skills, diagnostics } = loadSkills({ capySparkDir: config.paths.capySparkDir, dirs: config.skills.dirs, installed: config.skills.installed });
+    return {
+      tools: this.activeTools().map((tool) => ({ name: tool.name, label: tool.label })),
+      skills: skills.map((skill) => ({ name: skill.name, description: skill.description })),
+      skillWarnings: diagnostics.map((diagnostic) => `${diagnostic.message} (${diagnostic.path})`),
+      model: this.model ? { provider: this.model.provider, id: this.model.id, input: [...this.model.input] } : null,
+    };
   }
 
   async dispose() {

@@ -21,7 +21,7 @@ import { realpathDeep } from "../lib/workspace/paths";
 import { sandboxArgs } from "../lib/workspace/sandbox";
 import { HOME_WORKSPACE_ID } from "../lib/workspace/workspace-config";
 import { readJsonl, response, writeJsonl, type Json } from "./jsonl";
-import { SocketGateway } from "./llm";
+import { SocketGateway, type ModelGateway } from "./llm";
 import { activityModule, deniedNote } from "./modules/activity";
 import { groupModule, workspacesModule } from "./modules/context";
 import { desktopModule } from "./modules/desktop";
@@ -30,6 +30,7 @@ import { permissionModule } from "./modules/permission";
 import type { HostClient, ModuleFactory } from "./modules/types";
 import { releasePrunedScreenshots } from "./pruning";
 import { boundaryRules, sandboxSpec } from "./sandbox";
+import { ScriptedGateway } from "./script-model";
 import { AgentSession } from "./session";
 import { processImage, type ProcessedImage } from "./tools/images";
 import type { ImageResizeLimits, TerminalBackend } from "./tools/types";
@@ -83,7 +84,7 @@ class StdioHost implements HostClient {
 
 const host = new StdioHost();
 let session: AgentSession | null = null;
-let gateway: SocketGateway | null = null;
+let gateway: ModelGateway | null = null;
 
 function createTerminal(config: CapySparkConfig, rules: BoundaryRules) {
   const sandbox = sandboxSpec(config, rules);
@@ -117,7 +118,9 @@ async function init(config: CapySparkConfig) {
   const rules = boundaryRules(config);
   const terminal = createTerminal(config, rules);
   const backend: TerminalBackend = terminal.operations();
-  gateway = new SocketGateway(config.gateway.socket, config.gateway.token);
+  const socketGateway = new SocketGateway(config.gateway.socket, config.gateway.token);
+  // An agent test's process also has the scripted model (capyspark/script-model.ts).
+  gateway = config.selfTest ? new ScriptedGateway(socketGateway) : socketGateway;
   const modules: ModuleFactory[] = [
     (context) => permissionModule(context, {
       rules,
@@ -197,6 +200,8 @@ async function handle(record: Json): Promise<unknown> {
       return { text: requireSession().lastAssistantText() };
     case "get_available_models":
       return requireSession().availableModels();
+    case "get_capabilities":
+      return requireSession().capabilities();
     default:
       throw new Error(`Unknown command: ${String(record.type)}`);
   }

@@ -14,6 +14,7 @@ import type { CustomProviderConfig, CustomProviderInput } from "./providers";
 import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-config";
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
+import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -286,6 +287,12 @@ export type ClientMessage =
   | { type: "delete_skill"; requestId: string; name: string }
   /** A .zip with one skill or a single SKILL.md, base64-encoded. */
   | { type: "upload_skill"; requestId: string; filename: string; data: string }
+  /**
+   * Test an agent (lib/agent/agent-test.ts): every tab gets `agent_test` with
+   * the progress; this tab's `reply` carries the final AgentTestReport.
+   */
+  | { type: "test_agent"; requestId: string; agentId: string; options?: AgentTestOptions }
+  | { type: "cancel_agent_test"; agentId: string }
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
@@ -488,6 +495,8 @@ export type ServerMessage =
   | { type: "provider_login_prompt_closed"; loginId: string; promptId: string }
   /** A provider login tells the user something (a link to open, a device code, progress). */
   | { type: "provider_login_event"; loginId: string; event: LoginEvent }
+  /** An agent's latest test report, while it runs and when it is done (null: removed with the agent). */
+  | { type: "agent_test"; agentId: string; report: AgentTestReport | null }
   /** Answer to a request with a requestId (skill requests): `error`, or the result in `data`. */
   | { type: "reply"; requestId: string; error?: string; data?: unknown };
 

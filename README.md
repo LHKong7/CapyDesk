@@ -251,6 +251,22 @@ and **更新** to navigate, or **返回最新** to follow live messages again. S
 message returns to the live conversation. Approvals remain available while
 reading history.
 
+### Testing an agent
+
+The flask button in the chat header (or **测试** in the agent settings) tests
+the selected agent in a throwaway copy of it: its configuration (model and
+key, workspaces, skills, desktop programs, sandbox, MCP servers), then every
+tool it has, called once by a built-in scripted model (no tokens), and,
+optionally, a small task for its own model. The copy has its own scratch
+workspace and session and is deleted afterwards, so the agent's chats and
+files are untouched. From a terminal, with the server running:
+
+```bash
+npm run agent:test -- --all --model
+```
+
+What agents can do, and the latest test results: [docs/agent-capabilities.md](docs/agent-capabilities.md).
+
 ### Try it without an API key
 
 `scripts/mock-llm.mjs` is a stand-in model: an OpenAI-compatible endpoint

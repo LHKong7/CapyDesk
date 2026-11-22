@@ -14,6 +14,13 @@ import type { BoundaryMode, LaunchWorkspace } from "../workspace/workspace-confi
 
 export const CAPYSPARK_PROTOCOL = 1;
 
+/**
+ * The agent test's scripted model (capyspark/script-model.ts): it replays the
+ * `PLAN: [...]` of the latest user message. Only a CapySpark process started
+ * with `selfTest` has it.
+ */
+export const SELF_TEST_MODEL = { provider: "anywhere-test", id: "script" } as const;
+
 // --- requests from the agent to the server ------------------------------------
 
 /** How the user may answer a permission request. */
@@ -108,6 +115,17 @@ export interface CapySparkConfig {
   /** MCP servers to use (names in mcp.json); undefined: every enabled one. */
   mcp: { servers?: string[] };
   limits: { maxTurnsPerRun?: number };
+  /** An agent test's process (lib/agent/agent-test.ts): it also offers the scripted model SELF_TEST_MODEL. */
+  selfTest?: boolean;
+}
+
+/** What `get_capabilities` reports: the tools the model is given and the skills it can load. */
+export interface CapySparkCapabilities {
+  tools: { name: string; label?: string }[];
+  skills: { name: string; description: string }[];
+  /** Problems loading skills (a missing description, a name clash, …). */
+  skillWarnings: string[];
+  model: { provider: string; id: string; input: string[] } | null;
 }
 
 /** Fields `configure` may change while CapySpark runs; they apply from the next turn. */

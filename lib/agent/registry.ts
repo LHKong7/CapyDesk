@@ -49,7 +49,9 @@ import {
 } from "./agent-config";
 import type { ActivityReply, ActivityRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient, type BridgeGroup } from "./bridge";
-import { agentPaths, terminalTitle } from "./profile";
+import { AgentTest, type AgentTestHost } from "./agent-test";
+import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
+import { agentDir, agentPaths, terminalTitle } from "./profile";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
   type AgentMeta,
@@ -153,6 +155,10 @@ export class AgentRegistry implements AgentHub {
   readonly gateway: ModelGateway;
   /** Provider logins in progress and the tab that started each. */
   private readonly logins = new Map<string, AgentClient>();
+  /** Agent tests in progress, by agent id (lib/agent/agent-test.ts). */
+  private readonly tests = new Map<string, AgentTest>();
+  /** The latest test report of each agent, sent to every tab (also kept in agents/<id>/test-report.json). */
+  private readonly testReports = new Map<string, AgentTestReport>();
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -187,6 +193,8 @@ export class AgentRegistry implements AgentHub {
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
       this.add(this.upgrade(profile));
+      const report = readTestReport(this.stateDir, profile.id);
+      if (report) this.testReports.set(profile.id, report);
     }
     this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
     this.groups.upgrade();
@@ -436,6 +444,7 @@ export class AgentRegistry implements AgentHub {
     client.send(this.skillList());
     client.send(this.workspaceList());
     client.send({ type: "groups", groups: this.groups.summaries() });
+    for (const report of this.testReports.values()) client.send({ type: "agent_test", agentId: report.agentId, report });
     return () => {
       this.groups.unsubscribe(client);
       for (const remove of state.subscriptions.values()) remove();
@@ -674,6 +683,19 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "test_agent": {
+        // Progress goes to every tab (`agent_test`); the reply comes when the test is done.
+        try {
+          const data = await this.testAgent(message.agentId, message.options ?? { model: false });
+          client?.send({ type: "reply", requestId: message.requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "cancel_agent_test":
+        await this.tests.get(message.agentId)?.cancel();
+        return;
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -790,6 +812,9 @@ export class AgentRegistry implements AgentHub {
     this.bridges.delete(id);
     this.lease.release(id);
     this.cancelWait(id);
+    // A test in progress stops first: its instance works in the agent's directory.
+    await this.tests.get(id)?.cancel();
+    if (this.testReports.delete(id)) this.broadcast({ type: "agent_test", agentId: id, report: null });
     await bridge.shutdown();
     if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
     // The agent's Agent Terminal (its own tmux server) outlives the agent process; close it too.
@@ -1509,6 +1534,60 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Agent tests
+  // -------------------------------------------------------------------------
+
+  /**
+   * Test an agent (lib/agent/agent-test.ts) in a throwaway instance; every tab
+   * sees the progress. One test per agent at a time.
+   */
+  private async testAgent(agentId: string, options: AgentTestOptions): Promise<AgentTestReport> {
+    const bridge = this.bridges.get(agentId);
+    if (!bridge || bridge.group) throw new Error("这个 agent 已不存在。");
+    if (this.tests.has(agentId)) throw new Error("这个 agent 正在测试中。");
+    const profile = bridge.profile;
+    const saved = readAgentSettings(agentPaths(this.stateDir, agentId).settingsFile).model;
+    const current = bridge.snapshot().model;
+    const model = current ? { provider: current.provider, id: current.id } : saved ?? null;
+    const test = new AgentTest(this.testHost(), {
+      profile,
+      model,
+      workspaces: this.launchWorkspaces(profile),
+      options: { model: options.model === true },
+    }, (report) => {
+      this.testReports.set(agentId, report);
+      this.broadcast({ type: "agent_test", agentId, report });
+    });
+    this.tests.set(agentId, test);
+    this.log(`agent test of ${agentId} started${options.model ? " (with the model)" : ""}`);
+    try {
+      const report = await test.run();
+      if (this.bridges.has(agentId)) writeTestReport(this.stateDir, report, this.log);
+      return report;
+    } finally {
+      this.tests.delete(agentId);
+      // A dedicated desktop the test started stops again unless the agent uses it.
+      if (desktopMode(profile) === "dedicated" && !this.bridges.get(agentId)?.processAlive) {
+        await stopDedicatedDesktop(agentId, this.stateDir).catch(() => {});
+      }
+    }
+  }
+
+  private testHost(): AgentTestHost {
+    return {
+      stateDir: this.stateDir,
+      gateway: this.gateway,
+      log: this.log,
+      admit: (id) => this.admitNow(id),
+      prepareDesktop: (profile) => this.prepareDesktop(profile),
+      desktop: (id, request, signal) => this.desktopRequest(id, request, signal),
+      releaseDesktop: (id) => this.lease.release(id),
+      skillExists: (name) => skillExists(this.stateDir, name),
+      sandboxAvailable,
+    };
+  }
+
   /** The desktop an agent works on: the shared one, its own (a member instance uses its agent's), or none. */
   private prepareDesktop(profile: AgentProfile, owner = profile.id) {
     switch (desktopMode(profile)) {
@@ -1526,10 +1605,33 @@ export class AgentRegistry implements AgentHub {
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     for (const waiter of [...this.waiting.values()]) waiter.reject(new AdmitCancelled("服务器正在关闭。"));
     if (this.idleTimer) clearInterval(this.idleTimer);
+    await Promise.all([...this.tests.values()].map((test) => test.cancel()));
     this.lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
     await this.gateway.stop();
+  }
+}
+
+const TEST_REPORT_FILE = "test-report.json";
+
+/** An agent's latest test report, if one was kept. */
+function readTestReport(stateDir: string, agentId: string): AgentTestReport | null {
+  try {
+    const report = JSON.parse(fs.readFileSync(path.join(agentDir(stateDir, agentId), TEST_REPORT_FILE), "utf8")) as AgentTestReport;
+    return report && report.agentId === agentId && Array.isArray(report.checks) ? report : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTestReport(stateDir: string, report: AgentTestReport, log: (message: string) => void) {
+  try {
+    const dir = agentDir(stateDir, report.agentId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, TEST_REPORT_FILE), `${JSON.stringify(report, null, 2)}\n`);
+  } catch (error) {
+    log(`could not keep the test report of ${report.agentId}: ${(error as Error).message}`);
   }
 }
 
