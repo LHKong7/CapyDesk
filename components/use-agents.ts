@@ -113,6 +113,14 @@ const SELECTED_KEY = "anywhere:selected-agent";
 const GROUP_KEY = "anywhere:open-group";
 /** The desktop agents share (lib/desktop/config.ts DEFAULT_DESKTOP_ID). */
 const SHARED_DESKTOP_ID = "main";
+/** Group messages kept as they arrive; beyond that the oldest go (and can be loaded again). */
+const LIVE_GROUP_MESSAGES = 500;
+
+/** The desktop's windows are watched (the server polls them every second) only while someone can see this tab. */
+const desktopWatch = (): ClientMessage => ({
+  type: "watch_desktop",
+  desktopId: document.visibilityState === "hidden" ? null : SHARED_DESKTOP_ID,
+});
 
 function savedSelection(): string {
   try {
@@ -235,7 +243,7 @@ export function useAgents(): AgentsConnection {
         retry = 0;
         setConnection("open");
         socket.send(JSON.stringify({ type: "subscribe", agentIds: [selectedRef.current] } satisfies ClientMessage));
-        socket.send(JSON.stringify({ type: "watch_desktop", desktopId: SHARED_DESKTOP_ID } satisfies ClientMessage));
+        socket.send(JSON.stringify(desktopWatch()));
         if (groupRef.current) socket.send(JSON.stringify({ type: "subscribe_group", groupId: groupRef.current } satisfies ClientMessage));
       };
       socket.onmessage = (event) => {
@@ -289,9 +297,13 @@ export function useAgents(): AgentsConnection {
             return;
           case "group_message":
             if (message.groupId !== groupRef.current) return;
-            setGroup((current) => current && current.id === message.groupId && !current.messages.some((m) => m.seq === message.message.seq)
-              ? { ...current, messages: [...current.messages, message.message] }
-              : current);
+            setGroup((current) => {
+              if (!current || current.id !== message.groupId || current.messages.some((m) => m.seq === message.message.seq)) return current;
+              const messages = [...current.messages, message.message];
+              return messages.length > LIVE_GROUP_MESSAGES
+                ? { ...current, messages: messages.slice(-LIVE_GROUP_MESSAGES), hasEarlier: true }
+                : { ...current, messages };
+            });
             return;
           case "agent_test": {
             const { agentId, report } = message;
@@ -345,8 +357,14 @@ export function useAgents(): AgentsConnection {
     };
 
     connect();
+    const onVisibility = () => {
+      const socket = socketRef.current;
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(desktopWatch()));
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       clearTimeout(retryTimer);
       batcherRef.current?.dispose();
       historyRef.current?.dispose();
