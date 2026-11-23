@@ -8,6 +8,7 @@ import {
   AGENT_TEMPLATES,
   agentColor,
   BUILTIN_TOOLS,
+  DOCUMENT_TOOLS,
   DEFAULT_AGENT_ID,
   DESKTOP_TOOLS,
   PROFILE_LIMITS,
@@ -25,9 +26,9 @@ import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type Workspa
 import { AgentAvatar } from "./agent-avatar";
 
 const TOOL_CHOICES: { value: ToolPreset | "custom"; label: string; description: string }[] = [
-  { value: "full", label: "完整", description: "终端、文件，有桌面时还有截图、点击和输入" },
-  { value: "terminal", label: "终端和文件", description: "读写文件、运行命令，不操作图形界面" },
-  { value: "readonly", label: "只读", description: "只能查看文件和截图，不能修改任何东西" },
+  { value: "full", label: "完整", description: "终端、文件和 Office 文档，有桌面时还有截图、点击和输入" },
+  { value: "terminal", label: "终端和文件", description: "读写文件和 Office 文档、运行命令，不操作图形界面" },
+  { value: "readonly", label: "只读", description: "只能查看文件、文档和截图，不能修改任何东西" },
   { value: "custom", label: "自定义", description: "自己挑选这个 agent 能用的工具" },
 ];
 
@@ -502,7 +503,7 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
         <Choice value={draft.tools} choices={TOOL_CHOICES} onChange={(value) => set("tools", value)} />
         {draft.tools === "custom" && (
           <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-white/10 p-3 sm:grid-cols-3">
-            {[...BUILTIN_TOOLS, ...DESKTOP_TOOLS].map((name) => {
+            {[...BUILTIN_TOOLS, ...DOCUMENT_TOOLS, ...DESKTOP_TOOLS].map((name) => {
               const desktopOnly = (DESKTOP_TOOLS as readonly string[]).includes(name);
               return (
                 <Check

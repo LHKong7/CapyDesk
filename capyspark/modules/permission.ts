@@ -131,7 +131,8 @@ export function permissionModule(context: ModuleContext, options: PermissionOpti
 
   /** Overwriting a file someone else changed since this agent read it is refused: read it again first. */
   async function guard(call: ToolCallInfo): Promise<string | null> {
-    if (call.tool.name !== "write" || typeof call.args.path !== "string" || !call.args.path) return null;
+    const overwrites = call.tool.name === "write" || (call.tool.name === "create_document" && call.args.overwrite === true);
+    if (!overwrites || typeof call.args.path !== "string" || !call.args.path) return null;
     const target = realpathDeep(resolveToolPath(call.args.path, config.cwd));
     const reply = await host.server<ActivityReply>({ op: "check_write", path: target }, { ok: true }).catch((): ActivityReply => ({ ok: true }));
     return reply.ok && reply.stale

@@ -10,6 +10,9 @@ import { realpathDeep, resolveToolPath } from "../../lib/workspace/paths";
 import type { DeniedAction } from "./permission";
 import type { CapySparkModule, ModuleContext } from "./types";
 
+/** Document tools that change files (capyspark/modules/documents.ts). */
+const DOCUMENT_WRITES = new Set(["edit_document", "edit_spreadsheet", "create_document"]);
+
 /** Somewhere to print a line in the Agent Terminal. */
 export interface TerminalNotes {
   note(text: string): Promise<void>;
@@ -58,9 +61,13 @@ export function activityModule(context: ModuleContext, terminal: TerminalNotes):
       } else if (call.tool.name === "write" && !isError) {
         note = `\x1b[1;33m[write]\x1b[0m ${file}`;
         if (target) reportActivity(context, { op: "files_changed", paths: [target], tool: "write" });
-      } else if (call.tool.name === "read") {
-        note = `\x1b[2m[read] ${file}\x1b[0m`;
+      } else if (call.tool.name === "read" || call.tool.name === "read_document") {
+        note = `\x1b[2m[${call.tool.name}] ${file}\x1b[0m`;
         if (target) reportActivity(context, { op: "file_read", path: target });
+      } else if (DOCUMENT_WRITES.has(call.tool.name) && !isError) {
+        const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+        note = `\x1b[1;33m[${call.tool.name}]\x1b[0m ${file}\n${colorDiff(text.split("\n").slice(1).join("\n").trim())}`;
+        if (target) reportActivity(context, { op: "files_changed", paths: [target], tool: call.tool.name });
       }
       if (note) terminal.note(note).catch(() => {});
       return undefined;

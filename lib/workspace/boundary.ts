@@ -53,8 +53,8 @@ export type BoundaryDecision =
   | { action: "deny"; reason: string };
 
 /** File tools whose `path` argument is checked: reading ones (the start of a search) and writing ones. */
-export const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
-export const WRITE_TOOLS = new Set(["write", "edit"]);
+export const READ_TOOLS = new Set(["read", "grep", "find", "ls", "read_document"]);
+export const WRITE_TOOLS = new Set(["write", "edit", "edit_document", "edit_spreadsheet", "create_document"]);
 
 const ALLOW: BoundaryDecision = { action: "allow" };
 

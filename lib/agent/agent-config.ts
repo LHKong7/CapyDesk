@@ -36,6 +36,8 @@ export const AGENT_COLORS = [
 
 /** pi's built-in tools an agent can be given (pi enables read, bash, edit and write by default). */
 export const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
+/** CapySpark's document tools (capyspark/modules/documents.ts): Word, Excel, PowerPoint and PDF files. */
+export const DOCUMENT_TOOLS = ["read_document", "edit_document", "edit_spreadsheet", "create_document"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
