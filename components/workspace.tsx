@@ -13,6 +13,7 @@ import { AgentTestDialog } from "@/components/agents/agent-test-dialog";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { SkillLibraryDialog } from "@/components/agents/skill-library";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
+import { FileLinkContext, toBase64, type UploadFiles } from "@/components/chat/attachments";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
 import { PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
@@ -22,6 +23,7 @@ import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
+import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
@@ -148,6 +150,19 @@ export function Workspace() {
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
   const { request } = hub;
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
+  const fileLinks = useMemo(() => ({ canOpen: canOpenGroupFile, open: openGroupFile }), [canOpenGroupFile, openGroupFile]);
+
+  // Files attached in the chat go into its working directory: the agent's primary workspace, or the group workspace.
+  const uploadTarget = panelWorkspaces.find((item) => item.primary)?.id;
+  const upload = useMemo<UploadFiles | undefined>(() => uploadTarget ? async (files) => {
+    const paths: string[] = [];
+    for (const file of files) {
+      const data = toBase64(await file.arrayBuffer());
+      const saved = await request<{ path: string }>({ type: "upload_file", workspaceId: uploadTarget, path: UPLOAD_FOLDER, name: file.name, data, unique: true });
+      paths.push(saved.path);
+    }
+    return paths;
+  } : undefined, [uploadTarget, request]);
 
   const switcher = (
     <AgentSwitcher
@@ -192,6 +207,7 @@ export function Workspace() {
         onShowDesktop={() => setMobileView("desktop")}
         canOpenFile={canOpenGroupFile}
         onOpenFile={openGroupFile}
+        upload={upload}
         title={switcher}
         headerActions={inbox}
       />
@@ -210,6 +226,7 @@ export function Workspace() {
           await hub.request({ type: "undo_run", workspaceId, commit });
         } : undefined}
         onShowDesktop={() => setMobileView("desktop")}
+        upload={upload}
         title={member ? (
           <span className="flex min-w-0 items-center gap-1.5">
             <IconButton title="返回群聊" onClick={() => setMemberView(null)}>
@@ -267,7 +284,9 @@ export function Workspace() {
         } ${chatOpen ? "md:flex" : "md:hidden"}`}
       >
         {!hub.sandbox && bounded && <SandboxBanner group={inGroup && !showingMember} />}
-        <div className="min-h-0 flex-1">{chat}</div>
+        <FileLinkContext.Provider value={fileLinks}>
+          <div className="min-h-0 flex-1">{chat}</div>
+        </FileLinkContext.Provider>
       </aside>
       <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex`}>
         <RightTabs current={rightTab} onPick={setRightTab} />

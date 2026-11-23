@@ -1,33 +1,22 @@
 "use client";
 
-import { ArrowUp, ChevronRight, ImagePlus, Loader2, MessageSquarePlus, Monitor, Settings2, Square, Users, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, ChevronRight, ImagePlus, Loader2, MessageSquarePlus, Monitor, Paperclip, Settings2, Square, Users, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { agentActivity } from "@/components/agents/agent-rail";
+import { AttachedFiles, PendingFiles, useAttachments, type UploadFiles } from "@/components/chat/attachments";
 import { IconButton } from "@/components/chat/chat-panel";
+import { isInlineImage, readImage } from "@/components/chat/composer";
 import { Markdown } from "@/components/chat/markdown";
 import type { GroupView } from "@/components/use-agents";
-import { memberInstanceId, usageText, type GroupMessage, type GroupSummary, type RunUsage } from "@/lib/group/group-config";
+import { splitAttachments, withAttachments } from "@/lib/agent/attachments";
 import type { AgentSummary } from "@/lib/agent/protocol";
+import { memberInstanceId, usageText, type GroupMessage, type GroupSummary, type RunUsage } from "@/lib/group/group-config";
 
 const MAX_IMAGES = 4;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-
-function readImage(file: File): Promise<ImageContent | null> {
-  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type) || file.size > MAX_IMAGE_BYTES) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result);
-      resolve({ type: "image", mimeType: file.type, data: url.slice(url.indexOf(",") + 1) });
-    };
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
-}
 
 function time(at: number) {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -48,6 +37,7 @@ export function GroupChat({
   onShowDesktop,
   canOpenFile,
   onOpenFile,
+  upload,
   title,
   headerActions,
 }: {
@@ -67,6 +57,8 @@ export function GroupChat({
   /** File paths in members' messages that open in the file panel (the group's workspaces). */
   canOpenFile?: (path: string) => boolean;
   onOpenFile?: (path: string) => void;
+  /** Attach files to messages: uploaded into the group workspace (absent: images only). */
+  upload?: UploadFiles;
   /** Shown instead of the group name on narrow screens (e.g. the agent and group switcher). */
   title?: ReactNode;
   headerActions?: ReactNode;
@@ -234,7 +226,7 @@ export function GroupChat({
         })}
       </div>
 
-      <GroupComposer members={members} disabled={!connected} onSend={onPost} />
+      <GroupComposer members={members} disabled={!connected} onSend={onPost} upload={upload} />
     </div>
   );
 }
@@ -270,10 +262,12 @@ function GroupMessageView({ message, agent, onOpenMember, canOpenFile, onOpenFil
     <img key={i} src={image.url} alt="附件" loading="lazy" className="max-h-40 rounded border border-white/10" />
   ));
   if (message.from === "user") {
+    const { text, paths } = splitAttachments(message.text);
     return (
       <div className="flex flex-col items-end gap-1">
         <div className="max-w-[85%] space-y-2 whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-sky-500/15 px-3.5 py-2.5 text-sm text-zinc-100">
-          {message.text}
+          {text && <div>{text}</div>}
+          <AttachedFiles paths={paths} />
           {images}
         </div>
         <span className="text-[10px] text-zinc-600">{time(message.at)}</span>
@@ -312,13 +306,16 @@ function mentionQuery(text: string, caret: number): { start: number; query: stri
   return { start: at, query };
 }
 
-function GroupComposer({ members, disabled, onSend }: {
+function GroupComposer({ members, disabled, onSend, upload }: {
   members: AgentSummary[];
   disabled: boolean;
   onSend: (text: string, images: ImageContent[]) => boolean;
+  upload?: UploadFiles;
 }) {
   const [text, setText] = useState("");
   const [images, setImages] = useState<ImageContent[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const attachments = useAttachments(upload);
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -351,17 +348,31 @@ function GroupComposer({ members, disabled, onSend }: {
   };
 
   const addFiles = async (files: Iterable<File>) => {
-    const read = (await Promise.all([...files].map(readImage))).filter(Boolean) as ImageContent[];
+    const list = [...files];
+    const asImages = attachments.enabled ? list.filter(isInlineImage) : list;
+    if (attachments.enabled) attachments.add(list.filter((file) => !isInlineImage(file)));
+    const read = (await Promise.all(asImages.map(readImage))).filter(Boolean) as ImageContent[];
     if (read.length) setImages((current) => [...current, ...read].slice(0, MAX_IMAGES));
   };
 
-  const submit = () => {
-    if (disabled || (!text.trim() && !images.length)) return;
-    if (onSend(text.trim(), images)) {
+  const empty = !text.trim() && !images.length && !attachments.files.length;
+  const submit = async () => {
+    if (disabled || attachments.uploading || empty) return;
+    const paths = await attachments.send();
+    if (paths === null) return;
+    if (onSend(withAttachments(text.trim(), paths), images)) {
       setText("");
       setImages([]);
       setMention(null);
+      attachments.clear();
     }
+  };
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    if (!event.dataTransfer.files.length) return;
+    event.preventDefault();
+    void addFiles(event.dataTransfer.files);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -384,12 +395,12 @@ function GroupComposer({ members, disabled, onSend }: {
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      submit();
+      void submit();
     }
   };
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+    const files = [...event.clipboardData.files].filter((file) => attachments.enabled || file.type.startsWith("image/"));
     if (files.length) {
       event.preventDefault();
       void addFiles(files);
@@ -397,7 +408,18 @@ function GroupComposer({ members, disabled, onSend }: {
   };
 
   return (
-    <div className="relative border-t border-white/10 bg-zinc-900/60 p-3">
+    <div
+      className={`relative border-t border-white/10 bg-zinc-900/60 p-3 ${dragging ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files") || disabled) return;
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget === event.target) setDragging(false);
+      }}
+      onDrop={onDrop}
+    >
       {mention && options.length > 0 && (
         <div role="listbox" aria-label="提及成员" className="absolute bottom-full left-3 z-20 mb-1 w-64 rounded-lg border border-white/10 bg-zinc-900 p-1 shadow-2xl">
           {options.map((member, i) => (
@@ -432,6 +454,11 @@ function GroupComposer({ members, disabled, onSend }: {
           ))}
         </div>
       )}
+      <PendingFiles files={attachments.files} onRemove={attachments.remove} disabled={attachments.uploading} />
+      {attachments.error && <p className="mb-2 text-xs text-red-300">{attachments.error}</p>}
+      {attachments.uploading && (
+        <p className="mb-2 inline-flex items-center gap-1 text-xs text-zinc-400"><Loader2 className="size-3 animate-spin" /> 正在上传附件…</p>
+      )}
       <div className="flex items-end gap-2 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 focus-within:border-sky-500/60">
         <textarea
           ref={area}
@@ -445,15 +472,22 @@ function GroupComposer({ members, disabled, onSend }: {
           onBlur={() => setMention(null)}
           className="max-h-40 min-h-10 flex-1 resize-none bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-600"
         />
-        <button type="button" title="附加图片" aria-label="附加图片" onClick={() => fileRef.current?.click()} className="text-zinc-400 hover:text-white">
-          <ImagePlus className="size-4" />
+        <button
+          type="button"
+          title={attachments.enabled ? "附加图片或文件（文件会保存到群工作区）" : "附加图片"}
+          aria-label={attachments.enabled ? "附加图片或文件" : "附加图片"}
+          disabled={attachments.uploading}
+          onClick={() => fileRef.current?.click()}
+          className="text-zinc-400 hover:text-white disabled:opacity-40"
+        >
+          {attachments.enabled ? <Paperclip className="size-4" /> : <ImagePlus className="size-4" />}
         </button>
         <button
           type="button"
           title="发送"
           aria-label="发送"
-          disabled={disabled || (!text.trim() && !images.length)}
-          onClick={submit}
+          disabled={disabled || attachments.uploading || empty}
+          onClick={() => void submit()}
           className="inline-flex size-8 items-center justify-center rounded-lg bg-sky-500 text-zinc-950 disabled:opacity-40"
         >
           <ArrowUp className="size-4" />
@@ -461,7 +495,7 @@ function GroupComposer({ members, disabled, onSend }: {
         <input
           ref={fileRef}
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
+          accept={attachments.enabled ? undefined : "image/png,image/jpeg,image/gif,image/webp"}
           multiple
           hidden
           onChange={(event) => {

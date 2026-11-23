@@ -126,6 +126,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "list_dir":
     case "read_file":
     case "upload_file":
+    case "download_file":
     case "make_dir":
     case "move_path":
     case "delete_path":
@@ -242,11 +243,13 @@ function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest 
         return text("path", 4096, true);
       case "list_dir":
       case "read_file":
+      case "download_file":
       case "delete_path":
         return workspace && text("path");
       case "upload_file":
         return workspace && text("path") && text("name", 255) && typeof data.data === "string"
-          && (data.overwrite === undefined || typeof data.overwrite === "boolean");
+          && (data.overwrite === undefined || typeof data.overwrite === "boolean")
+          && (data.unique === undefined || typeof data.unique === "boolean");
       case "make_dir":
         return workspace && text("path") && text("name", 255);
       case "move_path":

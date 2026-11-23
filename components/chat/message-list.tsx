@@ -1,12 +1,14 @@
 "use client";
 
 import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, History, Loader2, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 
 import type { HistoryView } from "@/lib/agent/history-controller";
 import type { ChatMessage, ContentBlock, ReviewRecord, TranscriptState } from "@/lib/agent/protocol";
 import type { StreamingToolCall } from "@/lib/agent/transcript";
+import { splitAttachments } from "@/lib/agent/attachments";
 
+import { AttachedFiles, FileLinkContext } from "./attachments";
 import { Markdown } from "./markdown";
 import { ToolCard } from "./tool-card";
 
@@ -27,16 +29,19 @@ interface HistoryNavigation {
  */
 const SKILL_INVOCATION = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>\s*/;
 
-function UserText({ text }: { text: string }) {
+function UserText({ text: whole }: { text: string }) {
+  const { text, paths } = splitAttachments(whole);
   const skill = SKILL_INVOCATION.exec(text);
-  if (!skill) return <p className="whitespace-pre-wrap break-words">{text}</p>;
-  const rest = text.slice(skill[0].length);
+  const rest = skill ? text.slice(skill[0].length) : text;
   return (
     <>
-      <p className="flex items-center gap-1.5 text-xs text-sky-200">
-        <BookOpen className="size-3.5 shrink-0" /> 使用技能 <span className="font-mono">{skill[1]}</span>
-      </p>
+      {skill && (
+        <p className="flex items-center gap-1.5 text-xs text-sky-200">
+          <BookOpen className="size-3.5 shrink-0" /> 使用技能 <span className="font-mono">{skill[1]}</span>
+        </p>
+      )}
       {rest && <p className="whitespace-pre-wrap break-words">{rest}</p>}
+      <AttachedFiles paths={paths} />
     </>
   );
 }
@@ -230,6 +235,7 @@ function Message({
   renderReview?: (review: ReviewRecord) => ReactNode;
 }) {
   const blocks = blocksOf(message);
+  const fileLinks = useContext(FileLinkContext);
 
   if (message.role === "user") {
     return (
@@ -267,7 +273,7 @@ function Message({
   return (
     <div className="space-y-2.5 text-sm text-zinc-200">
       {blocks.map((block, i) => {
-        if (block.type === "text") return block.text ? <Markdown key={i} text={block.text} /> : null;
+        if (block.type === "text") return block.text ? <Markdown key={i} text={block.text} canOpenFile={fileLinks?.canOpen} onOpenFile={fileLinks?.open} /> : null;
         if (block.type === "thinking") {
           if (!block.thinking.trim()) return null;
           return (

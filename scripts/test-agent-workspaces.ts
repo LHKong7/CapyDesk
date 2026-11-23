@@ -11,7 +11,9 @@ import { readProfile, saveProfile } from "../lib/agent/profile-store";
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
 import { onlyHome, workspaceGuide } from "../capyspark/workspace-guide";
-import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, type FileScope } from "../lib/workspace/files";
+import { splitAttachments, withAttachments } from "../lib/agent/attachments";
+import { createDocx, createXlsx } from "../lib/document/index";
+import { deletePath, downloadFile, listDir, makeDir, movePath, previewOf, readFile, uploadFile, type FileScope } from "../lib/workspace/files";
 import { WorkspaceManager } from "../lib/workspace/manager";
 import { isWithin, realpathDeep, resolveInside, resolveToolPath } from "../lib/workspace/paths";
 import { workspaceRelativePath, type WorkspaceSummary } from "../lib/workspace/workspace-config";
@@ -144,7 +146,7 @@ test("file panel: list, read, upload, folders, rename, delete; never the state d
   assert.equal(uploadFile(scope, "repo", "u.txt", data), "repo/u.txt");
   assert.equal(fs.readFileSync(path.join(home, "repo", "u.txt"), "utf8"), "uploaded");
   assert.throws(() => uploadFile(scope, "repo", "u.txt", data), /已有同名文件/);
-  uploadFile(scope, "repo", "u.txt", Buffer.from("v2").toString("base64"), true);
+  uploadFile(scope, "repo", "u.txt", Buffer.from("v2").toString("base64"), { overwrite: true });
   assert.equal(fs.readFileSync(path.join(home, "repo", "u.txt"), "utf8"), "v2");
   assert.throws(() => uploadFile(scope, "repo", "../x", data), /文件名无效/);
   assert.throws(() => uploadFile(scope, "repo", "x", "not base64!"), /内容无效/);
@@ -186,6 +188,10 @@ test("client messages: workspace requests are shape-checked", () => {
   });
   assert.equal(parseClientMessage(JSON.stringify({ type: "list_dir", requestId: "r", workspaceId: "../x", path: "" })), null);
   assert.equal(parseClientMessage(JSON.stringify({ type: "upload_file", requestId: "r", workspaceId: "ws-1", path: "", name: "a" })), null);
+  assert.ok(parseClientMessage(JSON.stringify({ type: "upload_file", requestId: "r", workspaceId: "ws-1", path: "uploads", name: "a", data: "", unique: true })));
+  assert.equal(parseClientMessage(JSON.stringify({ type: "upload_file", requestId: "r", workspaceId: "ws-1", path: "", name: "a", data: "", unique: "yes" })), null);
+  assert.ok(parseClientMessage(JSON.stringify({ type: "download_file", requestId: "r", workspaceId: "ws-1", path: "a.docx" })));
+  assert.equal(parseClientMessage(JSON.stringify({ type: "download_file", requestId: "r", workspaceId: "ws-1" })), null);
   assert.equal(parseClientMessage(JSON.stringify({ type: "create_workspace", name: "x" })), null);
   assert.ok(parseClientMessage(JSON.stringify({ type: "browse_roots", requestId: "r" })));
 });
@@ -329,4 +335,53 @@ test("deleting an agent can take the workspace created for it, unless something 
   assert.ok(registry.workspaces.get(d.workspace));
   assert.deepEqual(parseClientMessage(JSON.stringify({ type: "delete_agent", agentId: "agent-1", deleteWorkspace: true })), { type: "delete_agent", agentId: "agent-1", deleteWorkspace: true });
   assert.equal(parseClientMessage(JSON.stringify({ type: "delete_agent", agentId: "agent-1", deleteWorkspace: "yes" })), null);
+});
+
+test("file panel: Office documents and PDFs are previewed, files can be downloaded, chat attachments get free names", (t) => {
+  const { stateDir, home } = setup(t);
+  const scope: FileScope = { root: home, stateDir, trashDir: path.join(stateDir, "workspaces", "home", "trash") };
+  fs.writeFileSync(path.join(home, "报告.docx"), createDocx("# 年度报告\n\n第一段，**重点**。\n\n- 一\n- 二"));
+  fs.writeFileSync(path.join(home, "表.xlsx"), createXlsx([{ name: "销售", rows: [["名称", "数量"], ["苹果", "3"]] }]));
+  fs.writeFileSync(path.join(home, "a.pdf"), "%PDF-1.4 fake");
+  fs.writeFileSync(path.join(home, "broken.docx"), "not a zip");
+
+  const word = readFile(scope, "报告.docx");
+  assert.equal(word.kind, "document");
+  assert.equal(word.kind === "document" && word.markdown, "# 年度报告\n\n第一段，**重点**。\n\n- 一\n- 二");
+  const sheet = readFile(scope, "表.xlsx");
+  assert.match(sheet.kind === "document" ? sheet.markdown : "", /### 销售\n\n\| \| A \| B \|\n\|---\|---\|---\|\n\| 1 \| 名称 \| 数量 \|\n\| 2 \| 苹果 \| 3 \|/);
+  const pdf = readFile(scope, "a.pdf");
+  assert.equal(pdf.kind === "pdf" && Buffer.from(pdf.data, "base64").toString(), "%PDF-1.4 fake");
+  const broken = readFile(scope, "broken.docx");
+  assert.equal(broken.kind, "binary");
+  assert.match(broken.kind === "binary" ? broken.note ?? "" : "", /无法读取这个文档/);
+  // Old versions are previewed the same way.
+  assert.equal(previewOf("old.docx", fs.readFileSync(path.join(home, "报告.docx")), fs.statSync(path.join(home, "报告.docx")).size, 0).kind, "document");
+  assert.equal(previewOf("notes.txt", Buffer.from("hi"), 2, 0).kind, "text");
+
+  const download = downloadFile(scope, "报告.docx");
+  assert.equal(download.name, "报告.docx");
+  assert.equal(download.mimeType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  assert.ok(Buffer.from(download.data, "base64").equals(fs.readFileSync(path.join(home, "报告.docx"))));
+  assert.throws(() => downloadFile(scope, "repo"), /这不是文件/);
+  assert.throws(() => downloadFile(scope, "project/.capydesk/x"), /不能在文件面板/);
+
+  // Attachments: the folder is made, and an existing file is kept.
+  const data = Buffer.from("v1").toString("base64");
+  assert.equal(uploadFile(scope, "uploads", "报告.docx", data, { unique: true }), "uploads/报告.docx");
+  assert.equal(uploadFile(scope, "uploads", "报告.docx", Buffer.from("v2").toString("base64"), { unique: true }), "uploads/报告 (2).docx");
+  assert.equal(uploadFile(scope, "uploads", "README", data, { unique: true }), "uploads/README");
+  assert.equal(uploadFile(scope, "uploads", "README", data, { unique: true }), "uploads/README (2)");
+  assert.equal(fs.readFileSync(path.join(home, "uploads", "报告.docx"), "utf8"), "v1");
+  assert.throws(() => uploadFile(scope, "missing", "x.txt", data), /目标文件夹不存在/);
+  assert.throws(() => uploadFile(scope, "project/.capydesk", "x.txt", data, { unique: true }), /不能在文件面板/);
+});
+
+test("chat attachments are listed at the end of a message and read back", () => {
+  const text = withAttachments("请修改这份报告", ["uploads/报告.docx", "uploads/数据 (2).xlsx"]);
+  assert.equal(text, "请修改这份报告\n\n附件（已保存到工作目录）：\n- uploads/报告.docx\n- uploads/数据 (2).xlsx");
+  assert.deepEqual(splitAttachments(text), { text: "请修改这份报告", paths: ["uploads/报告.docx", "uploads/数据 (2).xlsx"] });
+  assert.deepEqual(splitAttachments(withAttachments("", ["uploads/a.pdf"])), { text: "", paths: ["uploads/a.pdf"] });
+  assert.equal(withAttachments("hi", []), "hi");
+  assert.deepEqual(splitAttachments("附件（已保存到工作目录）：in the middle\nof text"), { text: "附件（已保存到工作目录）：in the middle\nof text", paths: [] });
 });

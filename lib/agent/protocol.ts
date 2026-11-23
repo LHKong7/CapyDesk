@@ -429,8 +429,14 @@ export type WorkspaceRequest =
   /** Paths are relative to the workspace root ("" is the root). */
   | { type: "list_dir"; requestId: string; workspaceId: string; path: string }
   | { type: "read_file"; requestId: string; workspaceId: string; path: string }
-  /** One file into folder `path`, base64-encoded. */
-  | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean }
+  /**
+   * One file into folder `path`, base64-encoded. `unique` (chat attachments):
+   * create the folder if needed and save under a free name instead of failing
+   * on an existing file; the reply's `path` says where it went.
+   */
+  | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean; unique?: boolean }
+  /** A file's bytes for the browser to save (reply `{ name, mimeType, size, data }`, base64). */
+  | { type: "download_file"; requestId: string; workspaceId: string; path: string }
   | { type: "make_dir"; requestId: string; workspaceId: string; path: string; name: string }
   | { type: "move_path"; requestId: string; workspaceId: string; from: string; to: string }
   | { type: "delete_path"; requestId: string; workspaceId: string; path: string }
@@ -453,7 +459,7 @@ export interface LaterChange {
 
 export const WORKSPACE_REQUEST_TYPES = [
   "create_workspace", "attach_workspace", "update_workspace", "delete_workspace", "browse_roots",
-  "list_dir", "read_file", "upload_file", "make_dir", "move_path", "delete_path",
+  "list_dir", "read_file", "upload_file", "download_file", "make_dir", "move_path", "delete_path",
   "file_history", "read_version", "restore_file", "undo_run", "undo_check",
 ] as const satisfies readonly WorkspaceRequest["type"][];
 

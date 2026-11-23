@@ -76,7 +76,7 @@ import {
 } from "../group/group-config";
 import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
-import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
+import { deletePath, downloadFile, listDir, makeDir, movePath, previewOf, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
 import { workspaceRelativePath } from "../workspace/workspace-config";
 import { WorkspaceManager } from "../workspace/manager";
 import { actorName, WorkspaceActivity, type ChangeActor } from "../workspace/activity";
@@ -580,6 +580,7 @@ export class AgentRegistry implements AgentHub {
       case "list_dir":
       case "read_file":
       case "upload_file":
+      case "download_file":
       case "make_dir":
       case "move_path":
       case "delete_path":
@@ -992,10 +993,12 @@ export class AgentRegistry implements AgentHub {
         return readFile(this.fileScope(message.workspaceId), message.path);
       case "upload_file": {
         await this.ensureVersions(message.workspaceId);
-        const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite);
+        const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, { overwrite: message.overwrite, unique: message.unique });
         await this.userChanged(message.workspaceId, [saved], "upload");
         return { path: saved };
       }
+      case "download_file":
+        return downloadFile(this.fileScope(message.workspaceId), message.path);
       case "make_dir": {
         await this.ensureVersions(message.workspaceId);
         const made = makeDir(this.fileScope(message.workspaceId), message.path, message.name);
@@ -1024,9 +1027,7 @@ export class AgentRegistry implements AgentHub {
         if (!scope) throw new Error("这个工作区没有版本记录。");
         const data = await this.versions.read(scope, listPath(message.path), message.commit);
         if (!data) return { path: message.path, kind: "missing" };
-        return data.subarray(0, 8192).includes(0)
-          ? { path: message.path, kind: "binary", size: data.length, mtime: 0 }
-          : { path: message.path, kind: "text", text: data.subarray(0, 1024 * 1024).toString("utf8"), size: data.length, truncated: data.length > 1024 * 1024, mtime: 0 };
+        return previewOf(message.path, data, data.length, 0);
       }
       case "restore_file": {
         const scope = this.versionScope(message.workspaceId);
