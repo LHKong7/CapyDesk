@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, Loader2, Plug } from "lucide-react";
+import { KeyRound, Loader2, Mic, Plug } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -12,6 +12,7 @@ import {
 
 import { McpSettings } from "./mcp-settings";
 import { inputClass, ProviderSettings, type ProviderAccess } from "./provider-settings";
+import { VoiceSettingsPanel } from "./voice-settings";
 
 const EMPTY_CUSTOM: CustomProviderConfig = {
   provider: "",
@@ -39,7 +40,7 @@ export function ApiKeyForm({
   /** The model gateway's providers and their sign-in flows (and its MCP servers). */
   providers: ProviderAccess;
 }) {
-  const [mode, setMode] = useState<"builtin" | "custom" | "mcp">("builtin");
+  const [mode, setMode] = useState<"builtin" | "custom" | "mcp" | "voice">("builtin");
   const [custom, setCustom] = useState<CustomProviderConfig>({ ...EMPTY_CUSTOM });
   const [customKey, setCustomKey] = useState("");
   const [savedChoice, setSavedChoice] = useState("");
@@ -61,7 +62,16 @@ export function ApiKeyForm({
 
   return (
     <div className="space-y-3 text-sm">
-      {mode === "mcp" ? (
+      {mode === "voice" ? (
+        <>
+          <div className="flex items-center gap-2 font-medium text-zinc-100">
+            <Mic className="size-4 text-sky-400" /> 语音输入
+          </div>
+          <p className="text-xs leading-relaxed text-zinc-400">
+            聊天输入框里的麦克风按钮怎样把说的话变成文字。这个设置对所有 agent 和群聊生效。
+          </p>
+        </>
+      ) : mode === "mcp" ? (
         <>
           <div className="flex items-center gap-2 font-medium text-zinc-100">
             <Plug className="size-4 text-sky-400" /> MCP 服务器
@@ -85,13 +95,14 @@ export function ApiKeyForm({
           ["builtin", "内置服务商"],
           ["custom", "自定义接口"],
           ["mcp", "MCP 服务器"],
+          ["voice", "语音输入"],
         ] as const).map(([value, label]) => (
           <button
             key={value}
             type="button"
             aria-pressed={mode === value}
             onClick={() => setMode(value)}
-            className={`flex-1 rounded px-2 py-1.5 text-xs ${mode === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
+            className={`flex-1 whitespace-nowrap rounded px-1 py-1.5 text-xs ${mode === value ? "bg-zinc-800 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
           >
             {label}
           </button>
@@ -100,6 +111,8 @@ export function ApiKeyForm({
 
       {mode === "builtin" ? (
         <ProviderSettings {...providers} />
+      ) : mode === "voice" ? (
+        <VoiceSettingsPanel request={providers.request} />
       ) : mode === "mcp" ? (
         <McpSettings {...providers} />
       ) : (

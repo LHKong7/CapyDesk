@@ -77,6 +77,8 @@ import {
 import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
 import { deletePath, downloadFile, listDir, makeDir, movePath, previewOf, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
+import { readVoiceSettings, writeVoiceSettings } from "./voice-store";
+import { VOICE_LIMITS } from "./voice";
 import { workspaceRelativePath } from "../workspace/workspace-config";
 import { WorkspaceManager } from "../workspace/manager";
 import { actorName, WorkspaceActivity, type ChangeActor } from "../workspace/activity";
@@ -446,6 +448,7 @@ export class AgentRegistry implements AgentHub {
     client.send(this.skillList());
     client.send(this.workspaceList());
     client.send({ type: "groups", groups: this.groups.summaries() });
+    client.send({ type: "voice", settings: readVoiceSettings(this.stateDir) });
     for (const report of this.testReports.values()) client.send({ type: "agent_test", agentId: report.agentId, report });
     return () => {
       // Once: a socket that fails reports both an error and its close, and the
@@ -675,6 +678,18 @@ export class AgentRegistry implements AgentHub {
       case "provider_login_cancel":
         if (client && this.logins.get(message.loginId) === client) this.gateway.cancelLogin(message.loginId);
         return;
+      case "get_voice":
+      case "save_voice":
+      case "transcribe": {
+        if (!client) return;
+        try {
+          const data = await this.voiceRequest(message);
+          client.send({ type: "reply", requestId: message.requestId, data });
+        } catch (error) {
+          client.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "list_mcp_servers":
       case "save_mcp_server":
       case "mcp_login":
@@ -1126,6 +1141,28 @@ export class AgentRegistry implements AgentHub {
   }
 
   /** CapySpark's MCP servers (mcp.json and their sign-ins), through the model gateway. */
+  /** Voice input (lib/agent/voice.ts): its settings, and recordings written down by a model. */
+  private async voiceRequest(message: Extract<ClientMessage, { type: "get_voice" | "save_voice" | "transcribe" }>): Promise<unknown> {
+    switch (message.type) {
+      case "get_voice":
+        return { settings: readVoiceSettings(this.stateDir), providers: await this.gateway.voiceProviders() };
+      case "save_voice": {
+        const settings = writeVoiceSettings(this.stateDir, message.settings);
+        this.broadcast({ type: "voice", settings });
+        return { settings };
+      }
+      case "transcribe": {
+        const saved = readVoiceSettings(this.stateDir);
+        const model = message.model ?? saved.model;
+        if (!model) throw new Error("还没有选择用来识别语音的模型：在「模型服务 → 语音输入」里设置。");
+        // base64 is 4/3 of the bytes.
+        if (message.data.length * 0.75 > VOICE_LIMITS.bytes) throw new Error("录音太长了。");
+        const text = await this.gateway.transcribe({ provider: model.provider, model: model.id, language: message.language ?? saved.language, data: message.data });
+        return { text };
+      }
+    }
+  }
+
   private async mcpRequest(
     message: Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>,
     client: AgentClient,

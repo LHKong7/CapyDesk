@@ -20,6 +20,9 @@
  *     so `{"say":"@开发者 PLAN: [...]"}` scripts what the next member does;
  *   - the agent test's model tasks (测试 → 模型实测, lib/agent/agent-test.ts) are
  *     done as a real model would, so the whole test passes without a key;
+ *   - a message with audio (voice input through a model, lib/agent/voice.ts)
+ *     gets "（mock 语音识别）收到 N 秒的录音。", and POST /v1/audio/transcriptions
+ *     answers like a speech-to-text API, naming the model and language it got;
  *   - anything else gets a short canned reply.
  * Requests from the 智能体自审 reviewer are answered with allow, or deny when
  * the proposed action contains "rm -rf" or "DENY".
@@ -328,6 +331,16 @@ http
     let body = "";
     req.on("data", (d) => (body += d));
     req.on("end", () => {
+      if (req.method === "POST" && req.url.endsWith("/audio/transcriptions")) {
+        // multipart/form-data; the fields are text, the file is not looked at.
+        const field = (name) => new RegExp(`name="${name}"\r\n\r\n([^\r]*)\r\n`).exec(body)?.[1] ?? "";
+        const model = field("model");
+        const language = field("language");
+        log(`transcription: ${model} ${language}`);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ text: `（mock 转写）模型 ${model}${language ? `，语言 ${language}` : ""}${field("prompt") ? "，带提示" : ""}` }));
+        return;
+      }
       if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) {
         res.writeHead(404).end();
         return;
@@ -352,6 +365,16 @@ http
         const verdict = { decision: deny ? "deny" : "allow", reason: deny ? "会递归删除文件，风险太大。" : "与任务相关的常规操作。" };
         log("review:", verdict.decision);
         replyText(res, JSON.stringify(verdict));
+        return;
+      }
+
+      // Voice input: the last message carries a recording (16 kHz mono WAV, 32000 bytes a second).
+      const audio = (messages.at(-1)?.content ?? []).find?.((part) => part?.type === "input_audio");
+      if (audio) {
+        const bytes = Buffer.from(audio.input_audio?.data ?? "", "base64").length;
+        const seconds = Math.max(0, (bytes - 44) / 32000);
+        log(`audio: ${seconds.toFixed(1)} s, ${audio.input_audio?.format}`);
+        replyText(res, `（mock 语音识别）收到 ${seconds.toFixed(1)} 秒的录音。`);
         return;
       }
 

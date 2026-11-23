@@ -15,6 +15,7 @@ import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-conf
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
+import type { VoiceLanguage, VoiceSettings } from "./voice";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -296,7 +297,20 @@ export type ClientMessage =
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
-  | McpClientMessage;
+  | McpClientMessage
+  | VoiceClientMessage;
+
+/** Voice input (lib/agent/voice.ts). Every request gets a `reply`; every tab gets `voice` when the settings change. */
+export type VoiceClientMessage =
+  /** Reply `{ settings: VoiceSettings, providers: VoiceProvider[] }`. */
+  | { type: "get_voice"; requestId: string }
+  /** Reply `{ settings }`. */
+  | { type: "save_voice"; requestId: string; settings: VoiceSettings }
+  /**
+   * A recording (base64 WAV) for the model of the settings to write down.
+   * Reply `{ text }`. `model` overrides the saved one (the settings' check).
+   */
+  | { type: "transcribe"; requestId: string; data: string; model?: { provider: string; id: string }; language?: VoiceLanguage };
 
 /**
  * Model providers, through the model gateway (pi's ModelRuntime). Requests
@@ -487,6 +501,8 @@ export type ServerMessage =
   | { type: "skills"; skills: SkillSummary[] }
   /** Every workspace, sent on connect and whenever one changes. */
   | { type: "workspaces"; workspaces: WorkspaceSummary[]; sandbox: boolean; versions: boolean }
+  /** Voice input settings: on connect and when they change. */
+  | { type: "voice"; settings: VoiceSettings }
   /** Files changed in a workspace (by an agent or in a file panel), so open file panels refresh. */
   | { type: "files_changed"; workspaceId: string; paths: string[] }
   /** Every group's summary, sent on connect and whenever one changes. */

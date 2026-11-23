@@ -14,6 +14,7 @@ import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { SkillLibraryDialog } from "@/components/agents/skill-library";
 import { ApprovalInbox } from "@/components/agents/approval-inbox";
 import { FileLinkContext, toBase64, type UploadFiles } from "@/components/chat/attachments";
+import { VoiceContext } from "@/components/chat/voice";
 import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
 import { PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
@@ -151,6 +152,10 @@ export function Workspace() {
   const { request } = hub;
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
   const fileLinks = useMemo(() => ({ canOpen: canOpenGroupFile, open: openGroupFile }), [canOpenGroupFile, openGroupFile]);
+  const voice = useMemo(() => ({
+    settings: hub.voice,
+    transcribe: async (data: string) => (await request<{ text: string }>({ type: "transcribe", data })).text,
+  }), [hub.voice, request]);
 
   // Files attached in the chat go into its working directory: the agent's primary workspace, or the group workspace.
   const uploadTarget = panelWorkspaces.find((item) => item.primary)?.id;
@@ -285,7 +290,9 @@ export function Workspace() {
       >
         {!hub.sandbox && bounded && <SandboxBanner group={inGroup && !showingMember} />}
         <FileLinkContext.Provider value={fileLinks}>
-          <div className="min-h-0 flex-1">{chat}</div>
+          <VoiceContext.Provider value={voice}>
+            <div className="min-h-0 flex-1">{chat}</div>
+          </VoiceContext.Provider>
         </FileLinkContext.Provider>
       </aside>
       <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex`}>

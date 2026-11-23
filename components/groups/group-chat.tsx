@@ -10,6 +10,7 @@ import { agentActivity } from "@/components/agents/agent-rail";
 import { AttachedFiles, PendingFiles, useAttachments, type UploadFiles } from "@/components/chat/attachments";
 import { IconButton } from "@/components/chat/chat-panel";
 import { isInlineImage, readImage } from "@/components/chat/composer";
+import { VoiceButton } from "@/components/chat/voice";
 import { Markdown } from "@/components/chat/markdown";
 import type { GroupView } from "@/components/use-agents";
 import { splitAttachments, withAttachments } from "@/lib/agent/attachments";
@@ -315,6 +316,8 @@ function GroupComposer({ members, disabled, onSend, upload }: {
   const [text, setText] = useState("");
   const [images, setImages] = useState<ImageContent[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const attachments = useAttachments(upload);
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -357,7 +360,7 @@ function GroupComposer({ members, disabled, onSend, upload }: {
 
   const empty = !text.trim() && !images.length && !attachments.files.length;
   const submit = async () => {
-    if (disabled || attachments.uploading || empty) return;
+    if (disabled || attachments.uploading || voiceBusy || empty) return;
     const paths = await attachments.send();
     if (paths === null) return;
     if (onSend(withAttachments(text.trim(), paths), images)) {
@@ -456,6 +459,7 @@ function GroupComposer({ members, disabled, onSend, upload }: {
       )}
       <PendingFiles files={attachments.files} onRemove={attachments.remove} disabled={attachments.uploading} />
       {attachments.error && <p className="mb-2 text-xs text-red-300">{attachments.error}</p>}
+      {voiceNotice && <p className="mb-2 text-xs text-amber-200">{voiceNotice}</p>}
       {attachments.uploading && (
         <p className="mb-2 inline-flex items-center gap-1 text-xs text-zinc-400"><Loader2 className="size-3 animate-spin" /> 正在上传附件…</p>
       )}
@@ -482,11 +486,12 @@ function GroupComposer({ members, disabled, onSend, upload }: {
         >
           {attachments.enabled ? <Paperclip className="size-4" /> : <ImagePlus className="size-4" />}
         </button>
+        <VoiceButton text={text} setText={setText} disabled={disabled} onBusyChange={setVoiceBusy} onNotice={setVoiceNotice} />
         <button
           type="button"
           title="发送"
           aria-label="发送"
-          disabled={disabled || attachments.uploading || empty}
+          disabled={disabled || attachments.uploading || voiceBusy || empty}
           onClick={() => void submit()}
           className="inline-flex size-8 items-center justify-center rounded-lg bg-sky-500 text-zinc-950 disabled:opacity-40"
         >

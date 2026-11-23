@@ -8,6 +8,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { withAttachments } from "@/lib/agent/attachments";
 
 import { PendingFiles, useAttachments, type UploadFiles } from "./attachments";
+import { VoiceButton } from "./voice";
 
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -52,6 +53,8 @@ export function Composer({
   const [images, setImages] = useState<ImageContent[]>([]);
   const [behavior, setBehavior] = useState<"steer" | "followUp">("steer");
   const [dragging, setDragging] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const attachments = useAttachments(upload);
 
@@ -66,7 +69,7 @@ export function Composer({
 
   const empty = !text.trim() && images.length === 0 && attachments.files.length === 0;
   const submit = async () => {
-    if (disabled || attachments.uploading || empty) return;
+    if (disabled || attachments.uploading || voiceBusy || empty) return;
     const paths = await attachments.send();
     if (paths === null) return;
     if (onSend(withAttachments(text.trim(), paths), images, behavior)) {
@@ -150,6 +153,7 @@ export function Composer({
 
       <PendingFiles files={attachments.files} onRemove={attachments.remove} disabled={attachments.uploading} />
       {attachments.error && <p className="mb-2 text-xs text-red-300">{attachments.error}</p>}
+      {voiceNotice && <p className="mb-2 text-xs text-amber-200">{voiceNotice}</p>}
 
       <div className="rounded-xl border border-white/10 bg-zinc-950 focus-within:border-sky-500/60">
         <textarea
@@ -179,6 +183,7 @@ export function Composer({
           >
             {attachments.enabled ? <Paperclip className="size-4" /> : <ImagePlus className="size-4" />}
           </button>
+          <VoiceButton text={text} setText={setText} disabled={disabled} onBusyChange={setVoiceBusy} onNotice={setVoiceNotice} />
           {attachments.uploading && (
             <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
               <Loader2 className="size-3 animate-spin" /> 正在上传附件…
@@ -223,7 +228,7 @@ export function Composer({
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={disabled || attachments.uploading || empty}
+              disabled={disabled || attachments.uploading || voiceBusy || empty}
               title="发送 (Enter)"
               className="rounded-lg bg-sky-500 p-1.5 text-zinc-950 hover:bg-sky-400 disabled:opacity-40"
             >
