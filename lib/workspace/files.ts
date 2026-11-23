@@ -67,8 +67,9 @@ export type FileContent =
 export function previewOf(shown: string, data: Buffer, size: number, mtime: number): FileContent {
   const base = { path: shown, size, mtime };
   const format = documentFormat(shown);
-  if (format && data.length === size) {
-    if (size > DOCUMENT_PREVIEW_LIMIT) return { ...base, kind: "binary", note: "文件较大，不能预览。" };
+  if (format) {
+    // Not read whole (over the limit): nothing to preview.
+    if (size > DOCUMENT_PREVIEW_LIMIT || data.length !== size) return { ...base, kind: "binary", note: "文件较大，不能预览。" };
     if (format === "pdf") return { ...base, kind: "pdf", data: data.toString("base64") };
     try {
       const markdown = documentMarkdown(format, data);

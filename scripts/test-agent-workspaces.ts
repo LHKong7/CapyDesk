@@ -358,6 +358,9 @@ test("file panel: Office documents and PDFs are previewed, files can be download
   // Old versions are previewed the same way.
   assert.equal(previewOf("old.docx", fs.readFileSync(path.join(home, "报告.docx")), fs.statSync(path.join(home, "报告.docx")).size, 0).kind, "document");
   assert.equal(previewOf("notes.txt", Buffer.from("hi"), 2, 0).kind, "text");
+  // Too large to read whole: not shown as an empty text.
+  const large = previewOf("big.docx", Buffer.alloc(0), 30 * 1024 * 1024, 0);
+  assert.equal(large.kind === "binary" && large.note, "文件较大，不能预览。");
 
   const download = downloadFile(scope, "报告.docx");
   assert.equal(download.name, "报告.docx");
