@@ -1,5 +1,7 @@
 # CapyDesk
 
+![CapyDesk’s flame-topped capybara at a keyboard beside chat and terminal windows](public/brand/capydesk-cover-flame.jpg)
+
 A general-purpose AI agent that works on a real Ubuntu desktop while you watch
 and steer it from a chat.
 
@@ -90,7 +92,7 @@ npm run desktop:start
 
 ## The agent
 
-<img src="public/brand/capyspark-mascot.png" alt="CapySpark, a calm capybara with two glowing spark tufts" width="240" />
+<img src="public/brand/capyspark-mascot-flame.png" alt="CapySpark, a waving capybara with a small flame on its head" width="240" />
 
 CapySpark's mascot is the default agent avatar. Custom emoji still take precedence;
 clear the avatar field in agent settings to use CapySpark again.

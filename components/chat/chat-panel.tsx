@@ -444,8 +444,8 @@ function Welcome({ onPick, disabled, hasDesktop }: {
   return (
     <div className="mx-auto max-w-sm pt-4 text-center">
       <Image
-        src="/brand/capyspark-mascot.png"
-        alt="CapySpark 水豚，头顶两簇微亮的火花，正抬爪打招呼"
+        src="/brand/capyspark-mascot-flame.png"
+        alt="CapySpark 水豚头顶一撮橙黄色火焰，抬爪打招呼"
         width={192}
         height={128}
         sizes="192px"

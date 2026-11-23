@@ -1,6 +1,6 @@
 # CapySpark: technical reference
 
-<img src="../public/brand/capyspark-avatar.png" alt="CapySpark mascot" width="112" />
+<img src="../public/brand/capydesk-icon-flame.png" alt="CapySpark mascot" width="112" />
 
 [Mascot, PNGs and ASCII brand assets](brand/README.md)
 
