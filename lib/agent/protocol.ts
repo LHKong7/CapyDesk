@@ -15,6 +15,7 @@ import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-conf
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
+import type { VoiceLanguage, VoiceSettings } from "./voice";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -296,7 +297,20 @@ export type ClientMessage =
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
-  | McpClientMessage;
+  | McpClientMessage
+  | VoiceClientMessage;
+
+/** Voice input (lib/agent/voice.ts). Every request gets a `reply`; every tab gets `voice` when the settings change. */
+export type VoiceClientMessage =
+  /** Reply `{ settings: VoiceSettings, providers: VoiceProvider[] }`. */
+  | { type: "get_voice"; requestId: string }
+  /** Reply `{ settings }`. */
+  | { type: "save_voice"; requestId: string; settings: VoiceSettings }
+  /**
+   * A recording (base64 WAV) for the model of the settings to write down.
+   * Reply `{ text }`. `model` overrides the saved one (the settings' check).
+   */
+  | { type: "transcribe"; requestId: string; data: string; model?: { provider: string; id: string }; language?: VoiceLanguage };
 
 /**
  * Model providers, through the model gateway (pi's ModelRuntime). Requests
@@ -429,8 +443,14 @@ export type WorkspaceRequest =
   /** Paths are relative to the workspace root ("" is the root). */
   | { type: "list_dir"; requestId: string; workspaceId: string; path: string }
   | { type: "read_file"; requestId: string; workspaceId: string; path: string }
-  /** One file into folder `path`, base64-encoded. */
-  | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean }
+  /**
+   * One file into folder `path`, base64-encoded. `unique` (chat attachments):
+   * create the folder if needed and save under a free name instead of failing
+   * on an existing file; the reply's `path` says where it went.
+   */
+  | { type: "upload_file"; requestId: string; workspaceId: string; path: string; name: string; data: string; overwrite?: boolean; unique?: boolean }
+  /** A file's bytes for the browser to save (reply `{ name, mimeType, size, data }`, base64). */
+  | { type: "download_file"; requestId: string; workspaceId: string; path: string }
   | { type: "make_dir"; requestId: string; workspaceId: string; path: string; name: string }
   | { type: "move_path"; requestId: string; workspaceId: string; from: string; to: string }
   | { type: "delete_path"; requestId: string; workspaceId: string; path: string }
@@ -453,7 +473,7 @@ export interface LaterChange {
 
 export const WORKSPACE_REQUEST_TYPES = [
   "create_workspace", "attach_workspace", "update_workspace", "delete_workspace", "browse_roots",
-  "list_dir", "read_file", "upload_file", "make_dir", "move_path", "delete_path",
+  "list_dir", "read_file", "upload_file", "download_file", "make_dir", "move_path", "delete_path",
   "file_history", "read_version", "restore_file", "undo_run", "undo_check",
 ] as const satisfies readonly WorkspaceRequest["type"][];
 
@@ -481,6 +501,8 @@ export type ServerMessage =
   | { type: "skills"; skills: SkillSummary[] }
   /** Every workspace, sent on connect and whenever one changes. */
   | { type: "workspaces"; workspaces: WorkspaceSummary[]; sandbox: boolean; versions: boolean }
+  /** Voice input settings: on connect and when they change. */
+  | { type: "voice"; settings: VoiceSettings }
   /** Files changed in a workspace (by an agent or in a file panel), so open file panels refresh. */
   | { type: "files_changed"; workspaceId: string; paths: string[] }
   /** Every group's summary, sent on connect and whenever one changes. */

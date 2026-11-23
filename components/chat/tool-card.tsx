@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Command,
   FilePen,
+  FilePlus,
+  FileSpreadsheet,
   FileText,
   FolderOpen,
   Hourglass,
@@ -33,6 +35,10 @@ const ICONS: Record<string, LucideIcon> = {
   read: FileText,
   write: FilePen,
   edit: FilePen,
+  read_document: FileText,
+  edit_document: FilePen,
+  edit_spreadsheet: FileSpreadsheet,
+  create_document: FilePlus,
   grep: Search,
   find: Search,
   ls: FolderOpen,
@@ -66,7 +72,7 @@ function formatDuration(ms: number | undefined) {
  */
 export const PathLabelContext = createContext<((path: string) => string) | null>(null);
 
-const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep"]);
+const FILE_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "read_document", "edit_document", "edit_spreadsheet", "create_document"]);
 
 export function ToolCard({
   call,

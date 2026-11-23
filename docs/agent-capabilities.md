@@ -86,7 +86,18 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 | `grep` | 按正则或字面量搜内容，可带上下文行，遵守 `.gitignore` | 默认 100 处 |
 | `bash` | 在桌面上可见的「Agent Terminal」（tmux）里运行命令，可设超时；后台残留进程不会卡住它 | 输出保留最后 2000 行或 50 KB；需要 tmux |
 
-工具组合：「完整」（全部）、「终端和文件」（read、bash、edit、write）、「只读」（read、grep、find、ls、screenshot），或自定义勾选。
+Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/document/`，不依赖 Office、LibreOffice 或第三方库）：
+
+| 工具 | 能做什么 | 限制 |
+|---|---|---|
+| `read_document` | 读 Word（.docx）、Excel（.xlsx）、PowerPoint（.pptx）和 PDF：Word 是带编号和样式名的段落和表格，Excel 是带行号列号的表格（公式和它的值），PowerPoint 是每页的文字和备注，PDF 是每页的文字；可以分段读 | 不显示字体、颜色和图片；PDF 需要 `pdftotext`（poppler-utils）；旧的 .doc/.xls/.ppt 提示先用 LibreOffice 转换 |
+| `edit_document` | 改 Word 和 PowerPoint 的文字：替换（可以跨格式片段）、在某段前后插入段落（可指定「标题 2」等样式）、删除段落、Word 表格加行删行；其余格式、图片都不动 | `find` 必须在一个段落里且唯一（或 `all`）；多处修改一起保存，一处失败全部不保存 |
+| `edit_spreadsheet` | 改 Excel 单元格（按 Excel 的输入规则：数字、TRUE/FALSE、`=公式`、`'文本`），在表尾追加行，保留每个单元格的格式 | 公式在下次用 Excel/WPS 打开时重算 |
+| `create_document` | 从 Markdown 创建 Word 文档（标题、列表、表格、引用、代码、链接、分页），从行数据创建 Excel 工作簿 | 不能创建 PowerPoint；已有文件要 `overwrite: true` |
+
+对这些文件用 `read` 或 `write` 会被拦下，提示改用文档工具。
+
+工具组合：「完整」（全部）、「终端和文件」（read、bash、edit、write 和文档工具）、「只读」（read、grep、find、ls、screenshot、read_document），或自定义勾选。
 
 ### 3. 操作图形桌面
 
@@ -115,7 +126,9 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 ### 5. 工作区、文件和版本
 
 - **工作区**：每个新 agent 有自己的工作区（`.capydesk/workspaces/<id>/files/`）；也可以关联已有文件夹，给 agent 额外的只读或可写工作区，多个 agent 共用一个。
-- **文件面板**：浏览、预览文本 / Markdown / 图片，拖入上传，新建文件夹、重命名、删除到回收站；显示每个文件最后是谁改的。
+- **文件面板**：浏览、预览文本 / Markdown / 图片 / Word / Excel / PowerPoint（文字和表格）/ PDF，拖入上传，下载，新建文件夹、重命名、删除到回收站；显示每个文件最后是谁改的。
+- **语音输入**：聊天和群聊输入框的麦克风按钮。默认用浏览器自带的语音识别（Chrome、Edge、Safari，边说边出字；Chrome 要连 Google）；也可以在「模型服务 → 语音输入」里改用多模态大模型听录音（GPT-4o 音频版、Gemini、通义千问 Omni，或任何 OpenAI 兼容接口），或 Whisper、SenseVoice 这类转写模型，用已经配置的密钥；需要 HTTPS 或 localhost。
+- **聊天附件**：在聊天或群聊的输入框里添加文件（按钮、粘贴或拖进来）：图片直接给模型看，其他文件上传到工作目录的 `uploads/`（同名文件不覆盖），消息里写明路径，显示为可以点开的文件。
 - **版本**：每一轮运行改的文件成为一个版本（独立的 git 历史，不碰你的 `.git`）；聊天里可以「撤销这一轮的修改」，撤销前列出之后谁还改过这些文件；单个文件可以回到旧版本；默认保留 30 天。
 
 ### 6. 技能、提示模板、上下文和 MCP

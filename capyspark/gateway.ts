@@ -23,6 +23,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { configureHttpDispatcher, DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "./gateway/http";
 import { createLlamaProvider } from "./gateway/llama/provider.js";
 import { McpService } from "./gateway/mcp";
+import { transcribe, voiceProviders } from "./gateway/voice";
 import { readJsonl, response, writeJsonl, type Json } from "./jsonl";
 import { slimEvent } from "./llm";
 import { readCapySparkSettings } from "./settings";
@@ -360,6 +361,17 @@ async function adminRequest(record: Json): Promise<unknown> {
     case "catalog.refresh":
       await refreshCatalog(undefined, true);
       return { providers: providerList() };
+    case "voice.providers":
+      return { providers: voiceProviders(runtime) };
+    case "voice.transcribe": {
+      const text = await transcribe(runtime, {
+        provider: String(record.provider),
+        model: String(record.model),
+        language: String(record.language ?? "auto") as never,
+        data: String(record.data ?? ""),
+      }, IDENTITY.userAgent.custom);
+      return { text };
+    }
     default:
       return handleShared(null, record);
   }

@@ -18,6 +18,7 @@ import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef, typ
 import type { CustomProviderInput } from "@/lib/agent/providers";
 
 import { ApiKeyForm } from "./api-key-form";
+import type { UploadFiles } from "./attachments";
 import type { ProviderAccess } from "./provider-settings";
 import { APPROVAL_MODE_LABELS, ApprovalCard, ReviewBadge } from "./approval-card";
 import { Composer } from "./composer";
@@ -44,8 +45,11 @@ export function ChatPanel({
   headerActions,
   onUndoRun,
   onCheckUndo,
+  upload,
 }: {
   agent: AgentConnection;
+  /** Attach files to messages: uploaded into the agent's working directory (absent: images only). */
+  upload?: UploadFiles;
   /** Model providers and their sign-in flows (the settings popover). */
   providers: ProviderAccess;
   /** Undo one workspace's changes of the last run ("撤销这一轮的修改"); absent: not offered. */
@@ -215,6 +219,7 @@ export function ChatPanel({
         onSend={(text, images, behavior) =>
           send({ type: "prompt", text, images: images.length ? images : undefined, behavior })
         }
+        upload={upload}
       />
     </div>
   );
@@ -444,8 +449,8 @@ function Welcome({ onPick, disabled, hasDesktop }: {
   return (
     <div className="mx-auto max-w-sm pt-4 text-center">
       <Image
-        src="/brand/capyspark-mascot.png"
-        alt="CapySpark 水豚，头顶两簇微亮的火花，正抬爪打招呼"
+        src="/brand/capyspark-mascot-flame.png"
+        alt="CapySpark 水豚头顶一撮橙黄色火焰，抬爪打招呼"
         width={192}
         height={128}
         sizes="192px"

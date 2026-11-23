@@ -1,9 +1,11 @@
 /**
- * A small, strict ZIP reader for uploaded skills (server-only). Supports
+ * A small, strict ZIP reader for uploaded skills and Office documents
+ * (lib/document/), and the writer documents are saved with. Supports
  * stored and deflated entries; rejects ZIP64, encryption, symlinks,
  * absolute or `..` paths, and archives over the size and count limits.
+ * No Next or React: CapySpark's document tools use it too.
  */
-import { inflateRawSync } from "node:zlib";
+import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
 
 export interface ZipEntry {
   /** Normalized relative path with "/" separators; directories end without "/". */
@@ -95,4 +97,63 @@ export function readZip(buffer: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS):
     entries.push({ path, data });
   }
   return entries;
+}
+
+/**
+ * Write a ZIP archive: entries in the given order, deflated unless that
+ * doesn't make them smaller. Names are stored as UTF-8. No ZIP64, so the
+ * archive must stay under 4 GiB and 65535 entries (documents do).
+ */
+export function writeZip(entries: ZipEntry[], date = new Date()): Buffer {
+  if (entries.length > 0xfffe) throw new Error("Too many entries for a ZIP archive.");
+  const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const dosDate = ((Math.max(1980, date.getFullYear()) - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.path, "utf8");
+    const deflated = deflateRawSync(entry.data);
+    const stored = deflated.length >= entry.data.length;
+    const body = stored ? entry.data : deflated;
+    const checksum = crc32(entry.data);
+    const flags = /[^ -~]/.test(entry.path) ? 0x800 : 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(LOCAL, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(stored ? 0 : 8, 8);
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(entry.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(CENTRAL, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt16LE(stored ? 0 : 8, 10);
+    central.writeUInt16LE(dosTime, 12);
+    central.writeUInt16LE(dosDate, 14);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(entry.data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, name, body);
+    centrals.push(central, name);
+    offset += local.length + name.length + body.length;
+    if (offset > 0xffffffff) throw new Error("The ZIP archive would be too large.");
+  }
+  const centralSize = centrals.reduce((sum, part) => sum + part.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(EOCD, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, end]);
 }

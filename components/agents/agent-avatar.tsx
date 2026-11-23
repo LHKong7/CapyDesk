@@ -31,7 +31,7 @@ export function AgentAvatar({
     >
       {avatar.emoji || imageFailed ? label : (
         <Image
-          src="/brand/capyspark-avatar.png"
+          src="/brand/capydesk-icon-flame.png"
           alt=""
           width={40}
           height={40}

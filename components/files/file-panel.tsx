@@ -4,7 +4,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
-  File as FileIcon,
+  Download,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -17,9 +17,10 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
+import { fileIcon, formatSize, toBase64 } from "@/components/chat/attachments";
 import { Markdown } from "@/components/chat/markdown";
 import { formatAge, LaterChanges } from "@/components/files/later-changes";
 import type { AgentsConnection } from "@/components/use-agents";
@@ -46,17 +47,24 @@ type Listing = { entries: FileEntry[]; truncated: boolean; hidden?: number } | {
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 const parentOf = (target: string) => target.split("/").slice(0, -1).join("/");
 
-function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
+function fromBase64(data: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/** Save a workspace file through the browser. */
+async function saveFile(request: AgentsConnection["request"], workspaceId: string, file: string) {
+  const { name, mimeType, data } = await request<{ name: string; mimeType: string; data: string }>({ type: "download_file", workspaceId, path: file });
+  const url = URL.createObjectURL(new Blob([fromBase64(data)], { type: mimeType }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 /**
@@ -314,7 +322,7 @@ export function FilePanel({
                   ) : (
                     <>
                       <span className="size-3 shrink-0" />
-                      {pinned ? <Pin className="size-4 shrink-0 text-amber-300" /> : <FileIcon className="size-4 shrink-0 text-zinc-400" />}
+                      {pinned ? <Pin className="size-4 shrink-0 text-amber-300" /> : fileIcon(entry.name)}
                     </>
                   )}
                   {renaming?.path === entryPath ? (
@@ -338,6 +346,9 @@ export function FilePanel({
                 {entry.change && <ChangedBy change={entry.change} agents={agents} />}
                 {entry.type === "file" && <span className="shrink-0 text-[11px] text-zinc-600 max-sm:hidden">{formatSize(entry.size)}</span>}
                 <span className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+                  {entry.type === "file" && (
+                    <RowButton label="下载" onClick={() => void run(() => saveFile(request, workspace.id, entryPath), [])}><Download className="size-3" /></RowButton>
+                  )}
                   <RowButton label="重命名" onClick={() => setRenaming({ path: entryPath, name: entry.name })}><Pencil className="size-3" /></RowButton>
                   {confirmDelete === entryPath ? (
                     <RowButton label="确认删除" danger onClick={() => remove(entryPath)}>确认</RowButton>
@@ -444,7 +455,13 @@ export function FilePanel({
               onClose={() => setVersions(null)}
             />
           ) : (
-            <FileView content={content} onBack={() => setContent(null)} />
+            <FileView
+              content={content}
+              onBack={() => setContent(null)}
+              onDownload={selected?.type === "file" && content !== "loading" && content !== null && content.path === selected.path
+                ? () => void run(() => saveFile(request, workspace.id, selected.path), [])
+                : undefined}
+            />
           )}
         </div>
       </div>
@@ -630,7 +647,21 @@ function RowButton({ label, onClick, children, danger, disabled, className = "" 
   );
 }
 
-function FileView({ content, onBack }: { content: FileContent | { path: string; error: string } | "loading" | null; onBack: () => void }) {
+const DOCUMENT_NAMES = { docx: "Word 文档", xlsx: "Excel 表格", pptx: "PowerPoint 演示文稿" } as const;
+
+/** A PDF in the browser's own viewer. */
+function PdfView({ data, title }: { data: string; title: string }) {
+  const url = useMemo(() => URL.createObjectURL(new Blob([fromBase64(data)], { type: "application/pdf" })), [data]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  return <iframe src={url} title={title} className="h-[calc(100%-2.25rem)] min-h-96 w-full border-0 bg-white" />;
+}
+
+function FileView({ content, onBack, onDownload }: {
+  content: FileContent | { path: string; error: string } | "loading" | null;
+  onBack: () => void;
+  /** Save the shown file (the current version, not an old one). */
+  onDownload?: () => void;
+}) {
   if (content === null) {
     return <div className="flex h-full items-center justify-center p-6 text-sm text-zinc-600 max-md:hidden">选择一个文件查看内容。</div>;
   }
@@ -641,10 +672,23 @@ function FileView({ content, onBack }: { content: FileContent | { path: string; 
     <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-white/10 bg-zinc-950/95 px-3 py-2 text-xs text-zinc-400">
       <button type="button" onClick={onBack} className="md:hidden" aria-label="返回文件列表"><ArrowLeft className="size-4" /></button>
       <span className="truncate font-mono">{content.path}</span>
+      {"kind" in content && content.kind === "document" && <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-400">{DOCUMENT_NAMES[content.format]}预览</span>}
       {"size" in content && <span className="ml-auto shrink-0">{formatSize(content.size)}</span>}
+      {onDownload && <RowButton label="下载" onClick={onDownload} className={"size" in content ? "" : "ml-auto"}><Download className="size-4" /></RowButton>}
     </div>
   );
   if ("error" in content) return <>{header}<p className="p-4 text-sm text-red-300">{content.error}</p></>;
+  if (content.kind === "pdf") return <>{header}<PdfView data={content.data} title={content.path} /></>;
+  if (content.kind === "document") {
+    return (
+      <>
+        {header}
+        <p className="border-b border-white/5 px-4 py-1.5 text-[11px] text-zinc-500">只显示文字和表格；字体、颜色和图片请下载后用 Office 或 WPS 查看。</p>
+        <div className="p-4 text-sm text-zinc-200"><Markdown text={content.markdown} /></div>
+        {content.truncated && <p className="px-4 pb-4 text-xs text-zinc-500">文档较长，只显示了前 1 MB 的文字。</p>}
+      </>
+    );
+  }
   if (content.kind === "image") {
     return (
       <>
@@ -654,7 +698,7 @@ function FileView({ content, onBack }: { content: FileContent | { path: string; 
       </>
     );
   }
-  if (content.kind === "binary") return <>{header}<p className="p-4 text-sm text-zinc-500">这个文件不是文本，无法预览。</p></>;
+  if (content.kind === "binary") return <>{header}<p className="p-4 text-sm text-zinc-500">{content.note ?? "这个文件不是文本，无法预览。"}{onDownload ? "可以下载后查看。" : ""}</p></>;
   return (
     <>
       {header}

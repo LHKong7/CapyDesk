@@ -1,24 +1,25 @@
-# CapySpark brand assets
+# CapyDesk brand assets
 
-CapySpark is a calm caramel capybara with small half-lidded eyes, tiny nostrils,
-a slight smile, a low bean-shaped body and two curved golden spark tufts.
-The accepted [concept sheet](capyspark-concept.png) is the reference for future variants.
+The [project cover](../../public/brand/capydesk-cover-flame.jpg) shows the flame-topped capybara at its keyboard. The [square app icon](../../public/brand/capydesk-icon-flame.png) appears on the login page and supplies the browser favicon.
 
-<img src="../../public/brand/capyspark-mascot.png" alt="CapySpark waving a small front paw" width="384" />
+## CapySpark mascot
+
+CapySpark has smooth apricot-orange skin, half-lidded eyes, tiny nostrils and a
+slight smile. A single orange flame with a golden center sits between the ears.
+
+<img src="../../public/brand/capyspark-mascot-flame.png" alt="Flame-topped CapySpark waving a small front paw" width="192" />
 
 ## Assets
 
 | File | Size | Use |
 | --- | --- | --- |
-| [Avatar PNG](../../public/brand/capyspark-avatar.png) | 1254 × 1254 | Agent lists, chat headers and profile settings |
-| [Mascot PNG](../../public/brand/capyspark-mascot.png) | 1536 × 1024 | Welcome screens, documentation and illustrations |
+| [Avatar PNG](../../public/brand/capydesk-icon-flame.png) | 1254 × 1254 | Agent lists, chat headers and profile settings |
+| [Mascot PNG](../../public/brand/capyspark-mascot-flame.png) | 192 × 128 in the chat | New chat welcome screen |
 | [Wordmark PNG](../../public/brand/capyspark-wordmark.png) | 2172 × 724 | Horizontal brand lockup on light backgrounds |
 | [ASCII text](../../public/brand/capyspark-ascii.txt) | 45 columns × 20 lines | Plain-text terminals and documentation |
 
-All three PNG assets have transparent alpha backgrounds. Preserve their aspect
-ratios and leave space around the spark tufts. Use the avatar at small sizes;
-the full-body silhouette is intended for larger illustrations. The wordmark's
-dark cocoa lettering is intended for light backgrounds.
+The avatar has a dark teal background. The full-body illustration uses transparency
+so the mascot can sit directly on the chat background.
 
 Assets are served from `/brand/` in the app. `AgentAvatar` uses the mascot when an
 agent has no custom emoji, while retaining that agent's color ring. The avatar
@@ -38,9 +39,7 @@ font and preserve spaces and line breaks.
 
 ## Source
 
-The PNGs were generated from the accepted concept using the built-in `image_gen`
-tool. The exact [generation prompts](capyspark-prompts.json) are saved alongside
-the concept. The ASCII version is a hand-drawn interpretation of the same mascot.
-
-Keep the glasses-free face, small nose, relaxed expression, curved double spark
-and low capybara proportions consistent when making additional assets.
+The [flame edition prompts](capydesk-prompts.json) describe the current artwork.
+The [original concept sheet](capyspark-concept.png) and its
+[generation prompts](capyspark-prompts.json) document the earlier twin-tuft design
+used in the wordmark and ASCII art.

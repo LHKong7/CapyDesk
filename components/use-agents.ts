@@ -20,6 +20,7 @@ import {
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
+import { DEFAULT_VOICE, type VoiceSettings } from "@/lib/agent/voice";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
 import { redirectIfSignedOut } from "@/components/access";
@@ -31,6 +32,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "list_providers" | "provider_login" | "provider_logout" }>
   | Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>
   | Extract<ClientMessage, { type: "test_agent" }>
+  | Extract<ClientMessage, { type: "get_voice" | "save_voice" | "transcribe" }>
   | WorkspaceRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
@@ -84,6 +86,8 @@ export interface AgentsConnection {
   sandbox: boolean;
   /** Workspaces can keep version snapshots (git is installed on the server). */
   versions: boolean;
+  /** Voice input settings (lib/agent/voice.ts), as the server last sent them. */
+  voice: VoiceSettings;
   /** Counts file changes per workspace, so open file panels know to refresh. */
   fileTicks: Record<string, number>;
   /** Every group's summary. */
@@ -148,6 +152,7 @@ export function useAgents(): AgentsConnection {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [sandbox, setSandbox] = useState(true);
   const [versions, setVersions] = useState(false);
+  const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
   const [fileTicks, setFileTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [group, setGroup] = useState<GroupView | null>(null);
@@ -276,6 +281,9 @@ export function useAgents(): AgentsConnection {
             setWorkspaces(message.workspaces);
             setSandbox(message.sandbox);
             setVersions(message.versions);
+            return;
+          case "voice":
+            setVoice(message.settings);
             return;
           case "files_changed":
             setFileTicks((ticks) => ({ ...ticks, [message.workspaceId]: (ticks[message.workspaceId] ?? 0) + 1 }));
@@ -483,6 +491,7 @@ export function useAgents(): AgentsConnection {
     workspaces,
     sandbox,
     versions,
+    voice,
     fileTicks,
     groups,
     group,

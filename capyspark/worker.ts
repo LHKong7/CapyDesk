@@ -25,6 +25,7 @@ import { SocketGateway, type ModelGateway } from "./llm";
 import { activityModule, deniedNote } from "./modules/activity";
 import { groupModule, workspacesModule } from "./modules/context";
 import { desktopModule } from "./modules/desktop";
+import { documentsModule } from "./modules/documents";
 import { mcpModule } from "./modules/mcp";
 import { permissionModule } from "./modules/permission";
 import type { HostClient, ModuleFactory } from "./modules/types";
@@ -122,6 +123,8 @@ async function init(config: CapySparkConfig) {
   // An agent test's process also has the scripted model (capyspark/script-model.ts).
   gateway = config.selfTest ? new ScriptedGateway(socketGateway) : socketGateway;
   const modules: ModuleFactory[] = [
+    // First: it turns read/write on Office files to the document tools before anyone is asked about them.
+    (context) => documentsModule(context),
     (context) => permissionModule(context, {
       rules,
       sandbox: config.boundary.mode !== "off" && config.boundary.sandbox,

@@ -1,0 +1,39 @@
+{
+  "tool": "built-in image_gen",
+  "assets": [
+    {
+      "file": "public/brand/capydesk-cover.jpg",
+      "reference": "public/brand/capyspark-mascot.png",
+      "prompt": "Transform the supplied CapySpark mascot image into a polished wide project cover for CapyDesk, a shared Ubuntu desktop operated by a human and an AI agent. Use case: logo-brand. The reference is the character identity: caramel capybara, sleepy half-lidded eyes, tiny two-stroke nose, slight smile, low bean-shaped body, and distinctive swept twin golden spark tufts. Landscape canvas around 2:1, composed to allow a centered crop to 1280×640. Make a single elegant editorial illustration with the tactile feel of screen-printed paper and a physical, crisply modeled little studio set. Full-bleed deep midnight teal backdrop. Large warm ivory typographic wordmark 'CapyDesk' on the left, impeccably kerned, a friendly bold rounded grotesk, precisely this casing. On the right: a miniature three-quarter sculptural workstation, with this warm capybara sitting at its little cream mechanical keyboard, one paw on the keys, head tilted slightly toward us. A single chunky ivory monitor shows two clearly visible overlapping teal windows: a terminal prompt symbol and a simple chat bubble. Subtle amber keys and restrained studio light. The desk is a single continuous sculpted plinth anchoring the composition. Controlled contrast, quiet, confident, generous room around all sides, readable at social thumbnail size. Keep text and character well within frame. The sole text on the poster is 'CapyDesk'. No labels, watermark, badges, glasses, green leaves, enormous nose, noisy background or outer picture frame."
+    },
+    {
+      "file": "public/brand/capydesk-icon.png",
+      "reference": "public/brand/capyspark-avatar.png",
+      "prompt": "Use case: logo-brand. Convert the supplied CapySpark mascot portrait into a square CapyDesk app icon that reads at 24 pixels. Image 1 is the identity reference. Against an edge-to-edge solid midnight teal background (#0b292c), draw its caramel capybara head as a bold, economical brand mark with a flattened lower edge like a desktop window. Preserve the short ears, broad cheek silhouette, half-lidded dark eyes, two tiny nostrils and little off-centre smile, and especially the two curved golden tufts swept to the right. A restrained mint-teal monitor stand directly under the head makes the head double as a desktop screen. The desk silhouette and animal silhouette form one integrated mark. Flat cut-paper forms, confident curves, generous optical weight, just one darker amber shadow plane. Center the single mark, occupying ~78% of square width, with comfortable clear space. Crisp poster print color and calm intelligence. No letters, words, mockup, frame around the icon, extra characters, glasses, fruit, green sprout, stars, UI buttons, fur texture or photorealism."
+    },
+    {
+      "file": "public/brand/capydesk-cover-flame.jpg",
+      "references": [
+        "public/brand/capydesk-cover.jpg",
+        "User-supplied smooth orange mascot close-up"
+      ],
+      "prompt": "Edit image 1, the existing CapyDesk 2:1 landscape project cover, using image 2 only as the reference for the capybara's smooth surface and facial expression. Deliver a faithful revision of this exact cover, same full-width dark teal backdrop, large cream 'CapyDesk' lettering, desk, keyboard, computer, window symbols and mascot typing in its original position. Make two intentional character changes. FIRST remove both hair tufts completely and replace them with ONE small unmistakable living flame 🔥 rooted between the ears: a unified orange outer flame with a taller tip softly leaning right and one little side flick, with a nested bright golden-yellow flame core. Clear iconic silhouette, no flying sparks, no fuzzy hair, no eyebrows made of fire. Frame the entire flame with air at the top. SECOND change every surface of the animal including ears, cheeks, feet and paws to a polished, completely hairless, smoothly sculpted matte apricot-orange finish like the flat clean orange in image 2, a seamless designer vinyl figure with broad even lighting, smoothly rolled edges, one restrained darker orange shadow and hardly any specular highlight. NO fibers, fuzz, pores, paper texture or noisy grain on the animal. Face follows image 2: relaxed small half-lidded dark eyes with restrained eye glints, tiny two-dash nostrils, understated crooked smile, no protruding snout, no glasses. Maintain its deliberate graphic simplicity even in 3D. Echo the one flame's warmth subtly off the crown. Same design, same typography and spelling, same wide graphic balance. No additional words."
+    },
+    {
+      "file": "public/brand/capydesk-icon-flame.png",
+      "references": [
+        "public/brand/capydesk-icon.png",
+        "User-supplied smooth orange mascot close-up"
+      ],
+      "prompt": "Edit the first supplied square CapyDesk app icon; the second image is the desired smooth skin and face reference. Keep the square canvas and midnight teal field, mint monitor stand, broad warm apricot-orange capybara face with two short round ears, tiny line-nose, small half-lidded eyes and asymmetric smile. Replace both swept yellow hair tufts with one unmistakable little emoji-style flame growing upright from the crown between the ears: a single rounded orange outer flame with a tall, slightly right-leaning tip, a small side flick and a bright golden-yellow inner flame. Its base touches the head. Smooth matte skin over the whole face, simplified even-color shapes like reference 2, with one burnt-orange lower-right shadow. Crisp soft curves, exceptionally legible small. Keep the flame fully inside the frame and preserve generous clear space. No hair, grain, fur, glowing particles, gloss, text, watermark, or additional accessories. Square 1:1."
+    },
+    {
+      "file": "public/brand/capyspark-mascot-flame.png",
+      "references": [
+        "public/brand/capydesk-cover-flame.jpg",
+        "public/brand/capyspark-mascot.png"
+      ],
+      "prompt": "Create one transparent PNG illustration for the CapyDesk chat welcome screen. Reference 1 defines the exact approved character: smooth matte apricot-orange capybara, rounded soft cheek, half-lidded dark eyes with little glints, tiny two-dash nose, subtle asymmetric smile and ONE orange flame on its crown with a small side flick and a golden yellow inner flame. Reference 2 is only a guide to the pose: low seated bean-shaped body in three-quarter view facing slightly left, one short front paw gently raised to wave. Render the character from reference 1 in that pose. Preserve reference 1's clean rounded hairless finish and flame, without texture or fuzz. Full body centered on a 3:2 landscape transparent canvas, all toes and tip of flame visible, fitted with narrow breathing room. Clear alpha cutout with crisp silhouette. No lettering, desk, toys, furniture, halo, detached sparks, shadow outside the silhouette or colored backdrop."
+    }
+  ]
+}

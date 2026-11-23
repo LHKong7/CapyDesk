@@ -20,6 +20,7 @@ import {
   type ServerMessage,
   type WorkspaceRequest,
 } from "./protocol";
+import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 
@@ -126,6 +127,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "list_dir":
     case "read_file":
     case "upload_file":
+    case "download_file":
     case "make_dir":
     case "move_path":
     case "delete_path":
@@ -189,6 +191,24 @@ export function parseClientMessage(raw: string): ClientMessage | null {
         : null;
     case "list_mcp_servers":
       return isRequestId(data.requestId) ? { type: "list_mcp_servers", requestId: data.requestId as string } : null;
+    case "get_voice":
+      return isRequestId(data.requestId) ? { type: "get_voice", requestId: data.requestId as string } : null;
+    case "save_voice":
+      // Checked in full by normalizeVoiceSettings.
+      return isRequestId(data.requestId) && isObject(data.settings) ? { type: "save_voice", requestId: data.requestId as string, settings: data.settings as never } : null;
+    case "transcribe": {
+      if (!isRequestId(data.requestId) || typeof data.data !== "string" || !data.data) return null;
+      const model = data.model;
+      if (model !== undefined && !(isObject(model) && typeof model.provider === "string" && typeof model.id === "string")) return null;
+      if (data.language !== undefined && !VOICE_LANGUAGES.some((item) => item.value === data.language)) return null;
+      return {
+        type: "transcribe",
+        requestId: data.requestId as string,
+        data: data.data,
+        ...(model ? { model: { provider: model.provider as string, id: model.id as string } } : {}),
+        ...(data.language !== undefined ? { language: data.language as VoiceLanguage } : {}),
+      };
+    }
     case "save_mcp_server":
       if (!isRequestId(data.requestId) || !isMcpServerName(data.name)) return null;
       if (data.entry !== null && (!isObject(data.entry) || JSON.stringify(data.entry).length > MAX_MCP_ENTRY_BYTES)) return null;
@@ -242,11 +262,13 @@ function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest 
         return text("path", 4096, true);
       case "list_dir":
       case "read_file":
+      case "download_file":
       case "delete_path":
         return workspace && text("path");
       case "upload_file":
         return workspace && text("path") && text("name", 255) && typeof data.data === "string"
-          && (data.overwrite === undefined || typeof data.overwrite === "boolean");
+          && (data.overwrite === undefined || typeof data.overwrite === "boolean")
+          && (data.unique === undefined || typeof data.unique === "boolean");
       case "make_dir":
         return workspace && text("path") && text("name", 255);
       case "move_path":

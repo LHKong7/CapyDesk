@@ -13,6 +13,7 @@ import { JsonlProcess } from "./agent-process";
 import { gatewayEntry } from "./capyspark-entry";
 import type { HostReply, LoginEvent, LoginPrompt, ProviderInfo } from "./capyspark-protocol";
 import type { McpServerList, McpTestResult } from "./protocol";
+import type { VoiceLanguage, VoiceProvider } from "./voice";
 
 export type { LoginEvent, LoginPrompt, ProviderInfo };
 
@@ -273,6 +274,18 @@ export class ModelGateway {
   /** Connect to one MCP server once and list its tools (it may take the server's timeout and retries). */
   testMcpServer(server: string): Promise<McpTestResult> {
     return this.request<McpTestResult>({ type: "mcp.test", server }, 3 * 60_000);
+  }
+
+  /** Providers that can take audio for voice input, with models to suggest. */
+  async voiceProviders(): Promise<VoiceProvider[]> {
+    const { providers } = await this.request<{ providers: VoiceProvider[] }>({ type: "voice.providers" });
+    return providers;
+  }
+
+  /** A recording (base64 WAV) written down by a model (lib/agent/voice.ts). */
+  async transcribe(request: { provider: string; model: string; language: VoiceLanguage; data: string }): Promise<string> {
+    const { text } = await this.request<{ text: string }>({ type: "voice.transcribe", ...request }, 150_000);
+    return text;
   }
 
   async logout(providerId: string): Promise<ProviderInfo[]> {

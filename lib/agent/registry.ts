@@ -76,7 +76,9 @@ import {
 } from "../group/group-config";
 import { GroupManager, type GroupHost } from "../group/manager";
 import { GroupStore } from "../group/store";
-import { deletePath, listDir, makeDir, movePath, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
+import { deletePath, downloadFile, listDir, makeDir, movePath, previewOf, readFile, uploadFile, writeText, type FileScope } from "../workspace/files";
+import { readVoiceSettings, writeVoiceSettings } from "./voice-store";
+import { VOICE_LIMITS } from "./voice";
 import { workspaceRelativePath } from "../workspace/workspace-config";
 import { WorkspaceManager } from "../workspace/manager";
 import { actorName, WorkspaceActivity, type ChangeActor } from "../workspace/activity";
@@ -446,6 +448,7 @@ export class AgentRegistry implements AgentHub {
     client.send(this.skillList());
     client.send(this.workspaceList());
     client.send({ type: "groups", groups: this.groups.summaries() });
+    client.send({ type: "voice", settings: readVoiceSettings(this.stateDir) });
     for (const report of this.testReports.values()) client.send({ type: "agent_test", agentId: report.agentId, report });
     return () => {
       // Once: a socket that fails reports both an error and its close, and the
@@ -580,6 +583,7 @@ export class AgentRegistry implements AgentHub {
       case "list_dir":
       case "read_file":
       case "upload_file":
+      case "download_file":
       case "make_dir":
       case "move_path":
       case "delete_path":
@@ -674,6 +678,18 @@ export class AgentRegistry implements AgentHub {
       case "provider_login_cancel":
         if (client && this.logins.get(message.loginId) === client) this.gateway.cancelLogin(message.loginId);
         return;
+      case "get_voice":
+      case "save_voice":
+      case "transcribe": {
+        if (!client) return;
+        try {
+          const data = await this.voiceRequest(message);
+          client.send({ type: "reply", requestId: message.requestId, data });
+        } catch (error) {
+          client.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "list_mcp_servers":
       case "save_mcp_server":
       case "mcp_login":
@@ -992,10 +1008,12 @@ export class AgentRegistry implements AgentHub {
         return readFile(this.fileScope(message.workspaceId), message.path);
       case "upload_file": {
         await this.ensureVersions(message.workspaceId);
-        const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, message.overwrite);
+        const saved = uploadFile(this.fileScope(message.workspaceId), message.path, message.name, message.data, { overwrite: message.overwrite, unique: message.unique });
         await this.userChanged(message.workspaceId, [saved], "upload");
         return { path: saved };
       }
+      case "download_file":
+        return downloadFile(this.fileScope(message.workspaceId), message.path);
       case "make_dir": {
         await this.ensureVersions(message.workspaceId);
         const made = makeDir(this.fileScope(message.workspaceId), message.path, message.name);
@@ -1024,9 +1042,7 @@ export class AgentRegistry implements AgentHub {
         if (!scope) throw new Error("这个工作区没有版本记录。");
         const data = await this.versions.read(scope, listPath(message.path), message.commit);
         if (!data) return { path: message.path, kind: "missing" };
-        return data.subarray(0, 8192).includes(0)
-          ? { path: message.path, kind: "binary", size: data.length, mtime: 0 }
-          : { path: message.path, kind: "text", text: data.subarray(0, 1024 * 1024).toString("utf8"), size: data.length, truncated: data.length > 1024 * 1024, mtime: 0 };
+        return previewOf(message.path, data, data.length, 0);
       }
       case "restore_file": {
         const scope = this.versionScope(message.workspaceId);
@@ -1125,6 +1141,28 @@ export class AgentRegistry implements AgentHub {
   }
 
   /** CapySpark's MCP servers (mcp.json and their sign-ins), through the model gateway. */
+  /** Voice input (lib/agent/voice.ts): its settings, and recordings written down by a model. */
+  private async voiceRequest(message: Extract<ClientMessage, { type: "get_voice" | "save_voice" | "transcribe" }>): Promise<unknown> {
+    switch (message.type) {
+      case "get_voice":
+        return { settings: readVoiceSettings(this.stateDir), providers: await this.gateway.voiceProviders() };
+      case "save_voice": {
+        const settings = writeVoiceSettings(this.stateDir, message.settings);
+        this.broadcast({ type: "voice", settings });
+        return { settings };
+      }
+      case "transcribe": {
+        const saved = readVoiceSettings(this.stateDir);
+        const model = message.model ?? saved.model;
+        if (!model) throw new Error("还没有选择用来识别语音的模型：在「模型服务 → 语音输入」里设置。");
+        // base64 is 4/3 of the bytes.
+        if (message.data.length * 0.75 > VOICE_LIMITS.bytes) throw new Error("录音太长了。");
+        const text = await this.gateway.transcribe({ provider: model.provider, model: model.id, language: message.language ?? saved.language, data: message.data });
+        return { text };
+      }
+    }
+  }
+
   private async mcpRequest(
     message: Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>,
     client: AgentClient,

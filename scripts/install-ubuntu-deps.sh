@@ -41,6 +41,7 @@ packages=(
   xdotool          # mouse and keyboard control
   imagemagick      # screenshots for the agent
   bubblewrap       # sandbox for shell commands of agents kept to their workspaces
+  poppler-utils    # pdftotext/pdfinfo: read_document reads PDFs with them
 )
 if [[ ${desktop} == xfce ]]; then
   packages+=(xfce4 xfce4-terminal)

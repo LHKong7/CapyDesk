@@ -26,6 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 
+import { DOCUMENT_TOOLS } from "../lib/agent/agent-config";
 import type { AgentProcess } from "../lib/agent/agent-process";
 import { SessionHistory } from "../lib/agent/history-store";
 import { CapySparkProcess } from "../lib/agent/capyspark-process";
@@ -278,9 +279,10 @@ function listFiles(dir: string, base = dir, out: Record<string, string> = {}): R
 const WHITELIST = {
   /**
    * CapySpark's `full` tool set adds grep, find and ls to pi's default read, bash,
-   * edit, write (docs/agent-runtime-design.md, "工具": "列进一致性测试的已知差异").
+   * edit, write (docs/agent-runtime-design.md, "工具": "列进一致性测试的已知差异"),
+   * and the document tools (capyspark/modules/documents.ts), which pi never had.
    */
-  capySparkOnlyTools: ["grep", "find", "ls"],
+  capySparkOnlyTools: ["grep", "find", "ls", ...DOCUMENT_TOOLS],
   /**
    * System prompt sections pi has and CapySpark leaves out: `docs` points at pi's
    * own documentation, which is no help for CapyDesk's agents.

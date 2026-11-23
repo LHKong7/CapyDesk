@@ -27,6 +27,14 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
       return { label: "写入文件", summary: str(args.path) };
     case "edit":
       return { label: "编辑文件", summary: str(args.path) };
+    case "read_document":
+      return { label: "读取文档", summary: str(args.path) };
+    case "edit_document":
+      return { label: "修改文档", summary: str(args.path) };
+    case "edit_spreadsheet":
+      return { label: "修改表格", summary: str(args.path) };
+    case "create_document":
+      return { label: "创建文档", summary: str(args.path) };
     case "grep":
       return { label: "搜索内容", summary: str(args.pattern) };
     case "find":

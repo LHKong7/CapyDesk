@@ -73,13 +73,13 @@ function LoginCard({ next, initialError }: { next: string; initialError: string 
     <div className="rounded-2xl border border-white/10 bg-zinc-900/70 p-6 shadow-2xl shadow-black/40 sm:p-8">
       <div className="mb-6 flex flex-col items-center text-center">
         <Image
-          src="/brand/capyspark-avatar.png"
+          src="/brand/capydesk-icon-flame.png"
           alt=""
           width={80}
           height={80}
           sizes="80px"
-          priority
-          className="mb-3 size-20 rounded-full ring-1 ring-white/10"
+          preload
+          className="mb-3 size-20 rounded-2xl ring-1 ring-white/10"
         />
         <h1 className="text-xl font-semibold tracking-tight text-zinc-50">CapyDesk</h1>
         <p className="mt-1 text-sm text-zinc-400">输入访问码，继续使用这台 CapyDesk</p>

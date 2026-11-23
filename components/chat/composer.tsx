@@ -1,15 +1,25 @@
 "use client";
 
-import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
-import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { ArrowUp, ImagePlus, Loader2, Paperclip, Square, X } from "lucide-react";
+import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
+
+import { withAttachments } from "@/lib/agent/attachments";
+
+import { PendingFiles, useAttachments, type UploadFiles } from "./attachments";
+import { VoiceButton } from "./voice";
 
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-function readImage(file: File): Promise<ImageContent | null> {
-  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type) || file.size > MAX_IMAGE_BYTES) {
+/** An image the model can look at (others are attached as files). */
+export function isInlineImage(file: File): boolean {
+  return /^image\/(png|jpeg|gif|webp)$/.test(file.type) && file.size <= MAX_IMAGE_BYTES;
+}
+
+export function readImage(file: File): Promise<ImageContent | null> {
+  if (!isInlineImage(file)) {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
@@ -29,51 +39,84 @@ export function Composer({
   queue,
   onSend,
   onAbort,
+  upload,
 }: {
   running: boolean;
   disabled: boolean;
   queue: { steering: string[]; followUp: string[] };
   onSend: (text: string, images: ImageContent[], behavior: "steer" | "followUp") => boolean;
   onAbort: () => void;
+  /** Attach other files (documents): uploaded into the agent's working directory when the message is sent. */
+  upload?: UploadFiles;
 }) {
   const [text, setText] = useState("");
   const [images, setImages] = useState<ImageContent[]>([]);
   const [behavior, setBehavior] = useState<"steer" | "followUp">("steer");
+  const [dragging, setDragging] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const attachments = useAttachments(upload);
 
-  const addFiles = async (files: Iterable<File>) => {
-    const read = (await Promise.all([...files].map(readImage))).filter(Boolean) as ImageContent[];
+  const addFiles = async (incoming: Iterable<File>) => {
+    const list = [...incoming];
+    // Without a workspace to upload to, only images can be added.
+    const asImages = attachments.enabled ? list.filter(isInlineImage) : list;
+    if (attachments.enabled) attachments.add(list.filter((file) => !isInlineImage(file)));
+    const read = (await Promise.all(asImages.map(readImage))).filter(Boolean) as ImageContent[];
     if (read.length) setImages((current) => [...current, ...read].slice(0, MAX_IMAGES));
   };
 
-  const submit = () => {
-    if (disabled || (!text.trim() && images.length === 0)) return;
-    if (onSend(text.trim(), images, behavior)) {
+  const empty = !text.trim() && images.length === 0 && attachments.files.length === 0;
+  const submit = async () => {
+    if (disabled || attachments.uploading || voiceBusy || empty) return;
+    const paths = await attachments.send();
+    if (paths === null) return;
+    if (onSend(withAttachments(text.trim(), paths), images, behavior)) {
       setText("");
       setImages([]);
+      attachments.clear();
     }
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    void addFiles(e.dataTransfer.files);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Don't send while an IME (e.g. Chinese input) is composing.
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+    const files = [...e.clipboardData.files].filter((f) => attachments.enabled || f.type.startsWith("image/"));
     if (files.length) {
       e.preventDefault();
-      addFiles(files);
+      void addFiles(files);
     }
   };
 
   const queued = [...queue.steering.map((t) => ({ t, k: "插话" })), ...queue.followUp.map((t) => ({ t, k: "排队" }))];
 
   return (
-    <div className="border-t border-white/10 bg-zinc-900/60 p-3">
+    <div
+      className={`border-t border-white/10 bg-zinc-900/60 p-3 ${dragging ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files") || disabled) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false);
+      }}
+      onDrop={onDrop}
+    >
       {queued.length > 0 && (
         <div className="mb-2 space-y-1">
           {queued.map((q, i) => (
@@ -108,6 +151,10 @@ export function Composer({
         </div>
       )}
 
+      <PendingFiles files={attachments.files} onRemove={attachments.remove} disabled={attachments.uploading} />
+      {attachments.error && <p className="mb-2 text-xs text-red-300">{attachments.error}</p>}
+      {voiceNotice && <p className="mb-2 text-xs text-amber-200">{voiceNotice}</p>}
+
       <div className="rounded-xl border border-white/10 bg-zinc-950 focus-within:border-sky-500/60">
         <textarea
           value={text}
@@ -128,21 +175,28 @@ export function Composer({
         <div className="flex items-center gap-1 px-2 pb-2">
           <button
             type="button"
-            title="添加图片（也可以直接粘贴）"
+            title={attachments.enabled ? "添加图片或文件，如 Word、Excel、PDF（也可以直接粘贴或拖进来）" : "添加图片（也可以直接粘贴）"}
+            aria-label={attachments.enabled ? "添加图片或文件" : "添加图片"}
             onClick={() => fileRef.current?.click()}
-            disabled={disabled}
+            disabled={disabled || attachments.uploading}
             className="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200 disabled:opacity-40"
           >
-            <ImagePlus className="size-4" />
+            {attachments.enabled ? <Paperclip className="size-4" /> : <ImagePlus className="size-4" />}
           </button>
+          <VoiceButton text={text} setText={setText} disabled={disabled} onBusyChange={setVoiceBusy} onNotice={setVoiceNotice} />
+          {attachments.uploading && (
+            <span className="inline-flex items-center gap-1 text-xs text-zinc-400">
+              <Loader2 className="size-3 animate-spin" /> 正在上传附件…
+            </span>
+          )}
           <input
             ref={fileRef}
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
+            accept={attachments.enabled ? undefined : "image/png,image/jpeg,image/gif,image/webp"}
             multiple
             hidden
             onChange={(e) => {
-              if (e.target.files) addFiles(e.target.files);
+              if (e.target.files) void addFiles(e.target.files);
               e.target.value = "";
             }}
           />
@@ -173,8 +227,8 @@ export function Composer({
             )}
             <button
               type="button"
-              onClick={submit}
-              disabled={disabled || (!text.trim() && images.length === 0)}
+              onClick={() => void submit()}
+              disabled={disabled || attachments.uploading || voiceBusy || empty}
               title="发送 (Enter)"
               className="rounded-lg bg-sky-500 p-1.5 text-zinc-950 hover:bg-sky-400 disabled:opacity-40"
             >
