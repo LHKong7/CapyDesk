@@ -341,7 +341,13 @@ export function xlsxMarkdown(buffer: Buffer): string {
   const book = new Workbook(buffer);
   return book.sheets.map((sheet) => {
     const grid = book.grid(sheet);
-    const rows = [...grid.entries()].filter(([, cells]) => [...cells.values()].some((cell) => book.cellValue(cell).value !== "")).sort((a, b) => a[0] - b[0]);
+    const shared = book.sharedFormulas(sheet);
+    // The value; a formula not calculated yet (written by an agent) shows itself.
+    const display = (cell: XmlElement) => {
+      const { value, formula } = book.cellValue(cell, shared);
+      return value !== "" ? value : formula ? `=${formula}` : "";
+    };
+    const rows = [...grid.entries()].filter(([, cells]) => [...cells.values()].some((cell) => display(cell) !== "")).sort((a, b) => a[0] - b[0]);
     if (!rows.length) return `### ${sheet.name}\n\n（空）`;
     const columns = rows.flatMap(([, cells]) => [...cells.keys()]);
     const first = Math.min(...columns);
@@ -351,7 +357,7 @@ export function xlsxMarkdown(buffer: Buffer): string {
     for (const [row, cells] of rows.slice(0, 500)) {
       lines.push(`| ${row} | ${range.map((column) => {
         const cell = cells.get(column);
-        return cell ? cellText(book.cellValue(cell).value).replace(/([\\`*_[\]<>#~])/g, "\\$1") : "";
+        return cell ? cellText(display(cell)).replace(/([\\`*_[\]<>#~])/g, "\\$1") : "";
       }).join(" | ")} |`);
     }
     if (rows.length > 500) lines.push("", `（共 ${rows.length} 行，只显示前 500 行。）`);

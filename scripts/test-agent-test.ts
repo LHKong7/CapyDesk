@@ -183,7 +183,10 @@ test("a full test of an agent without a desktop: every tool, then its own model 
   const status = statusOf(report);
   assert.equal(report.state, "done", JSON.stringify(report, null, 1));
   assert.equal(report.model, "mock/mock-agent");
-  for (const name of ["model", "workspaces", "mcp:fixture", "start", "capabilities", "tool:write", "tool:read", "tool:edit", "tool:ls", "tool:find", "tool:grep", "tool:workspace", "boundary", "tool:mcp"]) {
+  for (const name of [
+    "model", "workspaces", "mcp:fixture", "start", "capabilities", "tool:write", "tool:read", "tool:edit", "tool:ls", "tool:find", "tool:grep",
+    "tool:create_document", "tool:read_document", "tool:edit_document", "tool:edit_spreadsheet", "tool:workspace", "boundary", "tool:mcp",
+  ]) {
     assert.equal(status[name], "pass", `${name}: ${checks[name]?.detail}`);
   }
   assert.equal(status.desktop, "skip");
@@ -230,7 +233,8 @@ test("a read-only agent: only read tools run, against files the test puts there"
   const status = statusOf(report);
   assert.equal(report.state, "done");
   assert.equal(status["tool:read"], "pass");
-  for (const name of ["tool:write", "tool:edit", "tool:bash", "boundary", "model:reply"]) assert.equal(status[name], undefined, name);
+  assert.equal(status["tool:read_document"], "pass", "the document the test put there is read");
+  for (const name of ["tool:write", "tool:edit", "tool:bash", "tool:create_document", "tool:edit_document", "tool:edit_spreadsheet", "boundary", "model:reply"]) assert.equal(status[name], undefined, name);
   assert.ok(byId(report).capabilities.detail?.includes("read"));
 });
 

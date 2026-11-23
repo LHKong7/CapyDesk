@@ -32,7 +32,8 @@ Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); CapySpark,
 - Ubuntu 22.04 or 24.04 (Debian should work too)
 - Node.js 22.19 or newer
 - System packages: `xvfb`, `x11vnc`, `dbus-x11`, a desktop session (Xfce by
-  default), and for the agent `tmux`, `xdotool` and `imagemagick`
+  default), and for the agent `tmux`, `xdotool` and `imagemagick` (and
+  `poppler-utils` to read PDFs)
 - An API key for a model provider. Operating the desktop needs a model that
   accepts images; Claude is recommended.
 
@@ -109,6 +110,7 @@ the agent processes don't load them. Its tools:
 | ---- | --------------------------- |
 | `bash` | The command and its output in the **Agent Terminal** window (tmux) |
 | `read` / `write` / `edit` | A `[read]`/`[write]`/`[edit]` line in the Agent Terminal, with a diff for edits |
+| `read_document` / `edit_document` / `edit_spreadsheet` / `create_document` | Word, Excel, PowerPoint and PDF files (below), with the changes in the Agent Terminal |
 | `screenshot` | The agent looks at the screen (the image appears in the chat) |
 | `click`, `type_text`, `press_keys`, `scroll`, `drag`, `move_mouse` | The real pointer and keyboard; the page overlays a ripple at the target and a caption |
 | `open_app` | The application window opens |
@@ -116,6 +118,17 @@ the agent processes don't load them. Its tools:
 
 Screenshots are scaled to fit 1280×800. The model gives coordinates in
 screenshot pixels and the tools map them back to the desktop.
+
+**Documents.** Attach files in the chat (the paperclip, paste, or drag them
+in): images go to the model, other files are saved in the agent's working
+directory under `uploads/` and the message says where. Agents read Word,
+Excel, PowerPoint and PDF files as text and change Word, PowerPoint and Excel
+files in place, keeping their formatting: replace or insert paragraphs (with a
+style such as "Heading 2"), add or remove table rows, set cells and formulas,
+append rows. They also create Word documents from Markdown and workbooks from
+rows. The file panel previews these files and downloads any file. This needs
+no Office or LibreOffice (`lib/document/`); reading PDFs needs `pdftotext`
+(`poppler-utils`, installed by the install script).
 
 Earlier versions ran the pi agent itself (with an extension for CapyDesk).
 CapySpark replaced it and pi was removed; conversations, settings, keys and skills

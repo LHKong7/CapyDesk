@@ -444,8 +444,9 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 
 | Module | Does |
 |---|---|
+| `documents` | The document tools (below); first, so `read`/`write` on an Office file are turned to them before anyone is asked about the call |
 | `permission` | The permission pipeline above |
-| `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
+| `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff; the document tools too) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
 | `mcp` | MCP servers, their tools, `tool_search`, the resource tools, the `mcp_servers` section |
 | `group` | The `capydesk_group` section (member instances only) |
 | `workspaces` | The `capydesk_workspaces` section |
@@ -609,6 +610,7 @@ Tests use `node:test` through tsx. `npm run test:capyspark` runs `scripts/test-c
 | `scripts/test-capyspark-compaction.ts` | Token estimates, where the cut falls, split turns, repeated compaction, failures |
 | `scripts/test-capyspark-gateway.ts` | The gateway: providers from `ModelRuntime`, streaming over the socket, unknown tokens, reconnecting after a restart |
 | `scripts/test-capyspark-mcp.ts` | MCP: configuration and values, OAuth files, exposure and `tool_search`, results, resources, the sandbox, real stdio and HTTP servers |
+| `scripts/test-capyspark-documents.ts` | `lib/document/` (XML and ZIP round trips, Word and PowerPoint edits across runs, Excel cells, shared formulas and recalculation, new documents) and the document tools and module |
 | `scripts/test-capyspark-process.ts` | Worker and gateway as real processes: gateway death and reconnect, restart, a crash mid-tool, aborts with pending permissions and in flight |
 | `capyspark/session-file.test.ts` | Session files under damage and growth (partial lines, long lines, reopening a session that never reached the disk); context files around the state directory; unreadable skills |
 | `capyspark/jsonl.test.ts` | Line splitting across chunks and in linear time; requests that time out |

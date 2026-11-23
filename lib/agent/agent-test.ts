@@ -29,6 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { checkDependencies, which, type DesktopStatus } from "../desktop/manager";
+import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import { desktopMode, type AgentProfile } from "./agent-config";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
@@ -96,6 +97,8 @@ const ACTING_TOOLS: Record<string, string> = {
 };
 
 const TEST_FILE = "capability-test.txt";
+const TEST_DOCUMENT = "capability-test.docx";
+const TEST_SHEET = "capability-test.xlsx";
 const MODEL_FILE = "model-check.txt";
 const SECRET_FILE = "secret.txt";
 /** One scripted tool call; the scripted model answers within milliseconds, the tool itself may wait for the desktop. */
@@ -611,6 +614,7 @@ export class AgentTest {
       await this.scripted("tool:grep", "grep · 搜内容", [{ tool: "grep", args: { pattern: "three", path: "." } }], ([end]) =>
         textOf(end.content).includes("numbers.txt") ? pass("按内容搜到了 notes/numbers.txt。") : fail("没有搜到 notes/numbers.txt。"));
     }
+    await this.documentChecks(has);
     const primary = this.workspaces.find((workspace) => !workspace.primary && this.input.workspaces.find((own) => own.primary)?.id === workspace.id);
     if (primary && has("ls")) {
       await this.scripted("tool:workspace", `读取工作区「${primary.name}」`, [{ tool: "ls", args: { path: primary.path } }], ([end]) => {
@@ -661,10 +665,46 @@ export class AgentTest {
     if (mcpTools.length) {
       this.add("tool:mcp", "tools", "MCP 工具", pass(`${mcpTools.length} 个可用（${shorten(mcpTools.map((tool) => tool.name).join("、"), 200)}）；测试不调用它们，以免产生副作用。`));
     }
-    const known = new Set(["write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait", ...Object.keys(ACTING_TOOLS)]);
+    const known = new Set([
+      "write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait",
+      "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS),
+    ]);
     const others = later.tools.filter((tool) => !known.has(tool.name) && !mcpTools.includes(tool));
     if (others.length) {
       this.add("tool:others", "tools", "其他工具", skip(`${others.map((tool) => tool.name).join("、")}：测试不调用。`));
+    }
+  }
+
+  /** The document tools: a Word document made, read and changed, a cell of a workbook set. */
+  private async documentChecks(has: (name: string) => boolean) {
+    const document = path.join(this.paths.workspace, TEST_DOCUMENT);
+    const sheet = path.join(this.paths.workspace, TEST_SHEET);
+    const markdown = `# CapyDesk 文档测试\n\n${this.token}\n\n- 第一项\n- 第二项\n`;
+    const view = (file: string) => {
+      try {
+        return documentView(file.endsWith(".xlsx") ? "xlsx" : "docx", fs.readFileSync(file)).text;
+      } catch {
+        return "";
+      }
+    };
+    if (has("create_document")) {
+      await this.scripted("tool:create_document", "create_document · 创建 Word 文档", [{ tool: "create_document", args: { path: TEST_DOCUMENT, content: markdown } }], () =>
+        view(document).includes(this.token) ? pass(`从 Markdown 创建了 ${TEST_DOCUMENT}。`) : fail("文档没有创建出来，或内容不对。"));
+    }
+    // Without create_document (a read-only agent), the documents are put there for the other tools.
+    if (!view(document).includes(this.token)) fs.writeFileSync(document, createDocx(markdown));
+    if (!fs.existsSync(sheet)) fs.writeFileSync(sheet, createXlsx([{ name: "数据", rows: [["名称", "数量"], ["苹果", "3"]] }]));
+    if (has("read_document")) {
+      await this.scripted("tool:read_document", "read_document · 读 Office 文档", [{ tool: "read_document", args: { path: TEST_DOCUMENT } }], ([end]) =>
+        textOf(end.content).includes(this.token) ? pass("读到了 Word 文档的文字。") : fail("读到的内容里没有测试口令。"));
+    }
+    if (has("edit_document")) {
+      await this.scripted("tool:edit_document", "edit_document · 改 Word 文档", [{ tool: "edit_document", args: { path: TEST_DOCUMENT, edits: [{ op: "replace", find: "第二项", text: "第二项（已修改）" }] } }], () =>
+        view(document).includes("第二项（已修改）") ? pass("改动写进了文档，其余内容不变。") : fail("文档没有被改动。"));
+    }
+    if (has("edit_spreadsheet")) {
+      await this.scripted("tool:edit_spreadsheet", "edit_spreadsheet · 改 Excel 表格", [{ tool: "edit_spreadsheet", args: { path: TEST_SHEET, cells: [{ cell: "C2", value: "=B2*2" }] } }], () =>
+        view(sheet).includes("=B2*2") ? pass("单元格里写进了公式。") : fail("表格没有被改动。"));
     }
   }
 
