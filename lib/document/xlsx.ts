@@ -621,7 +621,7 @@ function textWidth(value: CellValue): number {
   const text = value === null ? "" : String(value);
   if (text.startsWith("=")) return 10;
   let width = 0;
-  for (const char of text.split("\n")[0]) width += /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(char) ? 2 : 1;
+  for (const char of text.split("\n")[0]) width += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(char) ? 2 : 1;
   return width;
 }
 

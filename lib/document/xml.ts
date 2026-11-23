@@ -61,7 +61,7 @@ export function escapeAttr(text: string): string {
 }
 
 /** Characters XML 1.0 does not allow at all (control characters other than tab, newline, carriage return). */
-const INVALID_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]/g;
+const INVALID_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
 
 /** Text with the characters XML can't hold removed. */
 export function xmlSafe(text: string): string {

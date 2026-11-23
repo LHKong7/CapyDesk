@@ -27,7 +27,7 @@ export type Block =
   | { type: "pagebreak" };
 
 const PUNCTUATION = /[\\`*_{}[\]()#+\-.!|~<>"']/;
-const CJK = /[⺀-鿿豈-﫿＀-￯]/;
+const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 
 /** Inline Markdown as runs of text with their formatting. */
 export function parseInline(source: string, base: Omit<Inline, "text"> = {}): Inline[] {
