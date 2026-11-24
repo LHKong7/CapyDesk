@@ -26,6 +26,8 @@ export interface ModuleSession {
   appendCustomEntry(customType: string, data: unknown): void;
   /** Ask the current model once, outside the conversation (the reviewer). */
   complete(request: { systemPrompt: string; prompt: string; maxTokens?: number; signal?: AbortSignal }): Promise<string>;
+  /** The current model's context window in tokens, when there is a model. */
+  readonly contextWindow?: number;
   /** Tell the user something (a chat notice). */
   notify(level: "info" | "warning" | "error", message: string): void;
 }

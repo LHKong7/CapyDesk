@@ -207,6 +207,10 @@ export class AgentSession implements ModuleSession {
     return this.context;
   }
 
+  get contextWindow(): number | undefined {
+    return this.model?.contextWindow;
+  }
+
   appendCustomEntry(customType: string, data: unknown) {
     const entry = this.file.appendCustom(customType, data);
     this.deps.emit({ type: "entry_appended", entry });

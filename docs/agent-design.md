@@ -68,7 +68,7 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 | 模式 | 需要审批的工具 | 处理方式 |
 |---|---|---|
 | 我来审批（`user`，默认） | bash、write、edit、open_app、click、type_text、press_keys、drag，以及其他扩展或 MCP 提供的工具 | 聊天里弹出审批卡片：允许 / 本次会话都允许此类操作 / 拒绝 |
-| 智能体自审（`agent`） | bash、write、edit、open_app、type_text，以及其他扩展或 MCP 提供的工具 | 用当前模型进行一次审查，结合用户最近的请求，输出 `{"decision","reason"}`。如果审查本身失败，转为询问用户 |
+| 智能体自审（`agent`） | bash、write、edit、open_app、type_text，以及其他扩展或 MCP 提供的工具 | 用当前模型进行一次审查，结合用户最近的请求，输出 `{"decision","reason"}`。操作太长、一次审不完时（比如写一个大文件）分段审查，每段都完整地审，全部通过才放行。如果审查本身失败，转为询问用户 |
 | 完全放行（`auto`） | — | 不做任何审查 |
 
 - 只读工具（read、ls、grep、find、screenshot、wait、scroll、move_mouse）在任何模式下都不需要审批。

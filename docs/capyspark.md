@@ -392,7 +392,7 @@ MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always sta
    - `approval: "never"` tools pass.
    - `auto` lets everything pass.
    - `user` asks with a card ("允许 Agent 执行这个操作吗？"), unless the tool was allowed for the session.
-   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. If the review fails, or the action is longer than the reviewer reads (4000 characters of JSON), the user is asked (fail closed).
+   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. The reviewer reads every character of the action: arguments longer than one review reads (`reviewPartChars`: a third of what the model's context window leaves after 8000 tokens, from 4000 to 60000 characters of JSON) are split into overlapping parts, each reviewed in full with an outline of the arguments (at most three at a time); the action is allowed only if every part is, and the first denial stops the rest. If a review fails, the user is asked (fail closed).
 
 Every decision is appended to the session as a `REVIEW_ENTRY_TYPE` custom entry. The chat draws badges from these, live and from history. A cancelled request (abort, new session) blocks the call with "The approval request was cancelled". "Allow for this session" is per tool name, and resets with a new session.
 

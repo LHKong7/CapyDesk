@@ -268,7 +268,7 @@ answers are links that open the file in the 文件 tab.
 | Mode | Behavior |
 | ---- | -------- |
 | 我来审批 (user, default) | Risky actions (bash, file changes, opening apps, clicks, typing, keys, drags, unknown tools) wait for your approval in the chat: allow once, allow that kind for the session, or deny. Read-only actions run directly. |
-| 智能体自审 (agent) | The current model reviews bash, file changes, `open_app`, typing and unknown tools against your recent requests and allows or denies each one with a reason. If a review fails, you are asked instead. |
+| 智能体自审 (agent) | The current model reviews bash, file changes, `open_app`, typing and unknown tools against your recent requests and allows or denies each one with a reason. A long action (a large file write, say) is reviewed in parts and runs only if every part is allowed. If a review fails, you are asked instead. |
 | 完全放行 (auto) | Everything runs without review. |
 
 Every decision appears as a badge on the tool card. The mode applies to the
