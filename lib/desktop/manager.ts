@@ -16,6 +16,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
+import { findBrowser } from "./browser";
 import { tailFile } from "./log-tail";
 
 import {
@@ -476,13 +477,15 @@ export function checkDependencies(): DependencyCheck[] {
     { name: "import", purpose: "agent: screenshots (ImageMagick)", kind: "optional" },
     { name: "bwrap", purpose: "agent: sandbox for shell commands (bubblewrap)", kind: "optional" },
     { name: "pdftotext", purpose: "agent: PDF text for read_document (poppler-utils)", kind: "optional" },
+    { name: "chrome", purpose: "agent: browser tools (Chrome or Chromium; CAPYDESK_BROWSER)", kind: "optional" },
     ...(Object.keys(KNOWN_SESSIONS) as KnownSession[]).map((key) => ({
       name: KNOWN_SESSIONS[key].command[0],
       purpose: `${KNOWN_SESSIONS[key].label} desktop session`,
       kind: "session" as const,
     })),
   ];
-  return deps.map((dep) => ({ ...dep, path: which(dep.name) }));
+  // The browser is any of several commands (lib/desktop/browser.ts).
+  return deps.map((dep) => ({ ...dep, path: dep.name === "chrome" ? findBrowser()?.path ?? null : which(dep.name) }));
 }
 
 export async function getDesktopStatus(stateDir = resolveStateDir()): Promise<DesktopStatus> {
