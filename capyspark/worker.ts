@@ -182,6 +182,10 @@ async function handle(record: Json): Promise<unknown> {
       host.cancelAll();
       await requireSession().newSession();
       return { cancelled: false };
+    case "switch_session":
+      host.cancelAll();
+      await requireSession().switchSession(String(record.sessionPath ?? ""));
+      return { cancelled: false };
     case "set_model":
       return requireSession().setModel(String(record.provider), String(record.modelId));
     case "set_thinking_level":

@@ -19,6 +19,7 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import type { SessionRequest } from "@/lib/agent/protocol";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import { DEFAULT_VOICE, type VoiceSettings } from "@/lib/agent/voice";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -34,6 +35,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "test_agent" }>
   | Extract<ClientMessage, { type: "get_voice" | "save_voice" | "transcribe" }>
   | Extract<ClientMessage, { type: "usage_report" }>
+  | SessionRequest
   | WorkspaceRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */

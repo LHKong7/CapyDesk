@@ -835,6 +835,22 @@ export class AgentSession implements ModuleSession {
     await this.loadConversation();
   }
 
+  /**
+   * Continue another of this agent's sessions (pi's `switch_session`): the
+   * file must be in the agent's session directory. The current run ends first.
+   */
+  async switchSession(file: string) {
+    const target = path.resolve(file);
+    if (path.dirname(target) !== path.resolve(this.config.paths.sessionDir) || !target.endsWith(".jsonl")) {
+      throw new Error("Not a session of this agent.");
+    }
+    await this.abort();
+    this.clearQueue();
+    if (target === path.resolve(this.file.file)) return;
+    this.file = SessionFile.open(target);
+    await this.loadConversation();
+  }
+
   async setModel(provider: string, modelId: string): Promise<Model<Api>> {
     const { model, available } = await this.deps.gateway.getModel(provider, modelId);
     if (!model) throw new Error(`Model ${provider}/${modelId} not found`);

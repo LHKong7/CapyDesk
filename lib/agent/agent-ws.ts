@@ -85,6 +85,25 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case "cancel_agent_test":
       return isId(data.agentId) ? { type: "cancel_agent_test", agentId: data.agentId } : null;
+    case "list_sessions":
+    case "search_sessions":
+    case "open_session":
+    case "rename_session":
+    case "delete_session": {
+      if (!isRequestId(data.requestId) || !isTarget(data.agentId)) return null;
+      const base = { requestId: data.requestId as string, agentId: data.agentId };
+      const sessionId = typeof data.sessionId === "string" && /^[0-9a-f-]{36}$/.test(data.sessionId) ? data.sessionId : null;
+      switch (data.type) {
+        case "list_sessions":
+          return { type: "list_sessions", ...base };
+        case "search_sessions":
+          return typeof data.query === "string" && data.query.length <= 200 ? { type: "search_sessions", ...base, query: data.query } : null;
+        case "rename_session":
+          return sessionId && typeof data.title === "string" && data.title.length <= 200 ? { type: "rename_session", ...base, sessionId, title: data.title } : null;
+        default:
+          return sessionId ? { type: data.type, ...base, sessionId } : null;
+      }
+    }
     case "usage_report":
       return isRequestId(data.requestId) && isDay(data.from) && isDay(data.to)
         ? { type: "usage_report", requestId: data.requestId as string, from: data.from, to: data.to }

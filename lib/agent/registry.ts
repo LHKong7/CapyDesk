@@ -60,6 +60,7 @@ import {
   type ClientMessage,
   type LaterChange,
   type ServerMessage,
+  type SessionRequest,
   type SkillSummary,
   type WorkspaceRequest,
 } from "./protocol";
@@ -732,6 +733,18 @@ export class AgentRegistry implements AgentHub {
       case "cancel_agent_test":
         await this.tests.get(message.agentId)?.cancel();
         return;
+      case "list_sessions":
+      case "search_sessions":
+      case "open_session":
+      case "rename_session":
+      case "delete_session": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.sessionRequest(message) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "usage_report": {
         try {
           client?.send({ type: "reply", requestId: message.requestId, data: this.usageReport(message.from, message.to) });
@@ -1598,6 +1611,27 @@ export class AgentRegistry implements AgentHub {
       if (!bridge.processAlive || bridge.status !== "idle" || bridge.hasPendingRequests) continue;
       if (now - bridge.lastActiveAt < this.idleStopMs) continue;
       if (await this.stopAgent(bridge)) this.log(`agent ${bridge.id} was idle for ${Math.round(this.idleStopMs / 60_000)} min and was stopped`);
+    }
+  }
+
+  /** An agent's conversations: list, search, open, rename, delete. */
+  private async sessionRequest(message: SessionRequest): Promise<unknown> {
+    const bridge = this.bridges.get(message.agentId);
+    if (!bridge) throw new Error("这个 agent 已不存在。");
+    switch (message.type) {
+      case "list_sessions":
+        return bridge.listSessions();
+      case "search_sessions":
+        return { matches: await bridge.searchSessions(message.query) };
+      case "open_session":
+        await bridge.openSession(message.sessionId);
+        return {};
+      case "rename_session":
+        bridge.renameSession(message.sessionId, message.title);
+        return {};
+      case "delete_session":
+        await bridge.deleteSession(message.sessionId);
+        return {};
     }
   }
 

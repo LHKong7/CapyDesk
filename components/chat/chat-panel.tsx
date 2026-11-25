@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  History,
   KeyRound,
   Loader2,
   Monitor,
@@ -43,6 +44,7 @@ export function ChatPanel({
   onShowDesktop,
   title,
   headerActions,
+  onOpenSessions,
   onUndoRun,
   onCheckUndo,
   upload,
@@ -62,6 +64,8 @@ export function ChatPanel({
   title?: ReactNode;
   /** Extra header buttons, before the built-in ones. */
   headerActions?: ReactNode;
+  /** Open the list of earlier conversations ("历史会话"); absent: not offered. */
+  onOpenSessions?: () => void;
 }) {
   const { state, connected, connection, send } = agent;
   const [showKeys, setShowKeys] = useState(false);
@@ -116,6 +120,11 @@ export function ChatPanel({
           <IconButton title="模型服务" onClick={() => setShowKeys(!showKeys)} pressed={showKeys}>
             <KeyRound className="size-4" />
           </IconButton>
+          {onOpenSessions && (
+            <IconButton title="历史会话" onClick={onOpenSessions} disabled={!state}>
+              <History className="size-4" />
+            </IconButton>
+          )}
           <IconButton
             title="新对话"
             onClick={() => send({ type: "new_session" })}

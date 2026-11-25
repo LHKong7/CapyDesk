@@ -296,6 +296,7 @@ export type ClientMessage =
   | { type: "cancel_agent_test"; agentId: string }
   /** Model usage between two local days (YYYY-MM-DD, inclusive). Reply `UsageReport` (lib/usage/usage-config.ts). */
   | { type: "usage_report"; requestId: string; from: string; to: string }
+  | SessionRequest
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
@@ -432,6 +433,45 @@ export type GroupClientMessage =
   | { type: "group_new_topic"; requestId: string; groupId: string }
   /** Messages before `before` (a seq), for scrolling back. */
   | { type: "load_group_history"; requestId: string; groupId: string; before: number };
+
+/** One conversation as the history list shows it. */
+export interface SessionInfo {
+  id: string;
+  title: string;
+  /** The title was given by the user (otherwise it is the first message). */
+  named: boolean;
+  createdAt: number;
+  updatedAt: number;
+  /** File size in bytes (screenshots make sessions large). */
+  size: number;
+}
+
+export interface SessionMatch {
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  hits: { entryId: string; role: "user" | "assistant" | "custom"; snippet: string; at?: number }[];
+}
+
+/**
+ * One agent's conversations (its session files; lib/agent/session-list.ts).
+ * Each gets a `reply`: `list_sessions` → `{ sessions: SessionInfo[]; current: string | null }`,
+ * `search_sessions` → `{ matches: SessionMatch[] }`, the others `{}`.
+ * `agentId` may name a member instance too.
+ */
+export type SessionRequest =
+  | { type: "list_sessions"; requestId: string; agentId: string }
+  | { type: "search_sessions"; requestId: string; agentId: string; query: string }
+  /** Continue that conversation (the agent must not be working). */
+  | { type: "open_session"; requestId: string; agentId: string; sessionId: string }
+  /** The user's title for it ("" goes back to its first message). */
+  | { type: "rename_session"; requestId: string; agentId: string; sessionId: string; title: string }
+  /** Move it to the trash (not the open one). */
+  | { type: "delete_session"; requestId: string; agentId: string; sessionId: string };
+
+export const SESSION_REQUEST_TYPES = [
+  "list_sessions", "search_sessions", "open_session", "rename_session", "delete_session",
+] as const satisfies readonly SessionRequest["type"][];
 
 /** Workspace and file panel requests; each gets a `reply` with the same requestId. */
 export type WorkspaceRequest =

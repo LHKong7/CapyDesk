@@ -11,6 +11,7 @@
  * Each bridge runs the agent described by its profile (lib/agent/profile.ts);
  * without one it runs the default agent with CapyDesk's original file layout.
  */
+import fs from "node:fs";
 import os from "node:os";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -37,6 +38,7 @@ import {
   agentPaths,
   buildCapySparkConfig,
   defaultAgentProfile,
+  defaultSessionDir,
   skillsDir,
   type AgentPaths,
   type AgentProfile,
@@ -65,6 +67,7 @@ import {
   writeAgentSettings,
 } from "./settings";
 import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
+import { findSession, listSessions, searchSessions, setSessionTitle, type SessionInfo, type SessionMatch } from "./session-list";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
@@ -495,8 +498,7 @@ export class AgentBridge {
       if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
       const workspaces = this.launchWorkspaces?.(profile);
-      const primary = workspaces?.find((workspace) => workspace.primary);
-      const cwd = primary?.path ?? profile.cwd ?? process.env.CAPYDESK_AGENT_CWD ?? os.homedir();
+      const cwd = this.cwdOf(workspaces);
       const boundary = profile.boundary ?? "off";
       const baseEnv = {
         // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
@@ -589,6 +591,87 @@ export class AgentBridge {
     } catch {
       return null; // stats are informational
     }
+  }
+
+  /** The working directory: the primary workspace, or the profile's (or the server's) directory. */
+  private cwdOf(workspaces: LaunchWorkspace[] | undefined): string {
+    const primary = workspaces?.find((workspace) => workspace.primary);
+    return primary?.path ?? this.profile.cwd ?? process.env.CAPYDESK_AGENT_CWD ?? os.homedir();
+  }
+
+  // -------------------------------------------------------------------------
+  // Conversations (session files)
+  // -------------------------------------------------------------------------
+
+  /** Where this agent's sessions are, as CapySpark keeps them. */
+  sessionDirectory(): string {
+    if (this.sessionFile) return path.dirname(this.sessionFile);
+    if (this.paths.sessionDir) return this.paths.sessionDir;
+    return defaultSessionDir(capySparkDir(this.stateDir), this.cwdOf(this.launchWorkspaces?.(this.profile)));
+  }
+
+  /** The session file the agent works in (once it has started), for run reports. */
+  get currentSessionFile(): string | undefined {
+    return this.sessionFile;
+  }
+
+  /** Every conversation of the agent, newest first, and which one is open. */
+  async listSessions(): Promise<{ sessions: SessionInfo[]; current: string | null }> {
+    return { sessions: await listSessions(this.sessionDirectory()), current: this.meta.sessionId ?? null };
+  }
+
+  async searchSessions(query: string): Promise<SessionMatch[]> {
+    return searchSessions(this.sessionDirectory(), query);
+  }
+
+  renameSession(sessionId: string, title: string) {
+    setSessionTitle(this.sessionDirectory(), sessionId, title);
+  }
+
+  /** Move a conversation (not the open one) to the trash. */
+  async deleteSession(sessionId: string) {
+    if (sessionId === this.meta.sessionId) throw new Error("不能删除正在进行的会话，请先切换到别的会话。");
+    const dir = this.sessionDirectory();
+    const file = await findSession(dir, sessionId);
+    if (!file) throw new Error("这个会话已不存在。");
+    const trash = path.join(this.stateDir, "trash", "sessions");
+    fs.mkdirSync(trash, { recursive: true, mode: 0o700 });
+    fs.renameSync(file, path.join(trash, `${this.id}-${new Date().toISOString().replace(/[:.]/g, "-")}-${path.basename(file)}`));
+    setSessionTitle(dir, sessionId, "");
+    this.log(`agent ${this.id}: session ${sessionId} moved to the trash`);
+  }
+
+  /** Continue an earlier conversation; the current one stays in the list. */
+  async openSession(sessionId: string) {
+    if (this.meta.status === "running" || this.hasPendingRequests) throw new Error("Agent 正在工作，请先停止当前任务再切换会话。");
+    if (sessionId === this.meta.sessionId) return;
+    const file = await findSession(this.sessionDirectory(), sessionId);
+    if (!file) throw new Error("这个会话已不存在。");
+    while (this.starting) await this.starting.catch(() => {});
+    if (this.stopping) await this.stopping;
+    const agent = this.agentProcess;
+    if (!agent?.alive) {
+      // The process opens it when it starts.
+      this.sessionFile = file;
+      this.setMeta({ lastRun: undefined });
+      await this.ensureStarted();
+      return;
+    }
+    this.setMeta({ status: "starting" });
+    this.starting = (async () => {
+      this.cancelPendingRequests();
+      await agent.send({ type: "switch_session", sessionPath: file });
+      this.setMeta({ lastRun: undefined });
+      await this.refreshFromAgent(agent);
+      await this.applySavedModel(agent);
+      void this.refreshUsage();
+      this.setMeta({ status: "idle" });
+      return agent;
+    })().catch((error) => {
+      this.setMeta({ status: "error", error: (error as Error).message });
+      throw error;
+    }).finally(() => { this.starting = null; });
+    await this.starting;
   }
 
   /** Give up this agent's gateway token (its CapySpark process ended). */

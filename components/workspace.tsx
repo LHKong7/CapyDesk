@@ -25,6 +25,7 @@ import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/grou
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
+import { SessionsDialog } from "@/components/chat/sessions-dialog";
 import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
@@ -40,7 +41,7 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** In a group: the member whose work is open ("查看工作过程"), shown instead of the group chat. */
@@ -236,6 +237,7 @@ export function Workspace() {
         } : undefined}
         onShowDesktop={() => setMobileView("desktop")}
         upload={upload}
+        onOpenSessions={member ? undefined : () => setDialog("sessions")}
         title={member ? (
           <span className="flex min-w-0 items-center gap-1.5">
             <IconButton title="返回群聊" onClick={() => setMemberView(null)}>
@@ -359,6 +361,17 @@ export function Workspace() {
           }}
           listMcpServers={listMcpServers}
           onTest={() => setDialog("test")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "sessions" && summary && !summary.group && (
+        <SessionsDialog
+          key={summary.id}
+          agentId={summary.id}
+          agentName={summary.name}
+          request={hub.request}
+          busy={summary.status === "running" || summary.requests.length > 0}
+          onOpened={agent.returnToLatest}
           onClose={() => setDialog(null)}
         />
       )}

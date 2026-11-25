@@ -473,3 +473,40 @@ test("images the model will not see again leave memory; the session file keeps t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("switching sessions continues an earlier conversation from its own file", async (t) => {
+  const { session, faux, nextSettle, root } = setup(t);
+  await session.init();
+  faux.setResponses([fauxAssistantMessage([fauxText("first answer")])]);
+  let settled = nextSettle();
+  await session.prompt("the first conversation", undefined, undefined);
+  await settled;
+  const first = session.state();
+
+  await session.newSession();
+  faux.setResponses([fauxAssistantMessage([fauxText("second answer")])]);
+  settled = nextSettle();
+  await session.prompt("the second conversation", undefined, undefined);
+  await settled;
+  const second = session.state();
+  assert.notEqual(second.sessionFile, first.sessionFile);
+
+  await session.switchSession(String(first.sessionFile));
+  assert.equal(session.state().sessionId, first.sessionId);
+  const texts = session.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content));
+  assert.equal(texts.length, 1);
+  assert.match(texts[0], /the first conversation/);
+
+  // A reply continues the first file.
+  faux.setResponses([fauxAssistantMessage([fauxText("back again")])]);
+  settled = nextSettle();
+  await session.prompt("continue", undefined, undefined);
+  await settled;
+  assert.match(fs.readFileSync(String(first.sessionFile), "utf8"), /back again/);
+  assert.doesNotMatch(fs.readFileSync(String(second.sessionFile), "utf8"), /back again/);
+
+  // Only files of this agent's session directory.
+  const outside = path.join(root, "elsewhere.jsonl");
+  fs.copyFileSync(String(first.sessionFile), outside);
+  await assert.rejects(session.switchSession(outside), /Not a session of this agent/);
+});
