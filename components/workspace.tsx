@@ -399,9 +399,6 @@ export function Workspace() {
           onClose={() => setDialog(null)}
         />
       )}
-      {reportTarget && (
-        <RunReportDialog request={hub.request} target={reportTarget} onClose={() => setReportTarget(null)} />
-      )}
       {dialog === "tasks" && (
         <TasksDialog
           tasks={hub.tasks}
@@ -501,6 +498,10 @@ export function Workspace() {
       )}
       {dialog === "workspaces" && (
         <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} showSnapshots={hub.versions} onClose={() => setDialog(null)} />
+      )}
+      {/* Last: it can open from another dialog (a task's runs) and must stay on top. */}
+      {reportTarget && (
+        <RunReportDialog request={hub.request} target={reportTarget} onClose={() => setReportTarget(null)} />
       )}
     </div>
   );
