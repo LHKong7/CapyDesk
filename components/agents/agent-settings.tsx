@@ -1,12 +1,13 @@
 "use client";
 
 import { Copy, FlaskConical, Trash2, TriangleAlert, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 import {
   AGENT_COLORS,
   AGENT_TEMPLATES,
   agentColor,
+  BROWSER_TOOLS,
   BUILTIN_TOOLS,
   DOCUMENT_TOOLS,
   DEFAULT_AGENT_ID,
@@ -26,10 +27,18 @@ import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type Workspa
 import { AgentAvatar } from "./agent-avatar";
 
 const TOOL_CHOICES: { value: ToolPreset | "custom"; label: string; description: string }[] = [
-  { value: "full", label: "完整", description: "终端、文件和 Office 文档，有桌面时还有截图、点击和输入" },
-  { value: "terminal", label: "终端和文件", description: "读写文件和 Office 文档、运行命令，不操作图形界面" },
-  { value: "readonly", label: "只读", description: "只能查看文件、文档和截图，不能修改任何东西" },
+  { value: "full", label: "完整", description: "终端、文件、Office 文档和浏览器，有桌面时还有截图、点击和输入" },
+  { value: "terminal", label: "终端和文件", description: "读写文件和 Office 文档、运行命令、用浏览器，不操作桌面" },
+  { value: "readonly", label: "只读", description: "只能查看文件、文档、网页和截图，不能修改任何东西" },
   { value: "custom", label: "自定义", description: "自己挑选这个 agent 能用的工具" },
+];
+
+/** The custom tool picker's groups; the desktop's tools need a desktop. */
+const TOOL_GROUPS: { label: string; tools: readonly string[]; desktop?: boolean }[] = [
+  { label: "文件和终端", tools: BUILTIN_TOOLS },
+  { label: "Office 文档", tools: DOCUMENT_TOOLS },
+  { label: "浏览器", tools: BROWSER_TOOLS },
+  { label: "桌面", tools: DESKTOP_TOOLS, desktop: true },
 ];
 
 const MCP_CHOICES: { value: Draft["mcpMode"]; label: string; description: string }[] = [
@@ -503,19 +512,21 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
         <Choice value={draft.tools} choices={TOOL_CHOICES} onChange={(value) => set("tools", value)} />
         {draft.tools === "custom" && (
           <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-white/10 p-3 sm:grid-cols-3">
-            {[...BUILTIN_TOOLS, ...DOCUMENT_TOOLS, ...DESKTOP_TOOLS].map((name) => {
-              const desktopOnly = (DESKTOP_TOOLS as readonly string[]).includes(name);
-              return (
-                <Check
-                  key={name}
-                  checked={draft.customTools.includes(name)}
-                  disabled={desktopOnly && draft.desktop === "none"}
-                  onChange={(on) => set("customTools", toggle(draft.customTools, name, on))}
-                  label={describeTool(name).label}
-                  hint={<span className="font-mono">{name}</span>}
-                />
-              );
-            })}
+            {TOOL_GROUPS.map((group) => (
+              <Fragment key={group.label}>
+                <span className="col-span-full text-xs text-zinc-500 [&:not(:first-child)]:mt-1.5">{group.label}</span>
+                {group.tools.map((name) => (
+                  <Check
+                    key={name}
+                    checked={draft.customTools.includes(name)}
+                    disabled={group.desktop && draft.desktop === "none"}
+                    onChange={(on) => set("customTools", toggle(draft.customTools, name, on))}
+                    label={describeTool(name).label}
+                    hint={<span className="font-mono">{name}</span>}
+                  />
+                ))}
+              </Fragment>
+            ))}
           </div>
         )}
       </Field>

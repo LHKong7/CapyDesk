@@ -19,19 +19,24 @@
  * is removed afterwards, so a test never touches the agent's conversations
  * or files. Desktop tools that would act on the desktop (click, typing,
  * keys, scrolling, dragging, opening apps) are listed but not run; the
- * screenshot, a mouse move to the corner and a wait are.
+ * screenshot, a mouse move to the corner and a wait are. The browser tools
+ * all run, in the instance's own browser, against a page the test serves
+ * on 127.0.0.1 (input goes to that page, never to the desktop).
  *
  * Server-only (it starts processes); the report types are in agent-test-shared.ts.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 
+import { findBrowser } from "../desktop/browser";
 import { checkDependencies, which, type DesktopStatus } from "../desktop/manager";
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
-import { desktopMode, type AgentProfile } from "./agent-config";
+import { BROWSER_TOOLS, desktopMode, type AgentProfile } from "./agent-config";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
 import type { DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient } from "./bridge";
@@ -142,6 +147,36 @@ const shorten = (text: string, max = 160) => {
 };
 
 const plan = (steps: unknown[]) => `PLAN: ${JSON.stringify(steps)}`;
+
+/** The page the browser tools are tried on, served on 127.0.0.1 for the length of the test. */
+function testSite(token: string): Promise<{ url: string; close: () => Promise<void> }> {
+  const page = `<!doctype html><html><head><meta charset="utf-8"><title>CapyDesk browser test</title></head><body>
+<h1>CapyDesk browser test</h1>
+<p>Token: ${token}</p>
+<button onclick="document.getElementById('out').textContent = 'Pressed!'">Press me</button>
+<p id="out">Not pressed</p>
+<input aria-label="Test field">
+<select aria-label="Color"><option>Red</option><option>Green</option></select>
+<div style="height:3000px"></div><p>End of the test page</p>
+</body></html>`;
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    response.end(page);
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({
+        url: `http://127.0.0.1:${port}/`,
+        close: () => new Promise<void>((done) => {
+          server.closeAllConnections();
+          server.close(() => done());
+        }),
+      });
+    });
+  });
+}
 
 export class AgentTest {
   readonly report: AgentTestReport;
@@ -363,6 +398,21 @@ export class AgentTest {
       return pass(`${mode === "shared" ? "共享桌面" : "独占桌面"}，需要的程序都已安装。`);
     });
 
+    if (this.wantsBrowser()) {
+      await this.step("browser", "config", "浏览器", async () => {
+        const browser = findBrowser();
+        if (!browser) {
+          return warn(process.env.CAPYDESK_BROWSER
+            ? `CAPYDESK_BROWSER=${process.env.CAPYDESK_BROWSER} 不是可以运行的程序：浏览器工具不可用。`
+            : "没有找到 Chrome 或 Chromium：浏览器工具不可用。在 Ubuntu 上运行 sudo scripts/install-ubuntu-deps.sh --chrome 安装。");
+        }
+        const where = mode === "none" || process.platform !== "linux" ? "无窗口运行" : "窗口显示在桌面上";
+        return browser.snap
+          ? warn(`${browser.path} 是 snap 版本，在容器里通常无法运行；可以用 scripts/install-ubuntu-deps.sh --chrome 安装 deb 版本。`)
+          : pass(`${browser.path}（${where}）。`);
+      });
+    }
+
     await this.step("sandbox", "config", "沙箱", async () => {
       const boundary = profile.boundary ?? "off";
       if (boundary === "off") return skip("边界为「不限制」：不检查路径，终端命令不在沙箱里运行。");
@@ -568,7 +618,7 @@ export class AgentTest {
   private scripted(id: string, label: string, calls: { tool: string; args: Record<string, unknown> }[], verify: (results: ToolEnd[]) => Outcome) {
     return this.step(id, "tools", label, async () => {
       const result = await this.runPrompt(plan([{ tools: calls }, { say: `${id} ok` }]), TOOL_TIMEOUT_MS);
-      if (result.timedOut) return fail(`${TOOL_TIMEOUT_MS / 1000} 秒内没有完成${calls.some((call) => call.tool in ACTING_TOOLS || ["screenshot", "move_mouse", "wait"].includes(call.tool)) ? "（可能在等桌面的使用权）" : ""}。`);
+      if (result.timedOut) return fail(`${TOOL_TIMEOUT_MS / 1000} 秒内没有完成${calls.some((call) => call.tool in ACTING_TOOLS || ["screenshot", "move_mouse", "wait", "browser_navigate"].includes(call.tool)) ? "（可能在等桌面的使用权）" : ""}。`);
       if (result.denied.length) return warn("这一步需要你批准才能运行（测试中自动拒绝了）。");
       // The calls run one after another (each test step makes one), so their results come in order.
       const ends = calls.map((_call, index) => result.tools[index]);
@@ -659,6 +709,7 @@ export class AgentTest {
     if (acting.length) {
       this.add("tool:acting", "tools", "其他桌面操作", skip(`${acting.join("、")}会真的操作桌面，测试中不执行（它们和移动鼠标用同一套 xdotool）。`));
     }
+    await this.browserChecks(has);
     // MCP servers connect for the first run: ask again now that runs happened.
     const later = await this.bridge!.capabilities().catch(() => caps);
     const mcpTools = later.tools.filter((tool) => tool.name.startsWith("mcp__") || tool.name === "tool_search");
@@ -667,11 +718,80 @@ export class AgentTest {
     }
     const known = new Set([
       "write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait",
-      "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS),
+      "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS), ...BROWSER_TOOLS,
     ]);
     const others = later.tools.filter((tool) => !known.has(tool.name) && !mcpTools.includes(tool));
     if (others.length) {
       this.add("tool:others", "tools", "其他工具", skip(`${others.map((tool) => tool.name).join("、")}：测试不调用。`));
+    }
+  }
+
+  /** Whether the agent's tool selection includes browser tools (they exist only with a browser installed). */
+  private wantsBrowser(): boolean {
+    const tools = this.input.profile.tools;
+    if (!tools || "preset" in tools) return true;
+    return tools.custom.some((name) => name === "*" || (name.startsWith("browser") && !name.startsWith("mcp__")));
+  }
+
+  /**
+   * The browser tools, in the instance's own browser, against a page served
+   * here: opened and read, a button clicked, a field typed into, an option
+   * chosen, keys pressed, the page scrolled, seen and its tabs listed.
+   */
+  private async browserChecks(has: (name: string) => boolean) {
+    if (!has("browser_navigate")) return;
+    const site = await testSite(this.token);
+    try {
+      let page = "";
+      const ref = (pattern: RegExp) => pattern.exec(page)?.[1];
+      const navigate = await this.scripted("tool:browser_navigate", "browser_navigate · 打开网页", [{ tool: "browser_navigate", args: { url: site.url } }], ([end]) => {
+        page = textOf(end.content);
+        return page.includes(this.token) ? pass("打开了测试网页，读到了网页的文字。") : fail(`网页文字里没有测试口令：${shorten(page, 200)}`);
+      });
+      if (navigate.status !== "pass") return;
+      if (has("browser_snapshot")) {
+        await this.scripted("tool:browser_snapshot", "browser_snapshot · 读取网页", [{ tool: "browser_snapshot", args: {} }], ([end]) => {
+          const text = textOf(end.content);
+          return text.includes(this.token) && /\[e\d+\]/.test(text) ? pass("读到了网页文字和可操作元素的编号。") : fail("读到的网页里没有测试口令或元素编号。");
+        });
+      }
+      const button = ref(/button "Press me" \[(e\d+)\]/);
+      const field = ref(/textbox "Test field" \[(e\d+)\]/);
+      const list = ref(/select "Color" \[(e\d+)\]/);
+      const missing = (what: string) => fail(`测试网页上找不到${what}。`);
+      if (has("browser_click")) {
+        if (!button) this.add("tool:browser_click", "tools", "browser_click · 点击网页元素", missing("按钮"));
+        else await this.scripted("tool:browser_click", "browser_click · 点击网页元素", [{ tool: "browser_click", args: { ref: button } }], ([end]) =>
+          textOf(end.content).includes("Pressed!") ? pass("点击后网页上的文字变了。") : fail("点击后网页没有变化。"));
+      }
+      if (has("browser_type")) {
+        if (!field) this.add("tool:browser_type", "tools", "browser_type · 网页输入", missing("输入框"));
+        else await this.scripted("tool:browser_type", "browser_type · 网页输入", [{ tool: "browser_type", args: { ref: field, text: "CapyDesk" } }], ([end]) =>
+          textOf(end.content).includes('= "CapyDesk"') ? pass("输入的文字出现在了输入框里。") : fail("输入框里没有输入的文字。"));
+      }
+      if (has("browser_press") && field) {
+        await this.scripted("tool:browser_press", "browser_press · 网页按键", [{ tool: "browser_press", args: { ref: field, keys: "End Backspace" } }], ([end]) =>
+          textOf(end.content).includes('= "CapyDes"') || !has("browser_type") ? pass("按键送到了网页。") : fail("按键后输入框的内容不对。"));
+      }
+      if (has("browser_select")) {
+        if (!list) this.add("tool:browser_select", "tools", "browser_select · 网页选择", missing("下拉列表"));
+        else await this.scripted("tool:browser_select", "browser_select · 网页选择", [{ tool: "browser_select", args: { ref: list, value: "Green" } }], ([end]) =>
+          textOf(end.content).includes('= "Green"') ? pass("选中了下拉列表里的选项。") : fail("下拉列表没有选中 Green。"));
+      }
+      if (has("browser_scroll")) {
+        await this.scripted("tool:browser_scroll", "browser_scroll · 滚动网页", [{ tool: "browser_scroll", args: { direction: "down" } }], ([end]) =>
+          textOf(end.content).startsWith("Scrolled down") ? pass("网页向下滚动了。") : fail(shorten(textOf(end.content), 200)));
+      }
+      if (has("browser_screenshot")) {
+        await this.scripted("tool:browser_screenshot", "browser_screenshot · 网页截图", [{ tool: "browser_screenshot", args: {} }], ([end]) =>
+          end.content.some((block) => block.type === "image") ? pass("截到了网页。") : fail("结果里没有图片。"));
+      }
+      if (has("browser_tabs")) {
+        await this.scripted("tool:browser_tabs", "browser_tabs · 浏览器标签页", [{ tool: "browser_tabs", args: { action: "list" } }], ([end]) =>
+          textOf(end.content).includes("CapyDesk browser test") ? pass("列出了浏览器的标签页。") : fail("标签页列表里没有测试网页。"));
+      }
+    } finally {
+      await site.close();
     }
   }
 
@@ -801,7 +921,8 @@ export class AgentTest {
     // Its Agent Terminal's tmux server outlives the process.
     await new Promise<void>((resolve) => execFile("tmux", ["-L", this.paths.tmuxSocket, "kill-server"], () => resolve()));
     try {
-      fs.rmSync(this.paths.root, { recursive: true, force: true });
+      // The browser may still be writing its profile while it quits.
+      fs.rmSync(this.paths.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch (error) {
       this.host.log(`agent test of ${this.input.profile.id}: could not remove ${this.paths.root}: ${(error as Error).message}`);
     }

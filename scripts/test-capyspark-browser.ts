@@ -5,7 +5,8 @@
  * installed — the browser itself, headless, against a local test site:
  * navigate, read, click (shadow DOM, iframe, covered elements), type,
  * select, keys, scroll, dialogs, new tabs, downloads, screenshots, refs that
- * outlive their page, a browser that dies, and the WebSocket transport.
+ * outlive their page, a browser that dies, and the WebSocket transport;
+ * then the module: what it checks and names before a call is approved.
  *
  *   node --import tsx --test scripts/test-capyspark-browser.ts
  */
@@ -26,7 +27,7 @@ import { BrowserManager, downloadName, uniquePath } from "../capyspark/browser/m
 import type { SnapshotToken } from "../capyspark/browser/page-script";
 import { capyDeskPort, checkUrl } from "../capyspark/browser/policy";
 import { diffSnapshots, formatSnapshot, renderTokens, snapshotPiece } from "../capyspark/browser/snapshot";
-import { downloadDir } from "../capyspark/modules/browser";
+import { browserModule, downloadDir } from "../capyspark/modules/browser";
 import { selectTools } from "../capyspark/tools/select";
 import type { ToolDef } from "../capyspark/tools/types";
 import type { CapySparkConfig } from "../lib/agent/capyspark-protocol";
@@ -580,5 +581,87 @@ describe("the browser", { skip }, () => {
     } finally {
       await other.close();
     }
+  });
+});
+
+// --- the module: what is checked before a call is approved ------------------------------------------
+
+describe("the browser module", { skip }, () => {
+  let web: Awaited<ReturnType<typeof site>>;
+  const requests: unknown[] = [];
+  const work = path.join(tmp, "module-work");
+  const config = {
+    agent: { id: "browser-test", name: "Browser test" },
+    paths: { tmp: path.join(tmp, "module-agent", "tmp"), stateDir: tmp },
+    cwd: work,
+    workspaces: [{ id: "w1", name: "W", path: work, access: "write", primary: true }],
+    desktop: { mode: "none", terminalTitle: "x" },
+  } as unknown as CapySparkConfig;
+  const mod = browserModule({
+    config,
+    host: {
+      request: async () => ({ cancelled: true }),
+      server: async (request, fallback) => {
+        requests.push(request);
+        return fallback;
+      },
+    },
+    session: {} as never,
+    log: () => {},
+  });
+  const tool = (name: string) => mod.tools!().find((item) => item.name === name)!;
+  const call = (name: string, args: Record<string, unknown>) => ({ toolCall: { id: "c1", name, arguments: args }, tool: tool(name) ?? { name }, args, assistant: {} }) as never;
+  const argsOf = (value: unknown) => (value as { args: Record<string, unknown> }).args;
+  const ctx = { signal: new AbortController().signal } as never;
+
+  before(async () => {
+    web = await site();
+    fs.mkdirSync(work, { recursive: true });
+  });
+  after(async () => {
+    await mod.dispose?.();
+    await web?.close();
+  });
+
+  test("its tools, how they are approved, and its guide", () => {
+    assert.deepEqual(mod.tools!().map((item) => item.name), [...BROWSER_TOOLS]);
+    const approvals = Object.fromEntries(mod.tools!().map((item) => [item.name, item.approval]));
+    assert.deepEqual(approvals, {
+      browser_navigate: "review", browser_snapshot: "never", browser_click: "review", browser_type: "review", browser_select: "review",
+      browser_scroll: "never", browser_press: "review", browser_screenshot: "never", browser_tabs: "never",
+    });
+    const sections = mod.promptSections!() as Record<string, string>;
+    assert.match(sections.capydesk_browser, /prefer these tools over screenshots/);
+    assert.match(sections.capydesk_browser, /saved in downloads\//);
+  });
+
+  test("URLs are completed or refused before anyone is asked", async () => {
+    const bare = call("browser_navigate", { url: "example.com/docs" });
+    assert.equal(await mod.beforeToolCall!(bare, ctx), undefined);
+    assert.equal(argsOf(bare).url, "https://example.com/docs");
+    assert.match((await mod.beforeToolCall!(call("browser_navigate", { url: "file:///etc/passwd" }), ctx))!.reason, /file: URLs can't be opened/);
+    assert.match((await mod.beforeToolCall!(call("browser_navigate", {}), ctx))!.reason, /Give a url/);
+    // Not running yet: a ref can't name anything.
+    assert.match((await mod.beforeToolCall!(call("browser_click", { ref: "e1" }), ctx))!.reason, /browser is not open/);
+    assert.equal(await mod.beforeToolCall!(call("read", { path: "x" }), ctx), undefined, "other tools are not its business");
+  });
+
+  test("a ref is named for the approval, and a click reports its element", { timeout: 60_000 }, async () => {
+    const opened = await tool("browser_navigate").execute("c1", { url: `${web.url}/` }, ctx);
+    const text = (opened.content[0] as { text: string }).text;
+    const ref = refOf(text, /button "Change text" \[(e\d+)\]/);
+    const click = call("browser_click", { ref });
+    assert.equal(await mod.beforeToolCall!(click, ctx), undefined);
+    assert.equal(argsOf(click).target, 'button "Change text"');
+    const link = call("browser_click", { ref: refOf(text, /\[second page\]\((e\d+)\)/) });
+    await mod.beforeToolCall!(link, ctx);
+    assert.match(String(argsOf(link).target), /^link "second page" \(http:\/\/127\.0\.0\.1:\d+\/second\)$/, "a link shows where it goes");
+    assert.match((await mod.beforeToolCall!(call("browser_type", { ref: "e999", text: "x" }), ctx))!.reason, /not on the current page/);
+    const result = await tool("browser_click").execute("c1", { ref }, ctx);
+    assert.deepEqual(result.details, { target: 'button "Change text"' });
+    const shot = await tool("browser_screenshot").execute("c1", {}, ctx);
+    assert.equal(shot.content[1].type, "image");
+    // Headless: no window, so nothing to tell the desktop about.
+    assert.deepEqual(requests, []);
   });
 });

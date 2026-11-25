@@ -4,7 +4,8 @@
  * AgentRegistry, CapySpark process and model gateway, with scripts/mock-llm.mjs
  * as the agents' "real" model (it does the model test's task like a real one).
  * Agents without a desktop, so it runs on any machine; bash passes only where tmux
- * is installed (and the sandbox checks only where bubblewrap works).
+ * is installed (and the sandbox checks only where bubblewrap works), the browser
+ * tools run (headless) only where a Chrome or Chromium is installed.
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -22,6 +23,7 @@ import type { AgentTestReport, TestCheck } from "../lib/agent/agent-test-shared"
 import type { AgentClient } from "../lib/agent/bridge";
 import { SELF_TEST_MODEL } from "../lib/agent/capyspark-protocol";
 import { testPaths } from "../lib/agent/profile";
+import { findBrowser } from "../lib/desktop/browser";
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
 import { sandboxAvailable } from "../lib/workspace/sandbox";
@@ -29,6 +31,8 @@ import { sandboxAvailable } from "../lib/workspace/sandbox";
 type Json = Record<string, unknown>;
 const GiB = 1024 ** 3;
 const hasTmux = spawnSync("tmux", ["-V"]).status === 0;
+const browser = findBrowser();
+const BROWSER_CHECKS = ["navigate", "snapshot", "click", "type", "press", "select", "scroll", "screenshot", "tabs"].map((name) => `tool:browser_${name}`);
 
 // --- the scripted model ------------------------------------------------------------------------
 
@@ -200,6 +204,14 @@ test("a full test of an agent without a desktop: every tool, then its own model 
     assert.match(checks.terminal.detail ?? "", /tmux/);
     assert.equal(status["tool:bash"], "fail");
   }
+  // The browser tools, against the test's own page, when a browser is installed.
+  if (browser && !browser.snap) {
+    assert.equal(status.browser, "pass", checks.browser?.detail);
+    for (const name of BROWSER_CHECKS) assert.equal(status[name], "pass", `${name}: ${checks[name]?.detail}`);
+  } else {
+    assert.equal(status.browser, "warn");
+    for (const name of BROWSER_CHECKS) assert.equal(status[name], undefined, name);
+  }
   // The MCP server's tools, listed once it connected for the first run (and not called).
   assert.match(checks["tool:mcp"].detail ?? "", /^4 个可用（mcp__fixture__echo/);
   // No desktop: no desktop tools at all.
@@ -235,6 +247,11 @@ test("a read-only agent: only read tools run, against files the test puts there"
   assert.equal(status["tool:read"], "pass");
   assert.equal(status["tool:read_document"], "pass", "the document the test put there is read");
   for (const name of ["tool:write", "tool:edit", "tool:bash", "tool:create_document", "tool:edit_document", "tool:edit_spreadsheet", "boundary", "model:reply"]) assert.equal(status[name], undefined, name);
+  // Reading the web: pages opened, read, scrolled and seen; nothing clicked or typed.
+  if (browser) {
+    for (const name of ["tool:browser_navigate", "tool:browser_snapshot", "tool:browser_scroll", "tool:browser_screenshot", "tool:browser_tabs"]) assert.equal(status[name], "pass", name);
+    for (const name of ["tool:browser_click", "tool:browser_type", "tool:browser_press", "tool:browser_select"]) assert.equal(status[name], undefined, name);
+  }
   assert.ok(byId(report).capabilities.detail?.includes("read"));
 });
 
