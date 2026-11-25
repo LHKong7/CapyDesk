@@ -35,6 +35,7 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 | | 工作区 | 每个工作区的文件夹存在，可写的确实可写 |
 | | 技能 | 选的技能都在技能库里 |
 | | 桌面 | Xvfb、x11vnc、xdotool、ImageMagick 和一个桌面会话都已安装 |
+| | 浏览器 | 有浏览器工具的 agent：找到的 Chrome / Chromium（没有时为「注意」，snap 版本也提示） |
 | | 沙箱 | 有边界的 agent：bubblewrap 能否运行 |
 | | MCP · 名称 | 对 agent 用到的每个 MCP 服务器真连一次，列出工具数 |
 | 运行环境 | 启动 Agent 进程 | CapySpark 进程（和它的桌面）真的启动 |
@@ -47,6 +48,7 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 | | 工作区边界 | 有边界时：往状态目录写文件会被拒绝 |
 | | screenshot、move_mouse、wait | 真的截图（结果里要有图片）、把鼠标移到左上角、等待 |
 | | 其他桌面操作 | 点击、输入、按键、滚动、拖动、打开应用**只列出不执行**，它们会真的操作桌面 |
+| | browser_navigate、browser_snapshot、browser_click、browser_type、browser_press、browser_select、browser_scroll、browser_screenshot、browser_tabs | agent 有的每个浏览器工具都真的执行：在测试副本自己的浏览器里打开测试服务的一个本机网页（127.0.0.1），读到口令和元素编号，点按钮后文字变化，输入、按键、选择后的值正确，能滚动、截图、列出标签页。输入只送到这个网页，不碰桌面的鼠标键盘 |
 | | MCP 工具 | 列出数量，不调用（可能有副作用） |
 | 模型实测（可选） | 切换到 agent 的模型 | 新会话里换成 agent 自己的模型 |
 | | 模型回复 / 调用工具 / 完成任务 | 让模型在工作目录创建一个含随机口令的文件、读回并只回复口令；核对文件和回答。只读 agent 改为读一个文件、没有文件工具的只回复口令 |
@@ -97,7 +99,7 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 
 对这些文件用 `read` 或 `write` 会被拦下，提示改用文档工具。
 
-工具组合：「完整」（全部）、「终端和文件」（read、bash、edit、write 和文档工具）、「只读」（read、grep、find、ls、screenshot、read_document），或自定义勾选。
+工具组合：「完整」（全部）、「终端和文件」（read、bash、edit、write、文档工具和浏览器工具）、「只读」（read、grep、find、ls、screenshot、read_document，以及只看不动的浏览器工具 browser_navigate、browser_snapshot、browser_scroll、browser_screenshot、browser_tabs），或自定义勾选。
 
 ### 3. 操作图形桌面
 
@@ -112,7 +114,22 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 
 桌面有三种：**共享桌面**（多个 agent 轮流使用鼠标键盘；别人动过桌面后必须先重新截图才能操作）、**独占桌面**（agent 自己的 1280×800 桌面，可同时工作）、**无桌面**（只用终端和文件）。你可以随时**接管**桌面，交还时 agent 会先截图再继续。浏览器里会标出哪个窗口属于哪个 agent、它正在点哪里。
 
-### 4. 安全
+### 4. 浏览网页
+
+装了 Chrome 或 Chromium（`scripts/install-ubuntu-deps.sh --chrome`，或用 `CAPYDESK_BROWSER` 指定）时，每个 agent 都有自己的浏览器，通过 Chrome DevTools Protocol 驱动（`capyspark/modules/browser.ts`、`capyspark/browser/`）：有桌面的 agent 浏览器窗口显示在它的桌面上，没有桌面的用无窗口浏览器。比截图加点击坐标快、省 token，也不需要轮到桌面使用权。
+
+| 工具 | 能做什么 |
+|---|---|
+| `browser_navigate` | 打开网址（只允许 http、https 和 about:blank；不能打开本地文件、浏览器内部页面和 CapyDesk 自己的界面），或后退、前进、刷新；等网页加载完，返回网页文字 |
+| `browser_snapshot` | 把当前网页读成文字：标题（`#`）、段落、列表、表格，链接写成 `[文字](e5)`，按钮、输入框等写成 `button "Search" [e9]`，带当前的值和状态；包括开放的 shadow DOM 和同源 iframe，不显示隐藏的内容；长网页分段读（`offset`），`links=true` 显示链接地址，`wait_for` 等某段文字出现 |
+| `browser_click` / `browser_type` / `browser_select` / `browser_press` | 按元素编号点击、输入（默认替换原内容，`submit` 后按回车）、选下拉选项、按键；返回网页上变化的行，跳转后返回新网页；被遮挡的元素不会点，并说明被什么挡住 |
+| `browser_scroll` | 按屏滚动，或把某个元素滚到可见处（加载更多内容、截图之前用） |
+| `browser_screenshot` | 浏览器当前可见部分的截图（需要模型支持图片） |
+| `browser_tabs` | 列出、切换、新建、关闭标签页；网页打开的新标签页会自动切过去 |
+
+每个 agent 的浏览器有自己的配置目录（cookie 和登录状态在对话之间保留），下载的文件保存在主工作区的 `downloads/`（主工作区只读时不允许下载）。打开网页、点击、输入、选择和按键按审批模式审批，审批卡片会写出操作的是哪个元素。限制：不能上传文件；JavaScript 弹窗自动处理（提示框接受，确认框取消，结果里会说明）；跨站 iframe 的内容读不到；只能选原生的 `<select>` 下拉框，其他下拉菜单要点开再点选项。
+
+### 5. 安全
 
 | 能力 | 说明 |
 |---|---|
@@ -123,7 +140,7 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 | 写冲突保护 | 两个 agent 改同一个文件时，后写的那个必须先重新读 |
 | 访问控制 | WebSocket 和 API 检查 Origin 与 Host（防跨站劫持和 DNS 重绑定）；技能不能预先批准工具 |
 
-### 5. 工作区、文件和版本
+### 6. 工作区、文件和版本
 
 - **工作区**：每个新 agent 有自己的工作区（`.capydesk/workspaces/<id>/files/`）；也可以关联已有文件夹，给 agent 额外的只读或可写工作区，多个 agent 共用一个。
 - **文件面板**：浏览、预览文本 / Markdown / 图片 / Word / Excel / PowerPoint（文字和表格）/ PDF，拖入上传，下载，新建文件夹、重命名、删除到回收站；显示每个文件最后是谁改的。
@@ -131,14 +148,14 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 - **聊天附件**：在聊天或群聊的输入框里添加文件（按钮、粘贴或拖进来）：图片直接给模型看，其他文件上传到工作目录的 `uploads/`（同名文件不覆盖），消息里写明路径，显示为可以点开的文件。
 - **版本**：每一轮运行改的文件成为一个版本（独立的 git 历史，不碰你的 `.git`）；聊天里可以「撤销这一轮的修改」，撤销前列出之后谁还改过这些文件；单个文件可以回到旧版本；默认保留 30 天。
 
-### 6. 技能、提示模板、上下文和 MCP
+### 7. 技能、提示模板、上下文和 MCP
 
 - **技能库**：在编辑器里写或上传 `.zip`，在 agent 设置里勾选；模型按需读取，或用 `/skill:名称` 直接调用。
 - **提示模板**：CapySpark 目录 `prompts/*.md`，用 `/名称 参数` 展开（支持 `$1`、`$@` 等）。
 - **上下文文件**：工作目录的 `AGENTS.md` / `CLAUDE.md`，以及 CapySpark 目录的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`。
 - **MCP**：`mcp.json` 里的 stdio 和 HTTP 服务器，支持 OAuth 登录；工具可以直接提供、通过 `tool_search` 延迟加载或隐藏；可以按 agent 选用哪些服务器；stdio 服务器在沙箱里运行。
 
-### 7. 多个 agent 一起工作
+### 8. 多个 agent 一起工作
 
 - **自定义 agent**：从模板创建（桌面助手、网页研究员、开发者、只读顾问、空白），各有自己的对话、模型、审批模式、指令、工具、桌面、技能和工作区；可以复制、删除。
 - **并行和资源**：同时运行的 agent 数量按内存决定（2 GiB 机器 5 个），满了会先停最久没动的空闲 agent；空闲 10 或 30 分钟自动停止，下次发消息接着之前的对话。
@@ -203,6 +220,12 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 
 - **机器忙时启动会卡很久。** 第一次批量测试时，「顾问」的进程 60 秒内没有就绪（`CapySpark did not start in time`），整个启动步骤用了 936 秒才结束；当时这台 Mac 的交换区用了 10.8 GB（共 16 GB 内存），重跑一次 2.2 秒就通过了。启动超时之后还拖了十几分钟，可能是因为 `JsonlProcess.stop()`（`lib/agent/agent-process.ts`）发出 SIGKILL 之后，会一直等到子进程的管道关闭才返回，没有时间上限；这一点没有确认。测试功能现在给启动设了 150 秒、给停止设了 15 秒的上限，不会再被卡住；运行时本身没有改。
 - **MCP 工具在第一次运行前不出现。** stdio 服务器在第一次运行时才连接，所以进程刚启动时报告的工具清单里没有 MCP 工具。测试已经改为在工具实测之后重新读取清单；聊天里看到的行为没有变化。
+
+### 浏览器工具（2026-11-26，macOS 本机，Chrome 158）
+
+- `scripts/test-capyspark-browser.ts`（属于 `npm run test:capyspark`）39 项全部通过，其中浏览器部分真的启动了无窗口的 Google Chrome，对一个本机测试网站完成了打开、读取（shadow DOM、iframe、隐藏内容）、点击、被遮挡元素的拒绝、样式化单选框、确认框、表单输入和提交、过期编号的拒绝、新标签页、滚动、截图、长网页分段、下载、浏览器被杀后重启、WebSocket 连接方式，以及审批前对网址和元素的检查。
+- `scripts/test-agent-test.ts`：完整 agent 的测试里 9 个浏览器工具全部「通过」，只读 agent 的 5 个只看不动的浏览器工具「通过」，点击、输入等没有出现。
+- 没有在 Linux 上跑：浏览器窗口显示在 Xvfb 桌面上、窗口归属标记、共享桌面上启动前等桌面使用权，这些只在 Ubuntu 上才会发生，这次没有验证。
 
 ### 没有覆盖到的
 
