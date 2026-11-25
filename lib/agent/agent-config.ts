@@ -38,6 +38,16 @@ export const AGENT_COLORS = [
 export const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
 /** CapySpark's document tools (capyspark/modules/documents.ts): Word, Excel, PowerPoint and PDF files. */
 export const DOCUMENT_TOOLS = ["read_document", "edit_document", "edit_spreadsheet", "create_document"] as const;
+/**
+ * CapySpark's browser tools (capyspark/modules/browser.ts): the agent's own Chrome over the
+ * DevTools protocol, visible on its desktop or headless; offered when a Chrome or Chromium is installed.
+ */
+export const BROWSER_TOOLS = [
+  "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_select",
+  "browser_scroll", "browser_press", "browser_screenshot", "browser_tabs",
+] as const;
+/** The browser tools that only look (or go to a page): the read-only preset's. */
+export const BROWSER_READ_TOOLS = ["browser_navigate", "browser_snapshot", "browser_scroll", "browser_screenshot", "browser_tabs"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
