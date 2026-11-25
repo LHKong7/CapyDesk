@@ -7,7 +7,8 @@
  *   /websockify  bridges the browser's noVNC client to the desktop's x11vnc
  *   /agent       connects the chat UI to the agents (lib/agent/registry.ts)
  *
- * and serves shared run reports (/share/<id>, lib/report/shares.ts) itself.
+ * and serves shared run reports (/share/<id>, lib/report/shares.ts) and task
+ * webhooks (POST /api/hooks/<task id>, lib/tasks/webhook.ts) itself.
  *
  * With CAPYDESK_ACCESS_CODE set, every request first passes the access guard
  * (lib/auth/access.ts, docs/remote-access.md): no session, no page, API,
@@ -26,6 +27,7 @@ import { resolveStateDir } from "./lib/desktop/config";
 import { getDesktopStatus, startDesktop } from "./lib/desktop/manager";
 import { allowedHostsFromEnv, allowedOriginsFromEnv } from "./lib/desktop/origin";
 import { createVncProxy } from "./lib/desktop/vnc-proxy";
+import { handleWebhook } from "./lib/tasks/webhook";
 
 const dev = process.env.NODE_ENV !== "production";
 const port = Number(process.env.PORT ?? 3000);
@@ -56,6 +58,8 @@ async function main() {
     if (media.handle(req, res)) return;
     // Shared run reports: public by design (the id is the secret), read-only, no scripts.
     if (agents.shares.handle(req, res)) return;
+    // Task webhooks: the task's token is checked instead of a session (lib/tasks/webhook.ts).
+    if (handleWebhook(req, res, agents.tasks, (request) => access.allowsSecret(request))) return;
     handle(req, res).catch((err) => {
       console.error(err);
       res.statusCode = 500;

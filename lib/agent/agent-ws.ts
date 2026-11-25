@@ -25,6 +25,7 @@ import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 import { isDay } from "../usage/usage-config";
+import { isTaskId } from "../tasks/task-config";
 
 // Room for pasted screenshots and file uploads (25 MiB, base64-encoded).
 const MAX_MESSAGE_BYTES = 36 * 1024 * 1024;
@@ -105,6 +106,22 @@ export function parseClientMessage(raw: string): ClientMessage | null {
           return sessionId ? { type: data.type, ...base, sessionId } : null;
       }
     }
+    case "create_task":
+      return isRequestId(data.requestId) && isObject(data.task)
+        ? { type: "create_task", requestId: data.requestId as string, task: data.task as never }
+        : null;
+    case "update_task":
+      return isRequestId(data.requestId) && isTaskId(data.taskId) && isObject(data.task)
+        ? { type: "update_task", requestId: data.requestId as string, taskId: data.taskId, task: data.task as never }
+        : null;
+    case "delete_task":
+    case "run_task":
+    case "stop_task":
+    case "task_runs":
+    case "regenerate_task_token":
+      return isRequestId(data.requestId) && isTaskId(data.taskId)
+        ? { type: data.type, requestId: data.requestId as string, taskId: data.taskId }
+        : null;
     case "run_report":
     case "export_run_report":
     case "share_run_report": {

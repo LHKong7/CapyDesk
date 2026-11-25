@@ -19,8 +19,9 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { ReportRequest, SessionRequest } from "@/lib/agent/protocol";
+import type { ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
+import type { TaskSummary } from "@/lib/tasks/task-config";
 import { DEFAULT_VOICE, type VoiceSettings } from "@/lib/agent/voice";
 import type { ImageContent } from "@earendil-works/pi-ai";
 
@@ -37,6 +38,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "usage_report" }>
   | SessionRequest
   | ReportRequest
+  | TaskRequest
   | WorkspaceRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
@@ -96,6 +98,8 @@ export interface AgentsConnection {
   fileTicks: Record<string, number>;
   /** Every group's summary. */
   groups: GroupSummary[];
+  /** Every scheduled task's summary. */
+  tasks: TaskSummary[];
   /** The group open in this tab, if any. */
   group: GroupView | null;
   /** Open a group (null: close it). */
@@ -159,6 +163,7 @@ export function useAgents(): AgentsConnection {
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
   const [fileTicks, setFileTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
+  const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [group, setGroup] = useState<GroupView | null>(null);
   const [agentTests, setAgentTests] = useState<Record<string, AgentTestReport>>({});
   const groupRef = useRef<string | null>(null);
@@ -304,6 +309,9 @@ export function useAgents(): AgentsConnection {
                 /* a convenience only */
               }
             }
+            return;
+          case "tasks":
+            setTasks(message.tasks);
             return;
           case "group_snapshot":
             if (message.groupId !== groupRef.current) return;
@@ -498,6 +506,7 @@ export function useAgents(): AgentsConnection {
     voice,
     fileTicks,
     groups,
+    tasks,
     group,
     openGroup,
     postToGroup,
