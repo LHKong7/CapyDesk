@@ -59,6 +59,8 @@ import {
   type AgentSummary,
   type ClientMessage,
   type LaterChange,
+  type ReportRequest,
+  type ReportTarget,
   type ServerMessage,
   type SessionRequest,
   type SkillSummary,
@@ -97,6 +99,11 @@ import {
 import { notesTemplate } from "../group/prompt";
 import { isNewMemberId } from "../group/templates";
 import { UsageLedger } from "../usage/ledger";
+import { buildRunReport, urlProjector } from "../report/build";
+import { renderReportHtml, renderReportMarkdown } from "../report/render";
+import type { RunReportData, RunSelector } from "../report/report-config";
+import { ShareStore } from "../report/shares";
+import { findSession, listSessions } from "./session-list";
 import {
   budgetExceeded,
   budgetRemainder,
@@ -174,6 +181,8 @@ export class AgentRegistry implements AgentHub {
   private readonly testReports = new Map<string, AgentTestReport>();
   /** Every model reply's usage, by day, agent and model (the usage page, budgets). */
   readonly usage: UsageLedger;
+  /** Run reports shared as read-only pages (`/share/<id>`). */
+  readonly shares: ShareStore;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -205,6 +214,7 @@ export class AgentRegistry implements AgentHub {
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
     this.usage = new UsageLedger(this.stateDir, this.log);
+    this.shares = new ShareStore(this.stateDir);
     this.gateway = new ModelGateway({ stateDir: this.stateDir, capySparkDir: capySparkDir(this.stateDir), version: appVersion(), log: this.log });
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
@@ -740,6 +750,18 @@ export class AgentRegistry implements AgentHub {
       case "delete_session": {
         try {
           client?.send({ type: "reply", requestId: message.requestId, data: await this.sessionRequest(message) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "run_report":
+      case "export_run_report":
+      case "share_run_report":
+      case "list_shares":
+      case "delete_share": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.reportRequest(message) });
         } catch (error) {
           client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
         }
@@ -1632,6 +1654,71 @@ export class AgentRegistry implements AgentHub {
       case "delete_session":
         await bridge.deleteSession(message.sessionId);
         return {};
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Run reports
+  // -------------------------------------------------------------------------
+
+  /** The session file and run a report is about, and whose run it is. */
+  private async reportSource(target: ReportTarget): Promise<{ file: string; selector: RunSelector; agent: { id: string; name: string }; task?: RunReportData["task"] }> {
+    if ("taskId" in target) return this.taskReportSource(target.taskId, target.runId);
+    const bridge = this.bridges.get(target.agentId);
+    if (!bridge) throw new Error("这个 agent 已不存在。");
+    const dir = bridge.sessionDirectory();
+    let file: string | null | undefined = target.sessionId ? await findSession(dir, target.sessionId) : bridge.currentSessionFile;
+    if (!file && !target.sessionId) {
+      const [latest] = await listSessions(dir);
+      file = latest ? await findSession(dir, latest.id) : null;
+    }
+    if (!file || !fs.existsSync(file)) throw new Error("这个会话还没有记录。");
+    const agent = bridge.group
+      ? { id: bridge.group.agentId, name: `${bridge.profile.name} · 群「${bridge.group.name}」` }
+      : { id: bridge.id, name: bridge.profile.name };
+    return { file, selector: target.entryId ? { entryId: target.entryId } : {}, agent };
+  }
+
+  /** Overridden once scheduled tasks exist. */
+  protected async taskReportSource(_taskId: string, _runId: string): Promise<{ file: string; selector: RunSelector; agent: { id: string; name: string }; task?: RunReportData["task"] }> {
+    void _taskId;
+    void _runId;
+    throw new Error("这次运行没有记录。");
+  }
+
+  private async report(target: ReportTarget, images: "url" | "data"): Promise<RunReportData> {
+    const source = await this.reportSource(target);
+    const data = await buildRunReport(source.file, source.selector, {
+      agent: source.agent,
+      images,
+      toUrl: urlProjector((message) => this.media.projectMessage(message)),
+      maxImages: images === "data" ? 60 : 200,
+    });
+    if (!data) throw new Error("找不到这一轮运行。");
+    return source.task ? { ...data, task: source.task } : data;
+  }
+
+  private async reportRequest(message: ReportRequest): Promise<unknown> {
+    switch (message.type) {
+      case "run_report":
+        return this.report(message.target, "url");
+      case "export_run_report": {
+        const data = await this.report(message.target, "data");
+        const html = message.format === "html";
+        const content = html ? renderReportHtml(data) : renderReportMarkdown(data);
+        const stamp = new Date(data.startedAt || Date.now());
+        const name = `运行报告-${data.agent.name.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40)}-${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, "0")}${String(stamp.getDate()).padStart(2, "0")}-${String(stamp.getHours()).padStart(2, "0")}${String(stamp.getMinutes()).padStart(2, "0")}.${html ? "html" : "md"}`;
+        return { name, mimeType: html ? "text/html" : "text/markdown", size: Buffer.byteLength(content), data: Buffer.from(content).toString("base64") };
+      }
+      case "share_run_report": {
+        const data = await this.report(message.target, "data");
+        return this.shares.create({ html: renderReportHtml(data), title: data.title, agentName: data.agent.name, days: message.days });
+      }
+      case "list_shares":
+        return { shares: this.shares.list() };
+      case "delete_share":
+        this.shares.delete(message.id);
+        return { shares: this.shares.list() };
     }
   }
 

@@ -94,7 +94,7 @@ test("after signing in, only paths on this server", () => {
   }
 });
 
-test("what the login page needs is public, nothing else", () => {
+test("what the login page needs (and shared reports) is public, nothing else", () => {
   const url = (value: string) => new URL(value, "http://h");
   for (const open of ["/login", "/login?next=%2F", "/favicon.ico", "/brand/capyspark-avatar.png", "/_next/static/chunks/a.js", "/_next/image?url=%2Fbrand%2Fcapyspark-avatar.png&w=96&q=75"]) {
     assert.ok(isPublicPath(url(open), false), open);
@@ -103,6 +103,9 @@ test("what the login page needs is public, nothing else", () => {
     assert.ok(!isPublicPath(url(closed), false), closed);
   }
   assert.ok(isPublicPath(url("/_next/webpack-hmr"), true), "hot reload in development");
+  // Shared run reports: public, the unguessable id being the permission (lib/report/shares.ts).
+  assert.ok(isPublicPath(url("/share/abcdefghijklmnopqrstuvwx"), false));
+  assert.ok(!isPublicPath(url("/sharex"), false));
 });
 
 test("attempts are limited per address (an IPv6 /64 counts as one) and in total", () => {

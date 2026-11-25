@@ -7,6 +7,8 @@
  *   /websockify  bridges the browser's noVNC client to the desktop's x11vnc
  *   /agent       connects the chat UI to the agents (lib/agent/registry.ts)
  *
+ * and serves shared run reports (/share/<id>, lib/report/shares.ts) itself.
+ *
  * With CAPYDESK_ACCESS_CODE set, every request first passes the access guard
  * (lib/auth/access.ts, docs/remote-access.md): no session, no page, API,
  * screenshot or WebSocket.
@@ -52,6 +54,8 @@ async function main() {
   const server = createServer((req, res) => {
     if (access.handleRequest(req, res)) return;
     if (media.handle(req, res)) return;
+    // Shared run reports: public by design (the id is the secret), read-only, no scripts.
+    if (agents.shares.handle(req, res)) return;
     handle(req, res).catch((err) => {
       console.error(err);
       res.statusCode = 500;

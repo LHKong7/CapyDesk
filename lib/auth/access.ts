@@ -151,6 +151,8 @@ export function isPublicPath(url: URL, dev: boolean): boolean {
   const { pathname } = url;
   if (pathname === LOGIN_PATH || pathname === "/favicon.ico") return true;
   if (pathname.startsWith("/brand/") || pathname.startsWith("/_next/static/")) return true;
+  // Shared run reports (lib/report/shares.ts): the unguessable id is the permission.
+  if (pathname.startsWith("/share/")) return true;
   if (pathname === "/_next/image") {
     try {
       const target = new URL(url.searchParams.get("url") ?? "", "http://capydesk.invalid");

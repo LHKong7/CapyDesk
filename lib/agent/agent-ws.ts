@@ -17,6 +17,7 @@ import {
   APPROVAL_MODES,
   type AgentCommand,
   type ClientMessage,
+  type ReportTarget,
   type ServerMessage,
   type WorkspaceRequest,
 } from "./protocol";
@@ -104,6 +105,27 @@ export function parseClientMessage(raw: string): ClientMessage | null {
           return sessionId ? { type: data.type, ...base, sessionId } : null;
       }
     }
+    case "run_report":
+    case "export_run_report":
+    case "share_run_report": {
+      if (!isRequestId(data.requestId)) return null;
+      const target = parseReportTarget(data.target);
+      if (!target) return null;
+      const base = { requestId: data.requestId as string, target };
+      if (data.type === "run_report") return { type: "run_report", ...base };
+      if (data.type === "export_run_report") {
+        return data.format === "html" || data.format === "markdown" ? { type: "export_run_report", ...base, format: data.format } : null;
+      }
+      return Number.isInteger(data.days) && (data.days as number) >= 1 && (data.days as number) <= 365
+        ? { type: "share_run_report", ...base, days: data.days as number }
+        : null;
+    }
+    case "list_shares":
+      return isRequestId(data.requestId) ? { type: "list_shares", requestId: data.requestId as string } : null;
+    case "delete_share":
+      return isRequestId(data.requestId) && typeof data.id === "string" && /^[A-Za-z0-9_-]{24}$/.test(data.id)
+        ? { type: "delete_share", requestId: data.requestId as string, id: data.id }
+        : null;
     case "usage_report":
       return isRequestId(data.requestId) && isDay(data.from) && isDay(data.to)
         ? { type: "usage_report", requestId: data.requestId as string, from: data.from, to: data.to }
@@ -254,6 +276,26 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   if (data.agentId !== undefined && !isTarget(data.agentId)) return null;
   const command = parseAgentCommand(data);
   return command && (data.agentId === undefined ? command : { ...command, agentId: data.agentId as string });
+}
+
+/** Which run a report is about: an agent's (instance's) session and entry, or a task's run. */
+function parseReportTarget(value: unknown): ReportTarget | null {
+  if (!isObject(value)) return null;
+  const uuid = (item: unknown) => typeof item === "string" && /^[0-9a-f-]{36}$/.test(item);
+  const entry = (item: unknown) => typeof item === "string" && item.length > 0 && item.length <= 128;
+  if (value.taskId !== undefined) {
+    return typeof value.taskId === "string" && /^[0-9a-f]{8}$/.test(value.taskId) && typeof value.runId === "string" && /^[0-9a-z-]{1,40}$/.test(value.runId)
+      ? { taskId: value.taskId, runId: value.runId }
+      : null;
+  }
+  if (!isTarget(value.agentId)) return null;
+  if (value.sessionId !== undefined && !uuid(value.sessionId)) return null;
+  if (value.entryId !== undefined && !entry(value.entryId)) return null;
+  return {
+    agentId: value.agentId,
+    ...(value.sessionId !== undefined ? { sessionId: value.sessionId as string } : {}),
+    ...(value.entryId !== undefined ? { entryId: value.entryId as string } : {}),
+  };
 }
 
 /** Pasted images: at most a few, of the types models accept. */

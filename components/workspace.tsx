@@ -26,6 +26,9 @@ import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
+import { RunReportDialog } from "@/components/reports/run-report-dialog";
+import { RunReportContext } from "@/components/reports/report-context";
+import type { ReportTarget } from "@/lib/agent/protocol";
 import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
@@ -44,6 +47,8 @@ export function Workspace() {
   const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
+  /** The run report shown, if any. */
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   /** In a group: the member whose work is open ("查看工作过程"), shown instead of the group chat. */
   const [memberView, setMemberView] = useState<string | null>(null);
   const groupSummary = hub.group ? hub.groups.find((item) => item.id === hub.group!.id) ?? null : null;
@@ -141,6 +146,7 @@ export function Workspace() {
       return { workspaceId: primary.id, path: relative };
     };
   }, [panelWorkspaces, hub.workspaces]);
+  const openReport = useCallback((entryId: string) => setReportTarget({ agentId: selectedId, entryId }), [selectedId]);
   const canOpenGroupFile = useCallback((path: string) => groupFile(path) !== null, [groupFile]);
   const openGroupFile = useCallback((path: string) => {
     const target = groupFile(path);
@@ -228,6 +234,7 @@ export function Workspace() {
     const member = summary?.group;
     chat = (
       <PathLabelContext.Provider value={pathLabel}>
+      <RunReportContext.Provider value={openReport}>
       <ChatPanel
         agent={agent}
         providers={hub}
@@ -266,6 +273,7 @@ export function Workspace() {
           </>
         }
       />
+      </RunReportContext.Provider>
       </PathLabelContext.Provider>
     );
   }
@@ -374,6 +382,9 @@ export function Workspace() {
           onOpened={agent.returnToLatest}
           onClose={() => setDialog(null)}
         />
+      )}
+      {reportTarget && (
+        <RunReportDialog request={hub.request} target={reportTarget} onClose={() => setReportTarget(null)} />
       )}
       {dialog === "usage" && (
         <UsageDialog

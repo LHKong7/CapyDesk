@@ -1,12 +1,14 @@
 "use client";
 
-import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, History, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, ClipboardList, History, Loader2, TriangleAlert } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 
 import type { HistoryView } from "@/lib/agent/history-controller";
 import type { ChatMessage, ContentBlock, ReviewRecord, TranscriptState } from "@/lib/agent/protocol";
 import type { StreamingToolCall } from "@/lib/agent/transcript";
 import { splitAttachments } from "@/lib/agent/attachments";
+
+import { RunReportContext } from "@/components/reports/report-context";
 
 import { AttachedFiles, FileLinkContext } from "./attachments";
 import { Markdown } from "./markdown";
@@ -236,10 +238,13 @@ function Message({
 }) {
   const blocks = blocksOf(message);
   const fileLinks = useContext(FileLinkContext);
+  const openReport = useContext(RunReportContext);
 
   if (message.role === "user") {
+    // Persisted messages (not live ones) start a run that has a report.
+    const reportId = openReport && message.id && !message.id.startsWith("live-") ? message.id : null;
     return (
-      <div className="flex justify-end">
+      <div className="group/user flex flex-col items-end gap-0.5">
         <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-sky-500/15 px-3.5 py-2.5 text-sm text-zinc-100">
           {blocks.map((block, i) =>
             block.type === "text" ? (
@@ -256,6 +261,15 @@ function Message({
             ) : null,
           )}
         </div>
+        {reportId && (
+          <button
+            type="button"
+            onClick={() => openReport!(reportId)}
+            className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-zinc-500 opacity-0 transition hover:text-sky-300 focus:opacity-100 group-hover/user:opacity-100"
+          >
+            <ClipboardList className="size-3" /> 运行报告
+          </button>
+        )}
       </div>
     );
   }

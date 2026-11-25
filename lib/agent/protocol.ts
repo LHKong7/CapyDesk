@@ -297,6 +297,7 @@ export type ClientMessage =
   /** Model usage between two local days (YYYY-MM-DD, inclusive). Reply `UsageReport` (lib/usage/usage-config.ts). */
   | { type: "usage_report"; requestId: string; from: string; to: string }
   | SessionRequest
+  | ReportRequest
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
@@ -472,6 +473,32 @@ export type SessionRequest =
 export const SESSION_REQUEST_TYPES = [
   "list_sessions", "search_sessions", "open_session", "rename_session", "delete_session",
 ] as const satisfies readonly SessionRequest["type"][];
+
+/**
+ * Which run a report is about: a run of an agent's conversation (the current
+ * one unless `sessionId`; the run `entryId` belongs to, else the latest), or
+ * a scheduled task's run.
+ */
+export type ReportTarget =
+  | { agentId: string; sessionId?: string; entryId?: string }
+  | { taskId: string; runId: string };
+
+/** Run reports and their share links (lib/report/). Each gets a `reply`. */
+export type ReportRequest =
+  /** Reply `RunReportData` (lib/report/report-config.ts), images as `/agent-images/` URLs. */
+  | { type: "run_report"; requestId: string; target: ReportTarget }
+  /** Reply `{ name, mimeType, data }` (base64), like download_file. */
+  | { type: "export_run_report"; requestId: string; target: ReportTarget; format: "html" | "markdown" }
+  /** A read-only page at `/share/<id>` for `days` days. Reply `ShareInfo`. */
+  | { type: "share_run_report"; requestId: string; target: ReportTarget; days: number }
+  /** Reply `{ shares: ShareInfo[] }`. */
+  | { type: "list_shares"; requestId: string }
+  /** Reply `{ shares: ShareInfo[] }`. */
+  | { type: "delete_share"; requestId: string; id: string };
+
+export const REPORT_REQUEST_TYPES = [
+  "run_report", "export_run_report", "share_run_report", "list_shares", "delete_share",
+] as const satisfies readonly ReportRequest["type"][];
 
 /** Workspace and file panel requests; each gets a `reply` with the same requestId. */
 export type WorkspaceRequest =
