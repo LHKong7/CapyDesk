@@ -131,6 +131,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | `abort` | | Cancels open host requests, aborts the run and waits until it settles |
 | `clear_queue` | | Drops queued steering and follow-ups |
 | `new_session` | | Aborts, clears the queue, starts a new session file |
+| `switch_session` | `sessionPath` | Aborts, clears the queue and continues another session file of the agent's session directory (pi's `switch_session`); refused for files elsewhere |
 | `set_model` | `provider`, `modelId` | Fails when unknown or without credentials; clamps the thinking level |
 | `set_thinking_level` | `level` | Clamped to what the model supports |
 | `compact` | `customInstructions?` | Aborts a run, then compacts now. Fails with pi's messages ("Nothing to compact (session too small)", "Already compacted", "Compaction cancelled"); `abort` cancels it, and a `prompt` meanwhile is refused |
@@ -287,6 +288,7 @@ Either way the current turn finishes first.
 
 - **`abort`**: aborts the run's controller and waits for it to settle.
 - **`new_session`**: aborts, clears the queue, creates a new session file and reloads (modules get `onSessionStart`).
+- **`switch_session`**: the conversation list's "open" (lib/agent/session-list.ts, `AgentBridge.openSession`): the file must be a `.jsonl` directly in `paths.sessionDir`; it aborts, clears the queue, opens the file (`SessionFile.open`) and reloads as `new_session` does. Opening the current file again changes nothing.
 - **`set_model` / `set_thinking_level`**: append `model_change` / `thinking_level_change` entries, so the session reopens with them. A new session records both at once.
 - **`compact`**: aborts a run, then compacts with optional instructions. While it runs, `abort` cancels it and a prompt is refused, as in pi.
 

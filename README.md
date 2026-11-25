@@ -156,6 +156,15 @@ In the chat you can:
   the screen before continuing.
 - Pick the **model** and the **approval mode**, start a **new conversation**,
   and manage **API keys**.
+- Open **earlier conversations** (the history button): they are listed
+  newest first, titled by their first message or a name you give, searchable
+  by what you and the agent said, and the agent continues an opened one with
+  its context.
+- Open the **run report** of any message you sent: every step with its
+  result, approval and screenshots, the files it wrote, time, tokens and
+  cost, and the answer. Export it as HTML or Markdown, or create a read-only
+  **share link** (`/share/<id>`, valid 1, 7 or 30 days, deletable; it needs
+  no sign-in, so send it only to people you trust).
 
 ### Agents and skills
 
@@ -280,6 +289,44 @@ the chat continues the latest one. **浏览历史** opens an older page; use **�
 and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
 message returns to the live conversation. Approvals remain available while
 reading history.
+
+### Scheduled tasks
+
+**定时任务** in the agent list lets an agent work while you are away. A task
+is a prompt for one agent, started:
+
+- on a **schedule** (five-field cron in the server's local time, e.g.
+  `0 9 * * 1-5`; runs missed while the server was down are not made up),
+- by a **webhook**: `POST /api/hooks/<task id>` with
+  `Authorization: Bearer <token>` (shown once, regenerable; only its hash is
+  stored). The body, up to 64 KiB, is given to the agent as data. With an
+  access code set, tokens are accepted only over HTTPS or from the machine,
+- when a **new file** lands in a workspace folder (each file once it has
+  stopped changing; files already there, and files the task itself wrote,
+  don't count),
+- or by hand.
+
+Each task runs in its own instance of the agent (the agent's model, tools,
+approval mode and budget; its own conversations and terminal), one run at a
+time with a short queue. When nobody is watching, approvals are refused and
+recorded with the run (or, if you choose, wait in the inbox). Every run is
+recorded with its status, summary and usage, and opens as a run report.
+
+```bash
+curl -X POST http://127.0.0.1:3000/api/hooks/<task id> \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"ticket": 42}'
+```
+
+### Usage and budgets
+
+**用量** in the agent list shows what the models used: totals, a daily chart
+and breakdowns by agent, model and source (chat, group, task, test), from
+every reply's usage (kept in `.capydesk/usage/`). In an agent's advanced
+settings you can give it a daily and monthly budget in dollars and/or
+tokens, over all its work: once a limit is used up it starts nothing new,
+and a run ends after the turn that uses up what was left. Models without
+prices (local ones) count tokens only.
 
 ### Testing an agent
 
@@ -467,6 +514,10 @@ Built-in protections:
 - With `CAPYDESK_ACCESS_CODE` set, nothing is served without a signed
   session cookie (HttpOnly, SameSite=Lax, Secure over HTTPS), and pages can't
   be framed by other sites. A WebSocket is closed when its session ends.
+  Two paths carry their own permission instead: shared run reports
+  (`/share/<id>`, an unguessable id; static pages that run no scripts and
+  expire) and task webhooks (`POST /api/hooks/<task id>` with the task's
+  token, accepted only over HTTPS or from the machine).
 
 - x11vnc only listens on 127.0.0.1. The browser reaches it only through the
   `/websockify` bridge.
