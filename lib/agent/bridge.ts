@@ -69,6 +69,7 @@ import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { AdmitCancelled } from "../system/memory";
+import { amountOf, type UsageAmount } from "../usage/usage-config";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -120,6 +121,21 @@ interface BridgeOptions {
   gateway?: ModelGateway;
   /** An agent test's instance (lib/agent/agent-test.ts): its process also offers the scripted test model. */
   selfTest?: boolean;
+  /** A model reply ended: what it used (for the usage ledger). */
+  onUsage?: (usage: { provider: string; model: string; amount: UsageAmount }) => void;
+  /**
+   * The agent's own budget (profile.budget) as it stands now: what is left for
+   * a run starting now, or why none may start. Checked before every prompt.
+   */
+  agentBudget?: () => AgentBudgetCheck;
+}
+
+/** What is left of an agent's budget (lib/usage/usage-config.ts). */
+export interface AgentBudgetCheck {
+  /** Why no run may start now (a limit is used up). */
+  exceeded: string | null;
+  /** The most a run may use; null without limits. */
+  remainder: RunBudget | null;
 }
 
 export interface BridgeGroup {
@@ -146,6 +162,10 @@ export class AgentBridge {
   private readonly onCredentialsSaved?: () => void | Promise<void>;
   private readonly gateway?: ModelGateway;
   private readonly selfTest: boolean;
+  private readonly onUsage?: BridgeOptions["onUsage"];
+  private readonly agentBudget?: () => AgentBudgetCheck;
+  /** The latest run was limited by the agent's own budget (not a group round's): say so if it stops for it. */
+  private budgetFromAgent = false;
   /** This agent's token at the model gateway (CapySpark), revoked when the process ends. */
   private gatewayToken: string | null = null;
   private _group: BridgeGroup | undefined;
@@ -194,6 +214,8 @@ export class AgentBridge {
     this.onCredentialsSaved = options.onCredentialsSaved;
     this.gateway = options.gateway;
     this.selfTest = options.selfTest === true;
+    this.onUsage = options.onUsage;
+    this.agentBudget = options.agentBudget;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -744,6 +766,7 @@ export class AgentBridge {
       }
     }
     if (uiEvent) this.transcript = applyEvent(this.transcript, uiEvent);
+    if (type === "message_end") this.reportUsage(event.message as Json | undefined);
 
     switch (type) {
       case "agent_start":
@@ -795,9 +818,12 @@ export class AgentBridge {
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
       this.onRunEnded?.();
-      if ((event.report as RunReport | undefined)?.stopReason === "max_turns") {
+      const stopReason = (event.report as RunReport | undefined)?.stopReason;
+      if (stopReason === "max_turns") {
         const limit = this.profile.limits?.maxTurnsPerRun;
         this.notify("warning", `已达到每次运行最多 ${limit ?? ""} 轮的上限，Agent 先停下了。发一句“继续”可以让它接着做。`);
+      } else if (stopReason === "budget" && this.budgetFromAgent) {
+        this.notify("warning", `${this.agentBudget?.().exceeded ?? "这个 Agent 的用量预算快用完了"}，Agent 先停下了。可以在 Agent 设置里调整预算。`);
       }
       this.reportSettled(Boolean(event.aborted));
       if (this.meta.pendingRestart) {
@@ -843,8 +869,9 @@ export class AgentBridge {
    * session (as context, or asking it to answer: `inject`), then the user's
    * own message follows as a real prompt, after any current work.
    */
-  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget, current: () => boolean = () => true) {
+  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, roundBudget?: RunBudget, current: () => boolean = () => true) {
     this.lastActiveAt = Date.now();
+    const budget = this.runBudget(roundBudget);
     const agent = await this.ensureStarted();
     // The group may have been stopped (or this member removed) while it started: nothing to deliver then.
     if (!current()) return;
@@ -865,9 +892,10 @@ export class AgentBridge {
    * A user prompt: steered into or queued after current work (`behavior`).
    * A budget (a group round's remainder) only reaches CapySpark; agent has none.
    */
-  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", budget?: RunBudget) {
+  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", roundBudget?: RunBudget) {
     const text = rawText.trim();
     if (!text && !images?.length) return;
+    const budget = this.runBudget(roundBudget);
     const agent = await this.ensureStarted();
     if (this.meta.userControl) {
       this.interruptedByTakeOver = false;
@@ -888,6 +916,41 @@ export class AgentBridge {
       && this.settledRuns === settled && this.meta.status !== "running") {
       this.setMeta({ status: "running" });
       this.onRunStarted?.();
+    }
+  }
+
+  /**
+   * The budget for a run starting now: a group round's remainder and the
+   * agent's own, whichever is smaller. Throws when the agent's budget is used up.
+   */
+  private runBudget(roundBudget?: RunBudget): RunBudget | undefined {
+    const check = this.agentBudget?.();
+    if (check?.exceeded) throw new Error(`${check.exceeded}，暂时不能开始新的工作。可以在 Agent 设置里调整预算。`);
+    const own = check?.remainder ?? null;
+    const merged: RunBudget = { ...roundBudget };
+    let fromAgent = false;
+    if (own?.maxCost !== undefined && (merged.maxCost === undefined || own.maxCost < merged.maxCost)) {
+      merged.maxCost = own.maxCost;
+      fromAgent = true;
+    }
+    if (own?.maxTokens !== undefined && (merged.maxTokens === undefined || own.maxTokens < merged.maxTokens)) {
+      merged.maxTokens = own.maxTokens;
+      fromAgent = true;
+    }
+    // Queued messages join the current run, which keeps the budget it started with.
+    if (this.meta.status !== "running") this.budgetFromAgent = fromAgent;
+    return merged.maxCost === undefined && merged.maxTokens === undefined ? undefined : merged;
+  }
+
+  /** An assistant message ended: count what it used. */
+  private reportUsage(message: Json | undefined) {
+    if (!this.onUsage || message?.role !== "assistant") return;
+    const amount = amountOf(message.usage);
+    if (!amount) return;
+    try {
+      this.onUsage({ provider: String(message.provider ?? "unknown"), model: String(message.model ?? "unknown"), amount });
+    } catch (error) {
+      this.log(`could not record usage: ${(error as Error).message}`);
     }
   }
 

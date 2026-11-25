@@ -33,6 +33,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "list_mcp_servers" | "save_mcp_server" | "mcp_login" | "mcp_logout" | "test_mcp_server" }>
   | Extract<ClientMessage, { type: "test_agent" }>
   | Extract<ClientMessage, { type: "get_voice" | "save_voice" | "transcribe" }>
+  | Extract<ClientMessage, { type: "usage_report" }>
   | WorkspaceRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */

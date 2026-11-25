@@ -4,6 +4,7 @@
  * Client-safe: imports only other client-safe modules.
  */
 import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type BoundaryMode } from "../workspace/workspace-config";
+import { normalizeBudget, type AgentBudget } from "../usage/usage-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -77,6 +78,12 @@ export interface AgentProfile {
   desktop?: { mode: DesktopMode };
   /** Limits for one run; unset means none (CapySpark only). */
   limits?: { maxTurnsPerRun?: number };
+  /**
+   * How much the agent may use per day and month, over all its work (chat,
+   * groups, scheduled tasks; lib/usage/usage-config.ts). Checked before each
+   * run, and a run ends after the turn that uses up what is left.
+   */
+  budget?: AgentBudget;
   /** The MCP servers (names in CapySpark's mcp.json) the agent uses; unset: every enabled one, empty: none (CapySpark only). */
   mcp?: { servers?: string[] };
   createdAt?: number;
@@ -252,6 +259,9 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
       profile.limits = { maxTurnsPerRun: turns as number };
     }
   }
+
+  const budget = normalizeBudget(input.budget);
+  if (budget) profile.budget = budget;
 
   if (input.mcp !== undefined && input.mcp !== null) {
     if (!isObject(input.mcp)) throw new Error("MCP 设置无效。");

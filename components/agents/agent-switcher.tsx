@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, ChevronDown, FolderTree, LogOut, Plus, Users } from "lucide-react";
+import { BarChart3, BookOpen, ChevronDown, FolderTree, LogOut, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
@@ -17,6 +17,7 @@ export function AgentSwitcher({
   onCreate,
   onOpenSkills,
   onOpenWorkspaces,
+  onOpenUsage,
   groups = [],
   selectedGroup,
   onSelectGroup,
@@ -29,6 +30,7 @@ export function AgentSwitcher({
   onCreate: () => void;
   onOpenSkills: () => void;
   onOpenWorkspaces: () => void;
+  onOpenUsage?: () => void;
   /** Groups appear in the same menu on narrow screens. */
   groups?: GroupSummary[];
   selectedGroup?: GroupSummary | null;
@@ -172,6 +174,19 @@ export function AgentSwitcher({
           >
             <FolderTree className="size-4" /> 工作区
           </button>
+          {onOpenUsage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenUsage();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+            >
+              <BarChart3 className="size-4" /> 用量
+            </button>
+          )}
           {onSignOut && (
             <button
               type="button"

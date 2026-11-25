@@ -22,6 +22,7 @@ import {
 import type { AgentUsage, McpServerList, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
 
 import { AgentAvatar } from "./agent-avatar";
 
@@ -65,6 +66,11 @@ function draftError(draft: Draft): string | null {
   if (draft.maxTurns.trim()) {
     const turns = Number(draft.maxTurns);
     if (!Number.isInteger(turns) || turns < 1 || turns > 10_000) return "每次运行最多轮数需为 1 到 10000 的整数。";
+  }
+  try {
+    draftBudget(draft);
+  } catch (error) {
+    return (error as Error).message;
   }
   return null;
 }
@@ -230,6 +236,24 @@ interface Draft {
   mcpServers: string[];
   /** Turns per run at most; "" for no limit. */
   maxTurns: string;
+  /** The usage budget's fields as typed; "" for no limit. */
+  budget: Record<(typeof BUDGET_FIELDS)[number], string>;
+}
+
+const BUDGET_LABELS: Record<(typeof BUDGET_FIELDS)[number], { label: string; placeholder: string; step: number }> = {
+  dailyCost: { label: "每天费用（美元）", placeholder: "不限", step: 0.01 },
+  monthlyCost: { label: "每月费用（美元）", placeholder: "不限", step: 0.01 },
+  dailyTokens: { label: "每天 token", placeholder: "不限", step: 1000 },
+  monthlyTokens: { label: "每月 token", placeholder: "不限", step: 1000 },
+};
+
+/** The draft's budget as a profile field (undefined: no limits); throws when a value is invalid. */
+function draftBudget(draft: Draft): AgentBudget | undefined {
+  const values = Object.fromEntries(BUDGET_FIELDS.map((field) => {
+    const text = draft.budget[field].trim();
+    return [field, text ? Number(text) : undefined];
+  }));
+  return normalizeBudget(values) ?? undefined;
 }
 
 function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
@@ -255,6 +279,7 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     mcpMode: !profile.mcp?.servers ? "all" : profile.mcp.servers.length ? "pick" : "none",
     mcpServers: profile.mcp?.servers ?? [],
     maxTurns: profile.limits?.maxTurnsPerRun ? String(profile.limits.maxTurnsPerRun) : "",
+    budget: Object.fromEntries(BUDGET_FIELDS.map((field) => [field, profile.budget?.[field] ? String(profile.budget[field]) : ""])) as Draft["budget"],
   };
 }
 
@@ -278,6 +303,7 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     allowedApps: draft.allowedApps.split(/[,，\s]+/).map((app) => app.trim()).filter(Boolean),
     mcp: draft.mcpMode === "all" ? undefined : { servers: draft.mcpMode === "none" ? [] : draft.mcpServers },
     limits: draft.maxTurns.trim() ? { maxTurnsPerRun: Number(draft.maxTurns) } : undefined,
+    budget: draftBudget(draft),
   };
 }
 
@@ -649,6 +675,27 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
             onChange={(on) => set("contextFiles", on)}
             label="读取工作区里的 AGENTS.md / CLAUDE.md"
           />
+          <Field
+            label="用量预算（留空不限）"
+            hint="按服务器的本地日期统计这个 agent 所有的工作（私聊、群组、定时任务）。用完后不再开始新的工作；正在进行的一次运行做完用到预算的那一轮就停下。模型没有价格时只能按 token 计。"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              {BUDGET_FIELDS.map((field) => (
+                <label key={field} className="space-y-1">
+                  <span className="block text-[11px] text-zinc-500">{BUDGET_LABELS[field].label}</span>
+                  <input
+                    type="number"
+                    className={inputClass}
+                    value={draft.budget[field]}
+                    min={0}
+                    step={BUDGET_LABELS[field].step}
+                    placeholder={BUDGET_LABELS[field].placeholder}
+                    onChange={(e) => set("budget", { ...draft.budget, [field]: e.target.value })}
+                  />
+                </label>
+              ))}
+            </div>
+          </Field>
           <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 CapySpark 运行时时生效）。">
             <input
               type="number"
@@ -676,6 +723,7 @@ export function AgentSettingsDialog({
   workspaces,
   sandbox,
   usage,
+  spent,
   onOpenSkills,
   onOpenWorkspaces,
   onSave,
@@ -695,6 +743,8 @@ export function AgentSettingsDialog({
   onOpenWorkspaces: () => void;
   /** Tokens and cost of its current conversation. */
   usage?: AgentUsage;
+  /** What it used today and this month (all its work), when known. */
+  spent?: { today: { tokens: number; cost: number }; month: { tokens: number; cost: number } } | null;
   onOpenSkills: () => void;
   onSave: (profile: AgentProfileInput) => void;
   onDuplicate: () => void;
@@ -758,6 +808,11 @@ export function AgentSettingsDialog({
       />
       {invalid && draft.name.trim() && <p className="text-xs text-amber-300">{invalid}</p>}
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}
+      {spent && (
+        <p className="text-xs text-zinc-500">
+          今天已用 {formatTokens(spent.today.tokens)} tokens · {formatCost(spent.today.cost)}；本月 {formatTokens(spent.month.tokens)} tokens · {formatCost(spent.month.cost)}
+        </p>
+      )}
       <p className="text-xs leading-relaxed text-zinc-500">
         修改指令、工具、桌面、工作区、边界、技能、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}

@@ -24,6 +24,8 @@ import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
+import { UsageDialog } from "@/components/usage/usage-dialog";
+import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
@@ -38,7 +40,7 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** In a group: the member whose work is open ("查看工作过程"), shown instead of the group chat. */
@@ -150,6 +152,7 @@ export function Workspace() {
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
   const { request } = hub;
+  const spent = useAgentSpent(request, dialog === "settings" ? profile?.id ?? null : null);
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
   const fileLinks = useMemo(() => ({ canOpen: canOpenGroupFile, open: openGroupFile }), [canOpenGroupFile, openGroupFile]);
   const voice = useMemo(() => ({
@@ -177,6 +180,7 @@ export function Workspace() {
       onCreate={() => setDialog("create")}
       onOpenSkills={() => setDialog("skills")}
       onOpenWorkspaces={() => setDialog("workspaces")}
+      onOpenUsage={() => setDialog("usage")}
       groups={hub.groups}
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
@@ -275,6 +279,7 @@ export function Workspace() {
           onCreate={() => setDialog("create")}
           onOpenSkills={() => setDialog("skills")}
           onOpenWorkspaces={() => setDialog("workspaces")}
+          onOpenUsage={() => setDialog("usage")}
           groups={hub.groups}
           selectedGroupId={hub.group?.id ?? null}
           unread={unread}
@@ -338,6 +343,7 @@ export function Workspace() {
           workspaces={hub.workspaces}
           sandbox={hub.sandbox}
           usage={summary?.usage}
+          spent={spent}
           onOpenSkills={() => setDialog("skills")}
           onOpenWorkspaces={() => setDialog("workspaces")}
           onSave={(input) => {
@@ -354,6 +360,17 @@ export function Workspace() {
           listMcpServers={listMcpServers}
           onTest={() => setDialog("test")}
           onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "usage" && (
+        <UsageDialog
+          request={hub.request}
+          onClose={() => setDialog(null)}
+          onEditAgent={(agentId) => {
+            if (!agents?.some((item) => item.id === agentId && !item.group)) return;
+            selectAgent(agentId);
+            setDialog("settings");
+          }}
         />
       )}
       {dialog === "test" && profile && !summary?.group && (
@@ -667,4 +684,34 @@ function desktopViewOf(desktopId: string, agents: AgentSummary[], windows: Deskt
     windows: tagged,
     chips,
   };
+}
+
+/** What an agent used today and this month (all its work), while its settings are open. */
+function useAgentSpent(request: ReturnType<typeof useAgents>["request"], agentId: string | null) {
+  const [spent, setSpent] = useState<{ id: string; today: { tokens: number; cost: number }; month: { tokens: number; cost: number } } | null>(null);
+  useEffect(() => {
+    if (!agentId) return;
+    let cancelled = false;
+    const today = localDay();
+    request<UsageReport>({ type: "usage_report", from: `${today.slice(0, 7)}-01`, to: today })
+      .then((report) => {
+        if (cancelled) return;
+        const sum = { id: agentId, today: { tokens: 0, cost: 0 }, month: { tokens: 0, cost: 0 } };
+        for (const bucket of report.buckets) {
+          if (bucket.agentId !== agentId) continue;
+          sum.month.tokens += bucket.tokens;
+          sum.month.cost += bucket.cost;
+          if (bucket.day === today) {
+            sum.today.tokens += bucket.tokens;
+            sum.today.cost += bucket.cost;
+          }
+        }
+        setSpent(sum);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [request, agentId]);
+  return spent && spent.id === agentId ? spent : null;
 }

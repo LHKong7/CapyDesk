@@ -95,6 +95,16 @@ import {
 } from "../workspace/workspace-config";
 import { notesTemplate } from "../group/prompt";
 import { isNewMemberId } from "../group/templates";
+import { UsageLedger } from "../usage/ledger";
+import {
+  budgetExceeded,
+  budgetRemainder,
+  isDay,
+  type BudgetStatus,
+  type UsageAmount,
+  type UsageReport,
+  type UsageSource,
+} from "../usage/usage-config";
 
 /** What the /agent WebSocket needs from the registry (a single AgentBridge fits too, for tests). */
 export interface AgentHub {
@@ -161,6 +171,8 @@ export class AgentRegistry implements AgentHub {
   private readonly tests = new Map<string, AgentTest>();
   /** The latest test report of each agent, sent to every tab (also kept in agents/<id>/test-report.json). */
   private readonly testReports = new Map<string, AgentTestReport>();
+  /** Every model reply's usage, by day, agent and model (the usage page, budgets). */
+  readonly usage: UsageLedger;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -191,6 +203,7 @@ export class AgentRegistry implements AgentHub {
     this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
+    this.usage = new UsageLedger(this.stateDir, this.log);
     this.gateway = new ModelGateway({ stateDir: this.stateDir, capySparkDir: capySparkDir(this.stateDir), version: appVersion(), log: this.log });
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id)) continue; // reserved for member instances
@@ -229,6 +242,8 @@ export class AgentRegistry implements AgentHub {
       },
       onCredentialsSaved: () => this.credentialsSaved(),
       gateway: this.gateway,
+      onUsage: (usage) => this.recordUsage(member?.group.agentId ?? id, member ? "group" : "chat", usage),
+      agentBudget: () => this.budgetCheck(member?.group.agentId ?? id),
       prepareDesktop: (current) => this.prepareDesktop(current, member?.group.agentId ?? current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
       ...(member
@@ -717,6 +732,14 @@ export class AgentRegistry implements AgentHub {
       case "cancel_agent_test":
         await this.tests.get(message.agentId)?.cancel();
         return;
+      case "usage_report": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: this.usageReport(message.from, message.to) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -1579,6 +1602,57 @@ export class AgentRegistry implements AgentHub {
   }
 
   // -------------------------------------------------------------------------
+  // Usage and budgets
+  // -------------------------------------------------------------------------
+
+  /** A model reply of an agent (or of its member, task or test instance) ended. */
+  private recordUsage(agentId: string, source: UsageSource, usage: { provider: string; model: string; amount: UsageAmount }) {
+    const agent = this.bridges.get(agentId);
+    this.usage.record({
+      agentId,
+      agentName: agent && !agent.group ? agent.profile.name : undefined,
+      provider: usage.provider,
+      model: usage.model,
+      source,
+      amount: usage.amount,
+    });
+  }
+
+  /** What an agent has used today and this month, against its budget. */
+  budgetStatus(agentId: string): BudgetStatus | null {
+    const budget = this.bridges.get(agentId)?.profile.budget;
+    if (!budget) return null;
+    return { agentId, budget, ...this.usage.spent(agentId) };
+  }
+
+  /** What is left of an agent's budget for a run starting now. */
+  private budgetCheck(agentId: string) {
+    const status = this.budgetStatus(agentId);
+    if (!status) return { exceeded: null, remainder: null };
+    return { exceeded: budgetExceeded(status), remainder: budgetRemainder(status) };
+  }
+
+  /** The usage page: every bucket between two days, the agents' names and their budgets. */
+  private usageReport(from: string, to: string): UsageReport {
+    if (!isDay(from) || !isDay(to)) throw new Error("日期范围无效。");
+    const { buckets, names } = this.usage.query(from, to);
+    for (const bridge of this.agentBridges()) names.set(bridge.id, bridge.profile.name);
+    const ids = new Set(buckets.map((bucket) => bucket.agentId));
+    const budgets = this.agentBridges().flatMap((bridge) => {
+      const status = this.budgetStatus(bridge.id);
+      return status ? [status] : [];
+    });
+    for (const status of budgets) ids.add(status.agentId);
+    return {
+      from,
+      to,
+      buckets,
+      agents: [...ids].map((id) => ({ id, name: names.get(id) ?? id })),
+      budgets,
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // Agent tests
   // -------------------------------------------------------------------------
 
@@ -1629,6 +1703,7 @@ export class AgentRegistry implements AgentHub {
       releaseDesktop: (id) => this.lease.release(id),
       skillExists: (name) => skillExists(this.stateDir, name),
       sandboxAvailable,
+      recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
     };
   }
 
@@ -1653,6 +1728,7 @@ export class AgentRegistry implements AgentHub {
     this.lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
+    this.usage.flush();
     await this.gateway.stop();
   }
 }

@@ -23,6 +23,7 @@ import {
 import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
+import { isDay } from "../usage/usage-config";
 
 // Room for pasted screenshots and file uploads (25 MiB, base64-encoded).
 const MAX_MESSAGE_BYTES = 36 * 1024 * 1024;
@@ -84,6 +85,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case "cancel_agent_test":
       return isId(data.agentId) ? { type: "cancel_agent_test", agentId: data.agentId } : null;
+    case "usage_report":
+      return isRequestId(data.requestId) && isDay(data.from) && isDay(data.to)
+        ? { type: "usage_report", requestId: data.requestId as string, from: data.from, to: data.to }
+        : null;
     case "delete_agent":
       if (data.deleteWorkspace !== undefined && typeof data.deleteWorkspace !== "boolean") return null;
       return isId(data.agentId)

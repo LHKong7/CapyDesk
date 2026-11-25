@@ -41,6 +41,7 @@ import { testInstanceId, testPaths } from "./profile";
 import type { AgentEvent, ChatMessage, ContentBlock, ServerMessage } from "./protocol";
 import { writeAgentSettings } from "./settings";
 import { messageText } from "./transcript";
+import type { UsageAmount } from "../usage/usage-config";
 
 /** What the registry gives a test. */
 export interface AgentTestHost {
@@ -57,6 +58,8 @@ export interface AgentTestHost {
   releaseDesktop: (instanceId: string) => void;
   skillExists: (name: string) => boolean;
   sandboxAvailable: () => boolean;
+  /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
+  recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
 }
 
 export interface AgentTestInput {
@@ -444,6 +447,8 @@ export class AgentTest {
       launchWorkspaces: () => this.workspaces,
       gateway: this.host.gateway,
       selfTest: true,
+      // The scripted test model costs nothing; the agent's own model does.
+      onUsage: (usage) => this.host.recordUsage?.(profile.id, usage),
     });
     const client: AgentClient = {
       send: (message: ServerMessage) => {

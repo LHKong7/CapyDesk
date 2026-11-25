@@ -294,6 +294,8 @@ export type ClientMessage =
    */
   | { type: "test_agent"; requestId: string; agentId: string; options?: AgentTestOptions }
   | { type: "cancel_agent_test"; agentId: string }
+  /** Model usage between two local days (YYYY-MM-DD, inclusive). Reply `UsageReport` (lib/usage/usage-config.ts). */
+  | { type: "usage_report"; requestId: string; from: string; to: string }
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage

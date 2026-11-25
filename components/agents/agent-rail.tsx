@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, BookOpen, FolderTree, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
+import { AppWindow, BarChart3, BookOpen, FolderTree, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -37,6 +37,7 @@ export function AgentRail({
   onCreate,
   onOpenSkills,
   onOpenWorkspaces,
+  onOpenUsage,
   groups,
   selectedGroupId,
   unread,
@@ -52,6 +53,7 @@ export function AgentRail({
   onCreate: () => void;
   onOpenSkills: () => void;
   onOpenWorkspaces: () => void;
+  onOpenUsage: () => void;
   groups: GroupSummary[];
   selectedGroupId: string | null;
   /** Unread messages per group. */
@@ -181,6 +183,13 @@ export function AgentRail({
         className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
       >
         <FolderTree className="size-4" /> 工作区
+      </button>
+      <button
+        type="button"
+        onClick={onOpenUsage}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <BarChart3 className="size-4" /> 用量
       </button>
       {onSignOut && (
         <button
