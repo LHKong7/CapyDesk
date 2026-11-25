@@ -7,6 +7,7 @@
  */
 import { parseArgs } from "node:util";
 
+import { findBrowser } from "../lib/desktop/browser";
 import { KNOWN_SESSIONS } from "../lib/desktop/config";
 import {
   checkDependencies,
@@ -143,6 +144,14 @@ async function main() {
       // bubblewrap may be installed but unable to run (containers often forbid user namespaces).
       if (deps.some((dep) => dep.name === "bwrap" && dep.path) && !sandboxAvailable()) {
         console.log("! bwrap is installed but can't create a sandbox here (user namespaces not allowed);\n  shell commands of agents kept to their workspaces run unsandboxed. See README → Sandbox.");
+      }
+      const browser = findBrowser();
+      if (!browser && process.env.CAPYDESK_BROWSER) {
+        console.log(`! CAPYDESK_BROWSER=${process.env.CAPYDESK_BROWSER} is not an executable; agents get no browser tools.`);
+      } else if (!browser) {
+        console.log("· No Chrome or Chromium: agents get no browser tools (they can still use a browser on the desktop).\n  Install one with: sudo ./scripts/install-ubuntu-deps.sh --chrome");
+      } else if (browser.snap) {
+        console.log(`! ${browser.path} is the Chromium snap, which usually fails in containers.\n  Install a deb build with: sudo ./scripts/install-ubuntu-deps.sh --chrome (or set CAPYDESK_BROWSER).`);
       }
       const ok =
         deps.every((dep) => dep.kind !== "required" || dep.path) &&

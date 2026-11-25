@@ -26,7 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 
-import { DOCUMENT_TOOLS } from "../lib/agent/agent-config";
+import { BROWSER_TOOLS, DOCUMENT_TOOLS } from "../lib/agent/agent-config";
 import type { AgentProcess } from "../lib/agent/agent-process";
 import { SessionHistory } from "../lib/agent/history-store";
 import { CapySparkProcess } from "../lib/agent/capyspark-process";
@@ -280,14 +280,17 @@ const WHITELIST = {
   /**
    * CapySpark's `full` tool set adds grep, find and ls to pi's default read, bash,
    * edit, write (docs/agent-runtime-design.md, "工具": "列进一致性测试的已知差异"),
-   * and the document tools (capyspark/modules/documents.ts), which pi never had.
+   * and the document tools (capyspark/modules/documents.ts) and browser tools
+   * (capyspark/modules/browser.ts, offered when a Chrome is installed), which pi never had.
    */
-  capySparkOnlyTools: ["grep", "find", "ls", ...DOCUMENT_TOOLS],
+  capySparkOnlyTools: ["grep", "find", "ls", ...DOCUMENT_TOOLS, ...BROWSER_TOOLS],
   /**
    * System prompt sections pi has and CapySpark leaves out: `docs` points at pi's
    * own documentation, which is no help for CapyDesk's agents.
    */
   piOnlySections: ["docs"],
+  /** System prompt sections CapySpark has and pi didn't: the browser tools' guide (with a Chrome installed). */
+  capySparkOnlySections: ["capydesk_browser"],
 };
 
 /**
@@ -319,7 +322,9 @@ function applyWhitelist(result: Result, engine: Engine): Result {
       const tools = (list: unknown) => (list as Json[]).filter((tool) => engine === "pi" || !WHITELIST.capySparkOnlyTools.includes(String(tool.name)));
       return {
         ...record,
-        sections: (record.sections as string[]).filter((name) => engine === "capyspark" || !WHITELIST.piOnlySections.includes(name)),
+        sections: (record.sections as string[]).filter((name) => engine === "capyspark"
+          ? !WHITELIST.capySparkOnlySections.includes(name)
+          : !WHITELIST.piOnlySections.includes(name)),
         toolsAdded: tools(record.toolsAdded),
         toolsRemoved: tools(record.toolsRemoved),
       };

@@ -16,6 +16,15 @@ const num = (value: unknown) => (typeof value === "number" ? Math.round(value) :
 
 const DIRECTIONS: Record<string, string> = { up: "向上", down: "向下", left: "向左", right: "向右" };
 
+/**
+ * A browser tool's element: what the page says it is (`target`, added by
+ * CapySpark's browser module before approval, or shown from the result) and its ref.
+ */
+const pageElement = (args: Args) => {
+  const ref = typeof args.ref === "string" ? args.ref : "";
+  return typeof args.target === "string" && args.target ? `${str(args.target, 60)}${ref ? ` [${ref}]` : ""}` : ref;
+};
+
 /** Short Chinese label and one-line summary for a tool call. */
 export function describeTool(name: string, args: Args = {}): { label: string; summary: string } {
   switch (name) {
@@ -66,6 +75,35 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
       return { label: "打开应用", summary: str(args.command) };
     case "wait":
       return { label: "等待", summary: `${num(args.seconds)} 秒` };
+    case "browser_navigate": {
+      const action = args.action === "back" ? "网页后退" : args.action === "forward" ? "网页前进" : args.action === "reload" ? "刷新网页" : null;
+      return action ? { label: action, summary: "" } : { label: "打开网页", summary: str(args.url) };
+    }
+    case "browser_snapshot":
+      return { label: "读取网页", summary: num(args.offset) > 0 ? `从第 ${num(args.offset)} 个字符起` : "当前页面" };
+    case "browser_click":
+      return { label: args.double ? "双击网页元素" : "点击网页元素", summary: pageElement(args) };
+    case "browser_type":
+      return { label: "网页输入", summary: `“${str(args.text, 60)}”${args.ref ? ` → ${pageElement(args)}` : ""}` };
+    case "browser_select":
+      return { label: "网页选择", summary: `“${str(args.value, 40)}”${args.ref ? ` → ${pageElement(args)}` : ""}` };
+    case "browser_scroll":
+      return {
+        label: "滚动网页",
+        summary: args.ref ? pageElement(args) : `${DIRECTIONS[String(args.direction ?? "down")] ?? args.direction} ${args.amount ?? 1} 屏`,
+      };
+    case "browser_press":
+      return { label: "网页按键", summary: `${str(args.keys)}${args.target || args.ref ? ` → ${pageElement(args)}` : ""}` };
+    case "browser_screenshot":
+      return { label: "网页截图", summary: "查看网页" };
+    case "browser_tabs": {
+      const index = args.index === undefined ? null : num(args.index);
+      const summary = args.action === "select" ? `切换到第 ${index ?? "?"} 个`
+        : args.action === "new" ? "新建"
+        : args.action === "close" ? (index ? `关闭第 ${index} 个` : "关闭当前")
+        : "列出";
+      return { label: "浏览器标签页", summary };
+    }
     default:
       return { label: name, summary: str(args, 60) };
   }
