@@ -38,8 +38,12 @@ export interface BrowserManagerOptions {
   /** Where finished downloads go (in a writable workspace), or null: downloads are refused. */
   downloadDir: string | null;
   log?: (message: string) => void;
-  /** Before a visible browser opens its window (it takes the keyboard focus). */
-  beforeLaunch?: (signal: AbortSignal) => Promise<void>;
+  /**
+   * Before a visible browser opens its window or brings a tab to the front
+   * (Target.createTarget, Target.activateTarget): both raise the window, which
+   * takes the keyboard focus.
+   */
+  beforeFocus?: (signal: AbortSignal) => Promise<void>;
   /** The browser started (its window's owner, on the shared desktop). */
   onLaunched?: (pid: number) => void;
   /** A download was saved. */
@@ -172,7 +176,7 @@ export class BrowserManager {
     if (!executable) {
       throw new BrowserError("No Chrome or Chromium was found on this machine. Install one (scripts/install-ubuntu-deps.sh --chrome) or set CAPYDESK_BROWSER.");
     }
-    if (!this.options.headless) await this.options.beforeLaunch?.(signal);
+    if (!this.options.headless) await this.options.beforeFocus?.(signal);
     cancelled(signal);
     const launched = await launchBrowser({
       executable,
@@ -542,11 +546,16 @@ export class BrowserManager {
     }
     let active = tab;
     if (opened.length) {
+      // A visible browser already shows a tab the page opened (a click is a user gesture): no activation needed.
       active = await this.attach(opened.at(-1)!);
       this.current = active.targetId;
-      await this.send("Target.activateTarget", { targetId: active.targetId }).catch(() => {});
+      if (this.options.headless) await this.send("Target.activateTarget", { targetId: active.targetId }).catch(() => {});
       await this.waitReady(active, signal);
       this.notes.push(`It opened a new tab; you are now in it (tab ${this.order.indexOf(active.targetId) + 1} of ${this.order.length}). browser_tabs switches back.`);
+    } else if (!this.attached.has(tab.targetId) && this.browser) {
+      // The page closed its own tab (window.close()).
+      active = await this.ensure(signal);
+      this.notes.push("The page closed its tab; you are now in the last tab left.");
     }
     const started = [...this.downloads.values()].filter((download) => !downloadsBefore.has(download.guid));
     if (started.length) {
@@ -787,6 +796,13 @@ export class BrowserManager {
     return { data: shot.data, mimeType: "image/jpeg", width: geometry.width, height: geometry.height, title: info?.title ?? "", url: info?.url ?? "" };
   }
 
+  /** Bring a tab to the front; a visible browser first waits for the agent's desktop turn (it raises the window). */
+  private async focusTab(targetId: string, signal: AbortSignal) {
+    if (!this.options.headless) await this.options.beforeFocus?.(signal);
+    cancelled(signal);
+    await this.send("Target.activateTarget", { targetId }).catch(() => {});
+  }
+
   async tabs(input: { action: "list" | "select" | "new" | "close"; index?: number }, signal: AbortSignal): Promise<string> {
     if (input.action === "list" && !this.browser) return "The browser is not open; browser_navigate opens it.";
     const tab = await this.ensure(signal);
@@ -806,6 +822,7 @@ export class BrowserManager {
       case "list":
         return `Tabs:\n${list()}`;
       case "new": {
+        if (!this.options.headless) await this.options.beforeFocus?.(signal);
         const { targetId } = await this.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
         this.seen({ targetId, type: "page", url: "about:blank", title: "" });
         await this.attach(targetId);
@@ -816,7 +833,7 @@ export class BrowserManager {
         const id = pick(tab.targetId);
         const selected = await this.attach(id);
         this.current = id;
-        await this.send("Target.activateTarget", { targetId: id }).catch(() => {});
+        await this.focusTab(id, signal);
         const { raw, plain } = await this.read(selected);
         selected.lastText = plain;
         return `Switched to tab ${this.order.indexOf(id) + 1}.\n\n${formatSnapshot(raw, plain)}`;
@@ -829,8 +846,10 @@ export class BrowserManager {
         }
         await this.send("Target.closeTarget", { targetId: id });
         this.order = this.order.filter((item) => item !== id);
-        if (this.current === id) this.current = this.order.at(-1) ?? null;
-        if (this.current) await this.send("Target.activateTarget", { targetId: this.current }).catch(() => {});
+        if (this.current === id) {
+          this.current = this.order.at(-1) ?? null;
+          if (this.current) await this.focusTab(this.current, signal);
+        }
         return `Closed the tab.\nTabs:\n${list()}`;
       }
     }

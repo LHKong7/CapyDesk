@@ -73,8 +73,8 @@ export function browserModule(context: ModuleContext): CapySparkModule {
     cwd: config.cwd,
     downloadDir: downloads,
     log: context.log,
-    // A new window takes the keyboard focus: open it on this agent's turn, as open_app does.
-    beforeLaunch: async (signal) => {
+    // A new window (or a tab brought to the front) takes the keyboard focus: on this agent's turn, as open_app does.
+    beforeFocus: async (signal) => {
       await host.server({ op: "acquire", tool: "browser", force: true }, { ok: true }, signal).catch(() => {});
     },
     onLaunched: (pid) => {

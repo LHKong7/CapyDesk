@@ -584,6 +584,47 @@ describe("the browser", { skip }, () => {
   });
 });
 
+describe("a visible browser", { skip }, () => {
+  test("asks for the desktop turn before its window opens or a tab comes to the front, not for page actions", { timeout: 60_000 }, async () => {
+    const web = await site();
+    const turns: string[] = [];
+    let current = "start";
+    // Visible as far as the manager knows; --headless=new keeps a window off this machine's screen.
+    const visible = new BrowserManager({
+      executable: () => binary!.path,
+      userDataDir: path.join(tmp, "agent-visible", "browser"),
+      headless: false,
+      transport: "pipe",
+      extraArgs: ["--headless=new", ...parseExtraArgs(process.env.CAPYDESK_BROWSER_ARGS)],
+      cwd: tmp,
+      downloadDir: null,
+      beforeFocus: async () => void turns.push(current),
+    });
+    const signal = new AbortController().signal;
+    try {
+      current = "launch";
+      const page = await visible.navigate({ url: `${web.url}/` }, signal);
+      current = "click";
+      await visible.click({ ref: refOf(page.text, /button "Change text" \[(e\d+)\]/) }, signal);
+      current = "new tab from the page";
+      await visible.click({ ref: refOf(page.text, /\[Open in new tab\]\((e\d+)\)/) }, signal);
+      current = "select";
+      await visible.tabs({ action: "select", index: 1 }, signal);
+      current = "new";
+      await visible.tabs({ action: "new" }, signal);
+      current = "close current";
+      await visible.tabs({ action: "close" }, signal);
+      // Tabs now: 1. the test page, 2. (current) the page it opened.
+      current = "close other";
+      assert.match(await visible.tabs({ action: "close", index: 1 }, signal), /^Closed the tab\.\nTabs:\n1\. \(current\) Second/);
+      assert.deepEqual(turns, ["launch", "select", "new", "close current"]);
+    } finally {
+      await visible.close();
+      await web.close();
+    }
+  });
+});
+
 // --- the module: what is checked before a call is approved ------------------------------------------
 
 describe("the browser module", { skip }, () => {
