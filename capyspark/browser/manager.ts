@@ -202,6 +202,8 @@ export class BrowserManager {
       process.off("exit", this.onExit);
       killBrowser(child);
       if (!this.stopping) this.notes.push(`The browser closed (${why}); the next browser tool starts it again.`);
+      // Downloads in progress end with it.
+      for (const download of [...this.downloads.values()]) this.endDownload(download);
     };
     child.once("exit", () => lost("its process ended"));
     connection.onClose((reason) => lost(reason));
