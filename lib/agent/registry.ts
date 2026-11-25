@@ -1766,7 +1766,11 @@ export class AgentRegistry implements AgentHub {
     const instance = await this.taskInstance(task, agent);
     const skipped: { toolName: string; title: string }[] = [];
     instance.setUnattended(task.approvals === "skip" ? (approval) => skipped.push(approval) : null);
-    const stop = () => void instance.stopWork();
+    // Stopping also ends a wait for a run slot (the machine was full), as for a group member.
+    const stop = () => {
+      this.cancelWait(instance.id);
+      void instance.stopWork();
+    };
     signal.addEventListener("abort", stop, { once: true });
     try {
       if (signal.aborted) return { status: "aborted" };
