@@ -19,6 +19,8 @@ export interface MemoryBudget {
   agent: number;
   /** An Openbox desktop with a browser. */
   desktop: number;
+  /** An agent's own Chrome (its browser tools), with a few tabs. */
+  browser: number;
   /** Kept free on top of a new process's budget. */
   margin: number;
 }
@@ -32,6 +34,8 @@ export const MEMORY_BUDGET: MemoryBudget = {
   base: 1152 * MiB,
   agent: 160 * MiB,
   desktop: 512 * MiB,
+  // Headless Chrome with one or two ordinary pages: about 250–400 MB over its processes.
+  browser: 384 * MiB,
   margin: 256 * MiB,
 };
 
@@ -40,6 +44,8 @@ export interface MemoryLimits {
   total: number;
   maxRunningAgents: number;
   maxDesktops: number;
+  /** Agents' browsers (browser tools) running at once; at least one. */
+  maxBrowsers: number;
 }
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
@@ -93,19 +99,25 @@ function override(value: string | undefined): number | null {
   return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
-/** Limits for a machine with `total` bytes; CAPYDESK_MAX_RUNNING_AGENTS / CAPYDESK_MAX_DESKTOPS override them. */
+/**
+ * Limits for a machine with `total` bytes; CAPYDESK_MAX_RUNNING_AGENTS,
+ * CAPYDESK_MAX_DESKTOPS and CAPYDESK_MAX_BROWSERS override them.
+ */
 export function memoryLimits(
   total = machineMemory(),
   env: Record<string, string | undefined> = process.env,
 ): MemoryLimits {
-  const { base, agent, desktop } = MEMORY_BUDGET;
+  const { base, agent, desktop, browser } = MEMORY_BUDGET;
   const agents = clamp(Math.floor((total - base) / agent), 1, 16);
   // Leave room for at least two agents before giving memory to dedicated desktops.
   const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, 8);
+  // Browsers too: after two agents; one is always allowed (the memory check before each start still applies).
+  const browsers = clamp(Math.floor((total - base - 2 * agent) / browser), 1, 16);
   return {
     total,
     maxRunningAgents: Math.max(1, override(env.CAPYDESK_MAX_RUNNING_AGENTS) ?? agents),
     maxDesktops: override(env.CAPYDESK_MAX_DESKTOPS) ?? desktops,
+    maxBrowsers: override(env.CAPYDESK_MAX_BROWSERS) ?? browsers,
   };
 }
 

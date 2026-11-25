@@ -16,7 +16,7 @@ import { BROWSER_TOOLS } from "../../lib/agent/agent-config";
 import { findBrowser } from "../../lib/desktop/browser";
 import { HOME_WORKSPACE_ID } from "../../lib/workspace/workspace-config";
 import { parseExtraArgs, type BrowserTransport } from "../browser/launch";
-import { BrowserManager, type ActionResult } from "../browser/manager";
+import { BrowserError, BrowserManager, type ActionResult } from "../browser/manager";
 import { capyDeskPort, checkUrl } from "../browser/policy";
 import { selectTools } from "../tools/select";
 import type { ToolDef, ToolResult } from "../tools/types";
@@ -77,6 +77,12 @@ export function browserModule(context: ModuleContext): CapySparkModule {
     beforeFocus: async (signal) => {
       await host.server({ op: "acquire", tool: "browser", force: true }, { ok: true }, signal).catch(() => {});
     },
+    // Room for one more browser on this machine: the server decides, and may stop idle agents to make it.
+    beforeLaunch: async (signal) => {
+      const reply = await host.server<{ ok: true } | { ok: false; error: string }>({ op: "browser_start" }, { ok: true }, signal);
+      if (!reply.ok) throw new BrowserError(reply.error);
+    },
+    onClosed: () => void host.server({ op: "browser_stopped" }, { ok: true }).catch(() => {}),
     onLaunched: (pid) => {
       if (visible) void host.server({ op: "opened", pid }, { ok: true }).catch(() => {});
     },

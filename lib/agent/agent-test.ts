@@ -38,7 +38,7 @@ import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import { BROWSER_TOOLS, desktopMode, type AgentProfile } from "./agent-config";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
-import type { DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import type { BrowserReply, BrowserRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
 import { AgentBridge, type AgentClient } from "./bridge";
 import { SELF_TEST_MODEL, type CapySparkCapabilities } from "./capyspark-protocol";
 import type { ModelGateway } from "./model-gateway";
@@ -63,6 +63,8 @@ export interface AgentTestHost {
   releaseDesktop: (instanceId: string) => void;
   skillExists: (name: string) => boolean;
   sandboxAvailable: () => boolean;
+  /** The test instance's browser starts or stops (the machine's browser limit counts it too). */
+  browser?: (instanceId: string, request: BrowserRequest) => Promise<BrowserReply>;
   /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
 }
@@ -564,6 +566,9 @@ export class AgentTest {
         return { ok: true };
       case "group_context":
         return { ok: true, prompt: null };
+      case "browser_start":
+      case "browser_stopped":
+        return this.host.browser ? this.host.browser(this.instanceId, request) : { ok: true };
       default:
         return { ok: false, error: "unknown request" };
     }

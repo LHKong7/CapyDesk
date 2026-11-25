@@ -221,6 +221,9 @@ export interface ResourceInfo {
   /** Dedicated desktops in use, and how many this machine allows (0: none). */
   runningDesktops: number;
   maxDesktops: number;
+  /** Agents' browsers (browser tools) running, and how many this machine allows. */
+  runningBrowsers: number;
+  maxBrowsers: number;
   /** Bytes available for new processes, when measurable. */
   availableMemory: number | null;
   totalMemory: number;

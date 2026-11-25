@@ -222,6 +222,7 @@ export function AgentRail({
         <div className="border-t border-white/10 px-3 py-2 text-[11px] text-zinc-500">
           运行中 {resources.runningAgents} / {resources.maxRunningAgents}
           {resources.maxDesktops > 0 && ` · 独占桌面 ${resources.runningDesktops} / ${resources.maxDesktops}`}
+          {resources.runningBrowsers > 0 && ` · 浏览器 ${resources.runningBrowsers} / ${resources.maxBrowsers}`}
           {resources.availableMemory !== null && ` · 可用内存 ${Math.round(resources.availableMemory / MiB)} MiB`}
         </div>
       )}

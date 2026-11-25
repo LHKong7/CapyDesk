@@ -443,6 +443,7 @@ same variables, for example when you click Start in the UI.
 | `CAPYDESK_ALLOW_HTTP_LOGIN` | off               | Accept the access code over plain HTTP from other machines (trusted networks only) |
 | `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
 | `CAPYDESK_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
+| `CAPYDESK_MAX_BROWSERS`    | from memory        | How many agents' browsers (browser tools) may run at once (1 on 2 GiB, 6 on 4 GiB) |
 | `CAPYDESK_DEDICATED_SESSION` / `CAPYDESK_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `CAPYDESK_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `CAPYDESK_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |

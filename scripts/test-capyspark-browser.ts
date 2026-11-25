@@ -23,7 +23,7 @@ import { describeTool } from "../lib/agent/tool-meta";
 import { findBrowser, isSnapBrowser } from "../lib/desktop/browser";
 import { parseKeys } from "../capyspark/browser/keys";
 import { browserArgs, parseExtraArgs, prepareProfile } from "../capyspark/browser/launch";
-import { BrowserManager, downloadName, uniquePath } from "../capyspark/browser/manager";
+import { BrowserError, BrowserManager, downloadName, uniquePath } from "../capyspark/browser/manager";
 import type { SnapshotToken } from "../capyspark/browser/page-script";
 import { capyDeskPort, checkUrl } from "../capyspark/browser/policy";
 import { diffSnapshots, formatSnapshot, renderTokens, snapshotPiece } from "../capyspark/browser/snapshot";
@@ -565,6 +565,38 @@ describe("the browser", { skip }, () => {
     assert.equal(alive, false);
   });
 
+  test("the server is asked before a browser starts: a refusal is the tool's error, starts and stops are reported", { timeout: 60_000 }, async () => {
+    const events: string[] = [];
+    let allow = false;
+    const guarded = new BrowserManager({
+      executable: () => binary!.path,
+      userDataDir: path.join(tmp, "agent-guarded", "browser"),
+      headless: true,
+      transport: "pipe",
+      extraArgs: parseExtraArgs(process.env.CAPYDESK_BROWSER_ARGS),
+      cwd: work,
+      downloadDir: null,
+      beforeLaunch: async () => {
+        events.push("ask");
+        if (!allow) throw new BrowserError("There is not enough free memory for a browser.");
+      },
+      onClosed: () => events.push("closed"),
+    });
+    try {
+      await assert.rejects(guarded.navigate({ url: `${web.url}/second` }, signal), /not enough free memory/);
+      assert.equal(guarded.running, false);
+      assert.deepEqual(events, ["ask"], "refused before anything started, so nothing to report as closed");
+      allow = true;
+      const { text } = await guarded.navigate({ url: `${web.url}/second` }, signal);
+      assert.match(text, /# Second page/);
+      await guarded.navigate({ url: `${web.url}/` }, signal);
+      assert.deepEqual(events, ["ask", "ask"], "asked once per start, not per action");
+    } finally {
+      await guarded.close();
+    }
+    assert.deepEqual(events, ["ask", "ask", "closed"]);
+  });
+
   test("the WebSocket transport (DevToolsActivePort) works as well", { timeout: 60_000 }, async () => {
     const other = new BrowserManager({
       executable: () => binary!.path,
@@ -702,7 +734,7 @@ describe("the browser module", { skip }, () => {
     assert.deepEqual(result.details, { target: 'button "Change text"' });
     const shot = await tool("browser_screenshot").execute("c1", {}, ctx);
     assert.equal(shot.content[1].type, "image");
-    // Headless: no window, so nothing to tell the desktop about.
-    assert.deepEqual(requests, []);
+    // Headless: no window, so nothing to tell the desktop about; only the memory check before it started.
+    assert.deepEqual(requests, [{ op: "browser_start" }]);
   });
 });

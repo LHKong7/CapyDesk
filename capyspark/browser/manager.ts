@@ -44,8 +44,15 @@ export interface BrowserManagerOptions {
    * takes the keyboard focus.
    */
   beforeFocus?: (signal: AbortSignal) => Promise<void>;
+  /**
+   * Before a browser process starts: the server checks there is memory for
+   * one more (lib/system/memory.ts). Throws (a BrowserError) when there isn't.
+   */
+  beforeLaunch?: (signal: AbortSignal) => Promise<void>;
   /** The browser started (its window's owner, on the shared desktop). */
   onLaunched?: (pid: number) => void;
+  /** The browser process is gone (closed, crashed, or it failed to start after beforeLaunch). */
+  onClosed?: () => void;
   /** A download was saved. */
   onDownloaded?: (file: string) => void;
 }
@@ -176,17 +183,25 @@ export class BrowserManager {
     if (!executable) {
       throw new BrowserError("No Chrome or Chromium was found on this machine. Install one (scripts/install-ubuntu-deps.sh --chrome) or set CAPYDESK_BROWSER.");
     }
-    if (!this.options.headless) await this.options.beforeFocus?.(signal);
-    cancelled(signal);
-    const launched = await launchBrowser({
-      executable,
-      userDataDir: this.options.userDataDir,
-      headless: this.options.headless,
-      display: this.options.display,
-      transport: this.options.transport,
-      extraArgs: this.options.extraArgs,
-      log: this.options.log,
-    });
+    await this.options.beforeLaunch?.(signal);
+    let launched: Awaited<ReturnType<typeof launchBrowser>>;
+    try {
+      if (!this.options.headless) await this.options.beforeFocus?.(signal);
+      cancelled(signal);
+      launched = await launchBrowser({
+        executable,
+        userDataDir: this.options.userDataDir,
+        headless: this.options.headless,
+        display: this.options.display,
+        transport: this.options.transport,
+        extraArgs: this.options.extraArgs,
+        log: this.options.log,
+      });
+    } catch (error) {
+      // The room it was given is free again.
+      this.options.onClosed?.();
+      throw error;
+    }
     this.browser = launched;
     this.stopping = false;
     this.attached.clear();
@@ -201,6 +216,7 @@ export class BrowserManager {
       this.browser = null;
       process.off("exit", this.onExit);
       killBrowser(child);
+      this.options.onClosed?.();
       if (!this.stopping) this.notes.push(`The browser closed (${why}); the next browser tool starts it again.`);
       // Downloads in progress end with it.
       for (const download of [...this.downloads.values()]) this.endDownload(download);
@@ -235,7 +251,10 @@ export class BrowserManager {
     await Promise.race([exited, sleep(1_500)]);
     killBrowser(browser.process);
     browser.connection.close();
-    this.browser = null;
+    if (this.browser === browser) {
+      this.browser = null;
+      this.options.onClosed?.();
+    }
     process.off("exit", this.onExit);
   }
 

@@ -47,7 +47,7 @@ import {
   PROFILE_LIMITS,
   type AgentProfile,
 } from "./agent-config";
-import type { ActivityReply, ActivityRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import type { ActivityReply, ActivityRequest, BrowserReply, BrowserRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
 import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTask } from "./bridge";
 import { AgentTest, type AgentTestHost } from "./agent-test";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
@@ -146,7 +146,8 @@ interface ClientState {
 interface RegistryOptions {
   log?: (message: string) => void;
   stateDir?: string;
-  limits?: MemoryLimits;
+  /** Without `maxBrowsers`, it follows from `total` as memoryLimits computes it. */
+  limits?: Omit<MemoryLimits, "maxBrowsers"> & Partial<Pick<MemoryLimits, "maxBrowsers">>;
   /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
   idleStopMs?: number;
   /** Where existing folders may be attached as workspaces (default CAPYDESK_WORKSPACE_ROOTS or the home directory). */
@@ -169,6 +170,8 @@ export class AgentRegistry implements AgentHub {
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  /** Agents (and instances, `t-` test instances too) whose browser is running, by bridge id. */
+  private readonly browsers = new Set<string>();
   /** Member instances waiting for a run slot. */
   private readonly waiting = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -199,7 +202,8 @@ export class AgentRegistry implements AgentHub {
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
     this.stateDir = options.stateDir ?? resolveStateDir();
-    this.limits = options.limits ?? memoryLimits();
+    const limits = options.limits ?? memoryLimits();
+    this.limits = { ...limits, maxBrowsers: limits.maxBrowsers ?? memoryLimits(limits.total).maxBrowsers };
     this.idleStopMs = options.idleStopMs ?? (this.limits.total < 4 * GiB ? 10 : 30) * 60_000;
     if (this.idleStopMs > 0) {
       this.idleTimer = setInterval(() => void this.stopIdleAgents(), Math.min(60_000, this.idleStopMs));
@@ -551,6 +555,8 @@ export class AgentRegistry implements AgentHub {
         maxRunningAgents: this.limits.maxRunningAgents,
         runningDesktops: agents.filter((agent) => agent.desktop.mode === "dedicated" && agent.running).length,
         maxDesktops: this.limits.maxDesktops,
+        runningBrowsers: this.runningBrowsers().length,
+        maxBrowsers: this.limits.maxBrowsers,
         availableMemory: availableMemory(),
         totalMemory: this.limits.total,
       },
@@ -1399,6 +1405,9 @@ export class AgentRegistry implements AgentHub {
       case "files_changed":
       case "check_write":
         return this.activityRequest(agentId, request);
+      case "browser_start":
+      case "browser_stopped":
+        return this.browserRequest(agentId, request);
       case "group_sync":
       case "group_context": {
         // Only a member instance's own group: the CapySpark process that asks identifies it.
@@ -1655,6 +1664,51 @@ export class AgentRegistry implements AgentHub {
         `内存不足（可用约 ${Math.round((available ?? 0) / 1024 / 1024)} MiB），无法再启动一个 agent。请先停止其他 agent 或关闭桌面上的应用。`,
       );
     }
+  }
+
+  /** The browsers running now: of agents whose process is alive (an agent's browser ends with it), and of tests in progress. */
+  private runningBrowsers(): string[] {
+    for (const id of [...this.browsers]) {
+      const alive = id.startsWith("t-") ? this.tests.has(id.slice(2)) : Boolean(this.bridges.get(id)?.processAlive);
+      if (!alive) this.browsers.delete(id);
+    }
+    return [...this.browsers];
+  }
+
+  /**
+   * An agent's browser is about to start, or has stopped. A start needs room:
+   * fewer browsers than the machine's limit and, where measurable, memory for
+   * one. Idle agents are stopped to make it (those with a browser first, then
+   * the least recently active), as for an agent's start; otherwise the
+   * browser tool fails with the reason.
+   */
+  private async browserRequest(agentId: string, request: BrowserRequest): Promise<BrowserReply> {
+    if (request.op === "browser_stopped") {
+      if (this.browsers.delete(agentId)) this.scheduleRoster();
+      return { ok: true };
+    }
+    if (this.browsers.has(agentId)) return { ok: true };
+    const others = () => this.runningBrowsers().filter((id) => id !== agentId);
+    const max = this.limits.maxBrowsers;
+    const full = () => others().length >= max || !hasRoomFor(MEMORY_BUDGET.browser);
+    while (full()) {
+      const idle = [...this.bridges.values()]
+        .filter((bridge) => bridge.id !== agentId && bridge.processAlive && !this.waiting.has(bridge.id)
+          && bridge.status === "idle" && !bridge.hasPendingRequests)
+        .sort((a, b) => Number(this.browsers.has(b.id)) - Number(this.browsers.has(a.id)) || a.lastActiveAt - b.lastActiveAt);
+      if (!idle.length || !(await this.stopAgent(idle[0]))) break;
+      this.log(`agent ${idle[0].id} was stopped to make room for a browser`);
+    }
+    if (others().length >= max) {
+      return { ok: false, error: `This machine runs at most ${max} agent browser${max === 1 ? "" : "s"} at once and they are all in use by agents that are working. Try again when one of them is done, or continue without the browser tools.` };
+    }
+    if (!hasRoomFor(MEMORY_BUDGET.browser)) {
+      const available = availableMemory();
+      return { ok: false, error: `There is not enough free memory for a browser (about ${Math.round((available ?? 0) / 1024 / 1024)} MiB available, a browser needs about ${Math.round(MEMORY_BUDGET.browser / 1024 / 1024)} MiB). Try again later, or continue without the browser tools.` };
+    }
+    this.browsers.add(agentId);
+    this.scheduleRoster();
+    return { ok: true };
   }
 
   /** Stop an idle agent's process (and its dedicated desktop) to free memory. */
@@ -2027,6 +2081,7 @@ export class AgentRegistry implements AgentHub {
       skillExists: (name) => skillExists(this.stateDir, name),
       sandboxAvailable,
       recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
+      browser: (instanceId, request) => this.browserRequest(instanceId, request),
     };
   }
 
