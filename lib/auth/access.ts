@@ -151,6 +151,10 @@ export function isPublicPath(url: URL, dev: boolean): boolean {
   const { pathname } = url;
   if (pathname === LOGIN_PATH || pathname === "/favicon.ico") return true;
   if (pathname.startsWith("/brand/") || pathname.startsWith("/_next/static/")) return true;
+  // Shared run reports (lib/report/shares.ts): the unguessable id is the permission.
+  if (pathname.startsWith("/share/")) return true;
+  // Task webhooks (lib/tasks/webhook.ts): the task's token is the permission.
+  if (pathname.startsWith("/api/hooks/")) return true;
   if (pathname === "/_next/image") {
     try {
       const target = new URL(url.searchParams.get("url") ?? "", "http://capydesk.invalid");
@@ -402,6 +406,17 @@ export class AccessGuard {
     if (page) redirect(res, `${LOGIN_PATH}?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`);
     else json(res, 401, { error: "需要登录。" });
     return true;
+  }
+
+  /**
+   * Whether a request may carry a secret other than the code (a task's
+   * webhook token): always without an access code; otherwise only over
+   * HTTPS or from this machine, as the code itself.
+   */
+  allowsSecret(req: IncomingMessage): boolean {
+    if (!this.enabled) return true;
+    const source = requestSource(req, this.options.trustProxy);
+    return source.secure || source.local;
   }
 
   /** A WebSocket handshake: its session, or null after refusing it with 401. */

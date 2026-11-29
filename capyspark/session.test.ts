@@ -9,12 +9,12 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai";
 
 import { SessionHistory } from "../lib/agent/history-store";
 import type { HostReply, HostRequest, CapySparkConfig } from "../lib/agent/capyspark-protocol";
 import { LocalGateway } from "./llm";
-import { permissionModule } from "./modules/permission";
+import { permissionModule, reviewPartChars, reviewPrompts, splitAction } from "./modules/permission";
 import type { HostClient, ModuleFactory } from "./modules/types";
 import { boundaryRules } from "./sandbox";
 import { AgentSession } from "./session";
@@ -23,7 +23,7 @@ import { directBackend } from "./tools/direct-backend";
 
 type Json = Record<string, unknown>;
 
-function setup(t: TestContext, options: { approval?: "auto" | "user"; maxTurns?: number; answer?: (request: HostRequest) => HostReply; modules?: ModuleFactory[] } = {}) {
+function setup(t: TestContext, options: { approval?: "auto" | "user" | "agent"; maxTurns?: number; answer?: (request: HostRequest) => HostReply; modules?: ModuleFactory[] } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capyspark-session-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const work = path.join(root, "work");
@@ -216,6 +216,123 @@ test("in user approval mode a denied call is blocked and recorded", async (t) =>
   assert.equal((review.data as Json).decision, "deny");
 });
 
+/**
+ * The faux model as agent and as reviewer: the agent's replies in order; the
+ * reviewer allows, denies an action that shows "DENY", and answers nonsense
+ * to one that shows "GARBLE". Each review's prompt is kept in `reviews`.
+ */
+function agentAndReviewer(replies: AssistantMessage[], reviews: string[]): FauxResponseFactory {
+  return (context) => {
+    const last = context.messages.at(-1);
+    const prompt = last?.role === "user" && typeof last.content === "string" ? last.content : "";
+    if (prompt.startsWith("The user's recent requests:")) {
+      reviews.push(prompt);
+      const action = prompt.slice(prompt.indexOf("Proposed action:"));
+      if (action.includes("GARBLE")) return fauxAssistantMessage("I am not sure.");
+      const deny = action.includes("DENY");
+      return fauxAssistantMessage(JSON.stringify({ decision: deny ? "deny" : "allow", reason: deny ? "包含 DENY" : "与任务相关" }));
+    }
+    const reply = replies.shift();
+    assert.ok(reply, "the agent has a reply left");
+    return reply;
+  };
+}
+
+/** A file's text of about `chars` characters, with `marker` on a line in its middle. */
+function longText(chars: number, marker = "") {
+  const lines: string[] = [];
+  for (let length = 0, i = 0; length < chars; i++) {
+    const line = i === 600 && marker ? marker : `line ${i}: the quick brown fox jumps over the lazy dog`;
+    lines.push(line);
+    length += line.length + 1;
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+test("an action longer than one review reads is split into overlapping parts that hold all of it", () => {
+  const action = JSON.stringify({ path: "big.txt", content: `${longText(70_000)}末尾的表情😀😀😀` }, null, 2);
+  for (const size of [4000, 9999, 30_000]) {
+    const parts = splitAction(action, size);
+    assert.ok(parts.length > 1);
+    assert.equal(parts[0].start, 0);
+    assert.equal(parts.at(-1)!.end, action.length);
+    for (const [index, part] of parts.entries()) {
+      assert.equal(part.text, action.slice(part.start, part.end));
+      assert.ok(part.text.length <= size, "a part fits one review");
+      assert.ok(!/^[\udc00-\udfff]|[\ud800-\udbff]$/.test(part.text), "no surrogate pair is split");
+      if (index > 0) assert.ok(part.start < parts[index - 1].end && part.start > parts[index - 1].start, "parts overlap and move on");
+    }
+  }
+  assert.deepEqual(splitAction("short", 4000), [{ text: "short", start: 0, end: 5 }]);
+
+  // Short actions are reviewed whole, as before.
+  const input = { command: "ls -la" };
+  assert.deepEqual(reviewPrompts("- list files", "bash", input, 100_000), [
+    `The user's recent requests:\n- list files\n\nProposed action:\ntool: bash\narguments: ${JSON.stringify(input, null, 2)}`,
+  ]);
+  // Long ones in parts, each with the path in the outline and the whole of its part.
+  const big = { path: "big.txt", content: longText(100_000) };
+  const prompts = reviewPrompts("- write it", "write", big, 100_000);
+  const parts = splitAction(JSON.stringify(big, null, 2), reviewPartChars(100_000));
+  assert.equal(prompts.length, parts.length);
+  for (const [index, prompt] of prompts.entries()) {
+    assert.match(prompt, /"path": "big\.txt"/);
+    assert.match(prompt, /"content": "<text of \d+ characters>"/);
+    assert.ok(prompt.includes(`Part ${index + 1} of ${parts.length}`));
+    assert.ok(prompt.includes(parts[index].text));
+  }
+  assert.equal(reviewPartChars(undefined), 8000);
+  assert.equal(reviewPartChars(8000), 4000);
+  assert.equal(reviewPartChars(1_000_000), 60_000);
+});
+
+test("in agent approval mode a long write is reviewed in parts by the model, not handed to the user", async (t) => {
+  const { session, faux, events, nextSettle, requests, work } = setup(t, { approval: "agent" });
+  await session.init();
+  const content = longText(100_000);
+  const reviews: string[] = [];
+  faux.setResponses(Array(20).fill(agentAndReviewer([
+    fauxAssistantMessage([fauxToolCall("write", { path: "big.txt", content })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxText("Written.")]),
+  ], reviews)));
+  const settled = nextSettle();
+  await session.prompt("write a long file", undefined, undefined);
+  await settled;
+  assert.deepEqual(requests.filter((request) => request.kind === "permission"), [], "no approval card");
+  assert.equal(fs.readFileSync(path.join(work, "big.txt"), "utf8"), content);
+  assert.ok(reviews.length > 1, "reviewed in parts");
+  for (const review of reviews) assert.ok(review.length < reviewPartChars(100_000) + 6000, "each review fits the model");
+  const review = events.find((event) => event.type === "entry_appended")?.entry as Json;
+  assert.equal((review.data as Json).mode, "agent");
+  assert.equal((review.data as Json).decision, "allow");
+});
+
+test("in agent approval mode one denied part denies a long action, and a failed part asks the user", async (t) => {
+  const { session, faux, events, nextSettle, requests, work } = setup(t, {
+    approval: "agent",
+    answer: (request) => (request.kind === "permission" ? { choice: "deny" } : { cancelled: true }),
+  });
+  await session.init();
+  const reviews: string[] = [];
+  faux.setResponses(Array(40).fill(agentAndReviewer([
+    fauxAssistantMessage([fauxToolCall("write", { path: "denied.txt", content: longText(100_000, "DENY this line") })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("write", { path: "garbled.txt", content: longText(100_000, "GARBLE this line") })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxText("Stopped.")]),
+  ], reviews)));
+  const settled = nextSettle();
+  await session.prompt("write two long files", undefined, undefined);
+  await settled;
+  assert.ok(!fs.existsSync(path.join(work, "denied.txt")));
+  assert.ok(!fs.existsSync(path.join(work, "garbled.txt")));
+  const decisions = events.filter((event) => event.type === "entry_appended").map((event) => (event.entry as { data: Json }).data);
+  assert.deepEqual(decisions.map((data) => [data.mode, data.decision]), [["agent", "deny"], ["user", "deny"]]);
+  assert.equal(decisions[0].reason, "包含 DENY");
+  const cards = requests.filter((request) => request.kind === "permission") as { toolName: string; title: string }[];
+  assert.equal(cards.length, 1, "only the failed review asks");
+  assert.equal(cards[0].toolName, "write");
+  assert.match(cards[0].title, /^自审失败（审查结果无法解析）/);
+});
+
 test("injected messages: context is stored at once, followUp starts a run", async (t) => {
   const { session, faux, events, nextSettle } = setup(t);
   await session.init();
@@ -355,4 +472,41 @@ test("images the model will not see again leave memory; the session file keeps t
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("switching sessions continues an earlier conversation from its own file", async (t) => {
+  const { session, faux, nextSettle, root } = setup(t);
+  await session.init();
+  faux.setResponses([fauxAssistantMessage([fauxText("first answer")])]);
+  let settled = nextSettle();
+  await session.prompt("the first conversation", undefined, undefined);
+  await settled;
+  const first = session.state();
+
+  await session.newSession();
+  faux.setResponses([fauxAssistantMessage([fauxText("second answer")])]);
+  settled = nextSettle();
+  await session.prompt("the second conversation", undefined, undefined);
+  await settled;
+  const second = session.state();
+  assert.notEqual(second.sessionFile, first.sessionFile);
+
+  await session.switchSession(String(first.sessionFile));
+  assert.equal(session.state().sessionId, first.sessionId);
+  const texts = session.messages.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content));
+  assert.equal(texts.length, 1);
+  assert.match(texts[0], /the first conversation/);
+
+  // A reply continues the first file.
+  faux.setResponses([fauxAssistantMessage([fauxText("back again")])]);
+  settled = nextSettle();
+  await session.prompt("continue", undefined, undefined);
+  await settled;
+  assert.match(fs.readFileSync(String(first.sessionFile), "utf8"), /back again/);
+  assert.doesNotMatch(fs.readFileSync(String(second.sessionFile), "utf8"), /back again/);
+
+  // Only files of this agent's session directory.
+  const outside = path.join(root, "elsewhere.jsonl");
+  fs.copyFileSync(String(first.sessionFile), outside);
+  await assert.rejects(session.switchSession(outside), /Not a session of this agent/);
 });

@@ -54,8 +54,20 @@ export type ActivityReply =
   | { ok: true; stale?: { by: string; at: number } }
   | { ok: false; error: string };
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest;
-export type ServerReply = DesktopReply | GroupReply | ActivityReply;
+/**
+ * An agent's browser (capyspark/modules/browser.ts) and the machine's memory
+ * (lib/system/memory.ts): it asks before a browser process starts and says
+ * when it is gone.
+ */
+export type BrowserRequest =
+  /** May a browser start now? Refused (with the reason) when the machine has no room for one. */
+  | { op: "browser_start" }
+  | { op: "browser_stopped" };
+
+export type BrowserReply = { ok: true } | { ok: false; error: string };
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";

@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, ChevronDown, FolderTree, LogOut, Plus, Users } from "lucide-react";
+import { BarChart3, BookOpen, CalendarClock, ChevronDown, FolderTree, LogOut, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
@@ -17,6 +17,8 @@ export function AgentSwitcher({
   onCreate,
   onOpenSkills,
   onOpenWorkspaces,
+  onOpenUsage,
+  onOpenTasks,
   groups = [],
   selectedGroup,
   onSelectGroup,
@@ -29,6 +31,8 @@ export function AgentSwitcher({
   onCreate: () => void;
   onOpenSkills: () => void;
   onOpenWorkspaces: () => void;
+  onOpenUsage?: () => void;
+  onOpenTasks?: () => void;
   /** Groups appear in the same menu on narrow screens. */
   groups?: GroupSummary[];
   selectedGroup?: GroupSummary | null;
@@ -57,7 +61,7 @@ export function AgentSwitcher({
   }, [open]);
 
   if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">CapyDesk</span>;
-  const others = (agents ?? []).filter((agent) => !agent.group && (selectedGroup || agent.id !== selectedId));
+  const others = (agents ?? []).filter((agent) => !agent.group && !agent.task && (selectedGroup || agent.id !== selectedId));
   const waiting = others.some((agent) => agent.requests.length > 0);
 
   return (
@@ -172,6 +176,32 @@ export function AgentSwitcher({
           >
             <FolderTree className="size-4" /> 工作区
           </button>
+          {onOpenTasks && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenTasks();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+            >
+              <CalendarClock className="size-4" /> 定时任务
+            </button>
+          )}
+          {onOpenUsage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenUsage();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+            >
+              <BarChart3 className="size-4" /> 用量
+            </button>
+          )}
           {onSignOut && (
             <button
               type="button"

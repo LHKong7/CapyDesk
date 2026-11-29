@@ -24,6 +24,13 @@ import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
+import { UsageDialog } from "@/components/usage/usage-dialog";
+import { SessionsDialog } from "@/components/chat/sessions-dialog";
+import { RunReportDialog } from "@/components/reports/run-report-dialog";
+import { TasksDialog } from "@/components/tasks/tasks-dialog";
+import { RunReportContext } from "@/components/reports/report-context";
+import type { ReportTarget } from "@/lib/agent/protocol";
+import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
@@ -38,9 +45,11 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
+  /** The run report shown, if any. */
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   /** In a group: the member whose work is open ("查看工作过程"), shown instead of the group chat. */
   const [memberView, setMemberView] = useState<string | null>(null);
   const groupSummary = hub.group ? hub.groups.find((item) => item.id === hub.group!.id) ?? null : null;
@@ -106,7 +115,7 @@ export function Workspace() {
   const bounded = inGroup && !showingMember
     ? (agents ?? []).some((item) => item.group?.id === hub.group?.id && item.boundary !== "off")
     : summary?.boundary !== undefined && summary.boundary !== "off";
-  const own = (agents ?? []).filter((item) => !item.group);
+  const own = (agents ?? []).filter((item) => !item.group && !item.task);
   const panelWorkspaces = useMemo(() => {
     if (groupSummary && !showingMember) {
       // The group's own workspaces: the group workspace (NOTES.md first) and the others.
@@ -138,6 +147,7 @@ export function Workspace() {
       return { workspaceId: primary.id, path: relative };
     };
   }, [panelWorkspaces, hub.workspaces]);
+  const openReport = useCallback((entryId: string) => setReportTarget({ agentId: selectedId, entryId }), [selectedId]);
   const canOpenGroupFile = useCallback((path: string) => groupFile(path) !== null, [groupFile]);
   const openGroupFile = useCallback((path: string) => {
     const target = groupFile(path);
@@ -150,6 +160,7 @@ export function Workspace() {
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
   const { request } = hub;
+  const spent = useAgentSpent(request, dialog === "settings" ? profile?.id ?? null : null);
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
   const fileLinks = useMemo(() => ({ canOpen: canOpenGroupFile, open: openGroupFile }), [canOpenGroupFile, openGroupFile]);
   const voice = useMemo(() => ({
@@ -177,6 +188,8 @@ export function Workspace() {
       onCreate={() => setDialog("create")}
       onOpenSkills={() => setDialog("skills")}
       onOpenWorkspaces={() => setDialog("workspaces")}
+      onOpenUsage={() => setDialog("usage")}
+      onOpenTasks={() => setDialog("tasks")}
       groups={hub.groups}
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
@@ -221,8 +234,10 @@ export function Workspace() {
     );
   } else {
     const member = summary?.group;
+    const taskOf = summary?.task;
     chat = (
       <PathLabelContext.Provider value={pathLabel}>
+      <RunReportContext.Provider value={openReport}>
       <ChatPanel
         agent={agent}
         providers={hub}
@@ -232,7 +247,19 @@ export function Workspace() {
         } : undefined}
         onShowDesktop={() => setMobileView("desktop")}
         upload={upload}
-        title={member ? (
+        onOpenSessions={member || taskOf ? undefined : () => setDialog("sessions")}
+        title={taskOf ? (
+          <span className="flex min-w-0 items-center gap-1.5">
+            <IconButton title="返回" onClick={() => selectAgent(taskOf.agentId)}>
+              <ArrowLeft className="size-4" />
+            </IconButton>
+            {summary && <AgentAvatar name={summary.name} avatar={summary.avatar} size="sm" />}
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-semibold leading-tight">{summary?.name}</span>
+              <span className="block truncate text-[11px] leading-tight text-zinc-500">任务「{taskOf.name}」</span>
+            </span>
+          </span>
+        ) : member ? (
           <span className="flex min-w-0 items-center gap-1.5">
             <IconButton title="返回群聊" onClick={() => setMemberView(null)}>
               <ArrowLeft className="size-4" />
@@ -247,12 +274,12 @@ export function Workspace() {
         headerActions={
           <>
             {inbox}
-            {!member && (
+            {!member && !taskOf && (
               <IconButton title={hub.agentTests[selectedId]?.state === "running" ? "正在测试这个 Agent" : "测试 Agent"} onClick={() => setDialog("test")} disabled={!profile}>
                 <FlaskConical className={`size-4 ${hub.agentTests[selectedId]?.state === "running" ? "animate-pulse text-sky-300" : ""}`} />
               </IconButton>
             )}
-            {!member && (
+            {!member && !taskOf && (
               <IconButton title="Agent 设置" onClick={() => setDialog("settings")} disabled={!profile}>
                 <Settings2 className="size-4" />
               </IconButton>
@@ -260,6 +287,7 @@ export function Workspace() {
           </>
         }
       />
+      </RunReportContext.Provider>
       </PathLabelContext.Provider>
     );
   }
@@ -275,6 +303,9 @@ export function Workspace() {
           onCreate={() => setDialog("create")}
           onOpenSkills={() => setDialog("skills")}
           onOpenWorkspaces={() => setDialog("workspaces")}
+          onOpenUsage={() => setDialog("usage")}
+          onOpenTasks={() => setDialog("tasks")}
+          runningTasks={hub.tasks.filter((task) => task.running).length}
           groups={hub.groups}
           selectedGroupId={hub.group?.id ?? null}
           unread={unread}
@@ -338,6 +369,7 @@ export function Workspace() {
           workspaces={hub.workspaces}
           sandbox={hub.sandbox}
           usage={summary?.usage}
+          spent={spent}
           onOpenSkills={() => setDialog("skills")}
           onOpenWorkspaces={() => setDialog("workspaces")}
           onSave={(input) => {
@@ -354,6 +386,43 @@ export function Workspace() {
           listMcpServers={listMcpServers}
           onTest={() => setDialog("test")}
           onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "sessions" && summary && !summary.group && (
+        <SessionsDialog
+          key={summary.id}
+          agentId={summary.id}
+          agentName={summary.name}
+          request={hub.request}
+          busy={summary.status === "running" || summary.requests.length > 0}
+          onOpened={agent.returnToLatest}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "tasks" && (
+        <TasksDialog
+          tasks={hub.tasks}
+          agents={own}
+          workspaces={hub.workspaces}
+          request={hub.request}
+          onOpenReport={setReportTarget}
+          onOpenInstance={(instanceId) => {
+            if (!agents?.some((item) => item.id === instanceId)) return;
+            setDialog(null);
+            selectAgent(instanceId);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "usage" && (
+        <UsageDialog
+          request={hub.request}
+          onClose={() => setDialog(null)}
+          onEditAgent={(agentId) => {
+            if (!agents?.some((item) => item.id === agentId && !item.group && !item.task)) return;
+            selectAgent(agentId);
+            setDialog("settings");
+          }}
         />
       )}
       {dialog === "test" && profile && !summary?.group && (
@@ -429,6 +498,10 @@ export function Workspace() {
       )}
       {dialog === "workspaces" && (
         <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} showSnapshots={hub.versions} onClose={() => setDialog(null)} />
+      )}
+      {/* Last: it can open from another dialog (a task's runs) and must stay on top. */}
+      {reportTarget && (
+        <RunReportDialog request={hub.request} target={reportTarget} onClose={() => setReportTarget(null)} />
       )}
     </div>
   );
@@ -522,7 +595,7 @@ function groupInputOf(group: GroupSummary): GroupInput {
 function uniqueDesktops(agents: AgentSummary[]): AgentSummary[] {
   const seen = new Set<string>();
   return agents
-    .filter((agent) => !agent.group)
+    .filter((agent) => !agent.group && !agent.task)
     .filter((agent) => agent.desktop.id && !seen.has(agent.desktop.id) && seen.add(agent.desktop.id));
 }
 
@@ -667,4 +740,34 @@ function desktopViewOf(desktopId: string, agents: AgentSummary[], windows: Deskt
     windows: tagged,
     chips,
   };
+}
+
+/** What an agent used today and this month (all its work), while its settings are open. */
+function useAgentSpent(request: ReturnType<typeof useAgents>["request"], agentId: string | null) {
+  const [spent, setSpent] = useState<{ id: string; today: { tokens: number; cost: number }; month: { tokens: number; cost: number } } | null>(null);
+  useEffect(() => {
+    if (!agentId) return;
+    let cancelled = false;
+    const today = localDay();
+    request<UsageReport>({ type: "usage_report", from: `${today.slice(0, 7)}-01`, to: today })
+      .then((report) => {
+        if (cancelled) return;
+        const sum = { id: agentId, today: { tokens: 0, cost: 0 }, month: { tokens: 0, cost: 0 } };
+        for (const bucket of report.buckets) {
+          if (bucket.agentId !== agentId) continue;
+          sum.month.tokens += bucket.tokens;
+          sum.month.cost += bucket.cost;
+          if (bucket.day === today) {
+            sum.today.tokens += bucket.tokens;
+            sum.today.cost += bucket.cost;
+          }
+        }
+        setSpent(sum);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [request, agentId]);
+  return spent && spent.id === agentId ? spent : null;
 }

@@ -33,7 +33,8 @@ Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); CapySpark,
 - Node.js 22.19 or newer
 - System packages: `xvfb`, `x11vnc`, `dbus-x11`, a desktop session (Xfce by
   default), and for the agent `tmux`, `xdotool` and `imagemagick` (and
-  `poppler-utils` to read PDFs)
+  `poppler-utils` to read PDFs; optionally Chrome or Chromium for the browser
+  tools)
 - An API key for a model provider. Operating the desktop needs a model that
   accepts images; Claude is recommended.
 
@@ -41,7 +42,8 @@ Design notes (Chinese): [docs/agent-design.md](docs/agent-design.md); CapySpark,
 
 ```bash
 # 1. System packages (Xvfb, x11vnc, Xfce, tmux, xdotool, ImageMagick).
-#    Use --minimal for Openbox + xterm instead of Xfce.
+#    Use --minimal for Openbox + xterm instead of Xfce; add --chrome for
+#    Google Chrome (the agents' browser tools; Ubuntu's chromium is a snap).
 sudo ./scripts/install-ubuntu-deps.sh
 
 # 2. Node dependencies
@@ -115,9 +117,25 @@ the agent processes don't load them. Its tools:
 | `click`, `type_text`, `press_keys`, `scroll`, `drag`, `move_mouse` | The real pointer and keyboard; the page overlays a ripple at the target and a caption |
 | `open_app` | The application window opens |
 | `wait` | Waits for something to load, then looks again |
+| `browser_navigate`, `browser_snapshot` | The agent's own Chrome window opens a page; the agent reads it as text, with refs like `[e12]` for links and controls |
+| `browser_click`, `browser_type`, `browser_select`, `browser_press`, `browser_scroll` | The page reacts in that window; the real pointer and keyboard stay untouched |
+| `browser_screenshot`, `browser_tabs` | The visible part of the page as an image; the browser's tabs |
 
 Screenshots are scaled to fit 1280×800. The model gives coordinates in
 screenshot pixels and the tools map them back to the desktop.
+
+**Browser.** With a Chrome or Chromium installed (`--chrome` above, or
+`CAPYDESK_BROWSER`), every agent gets its own browser, driven over the Chrome
+DevTools Protocol: pages are read as text and acted on by element, which is
+faster and cheaper than screenshots and clicks, and it needs no desktop turn.
+The window shows on the agent's desktop; agents without a desktop get a
+headless one. Each agent keeps its own browser profile (cookies, sign-ins) in
+its directory, and downloads land in its primary workspace's `downloads/`.
+Only http, https and about:blank can be opened (not local files or browser
+pages), and opening a page, clicking, typing, choosing and pressing keys go
+through the approval mode like the desktop's actions; the approval card names
+the element (e.g. `button "Place order"`). JavaScript dialogs are answered
+(alerts accepted, confirmations cancelled) and file uploads are not supported.
 
 **Documents.** Attach files in the chat (the paperclip, paste, or drag them
 in): images go to the model, other files are saved in the agent's working
@@ -156,6 +174,15 @@ In the chat you can:
   the screen before continuing.
 - Pick the **model** and the **approval mode**, start a **new conversation**,
   and manage **API keys**.
+- Open **earlier conversations** (the history button): they are listed
+  newest first, titled by their first message or a name you give, searchable
+  by what you and the agent said, and the agent continues an opened one with
+  its context.
+- Open the **run report** of any message you sent: every step with its
+  result, approval and screenshots, the files it wrote, time, tokens and
+  cost, and the answer. Export it as HTML or Markdown, or create a read-only
+  **share link** (`/share/<id>`, valid 1, 7 or 30 days, deletable; it needs
+  no sign-in, so send it only to people you trust).
 
 ### Agents and skills
 
@@ -267,8 +294,8 @@ answers are links that open the file in the 文件 tab.
 
 | Mode | Behavior |
 | ---- | -------- |
-| 我来审批 (user, default) | Risky actions (bash, file changes, opening apps, clicks, typing, keys, drags, unknown tools) wait for your approval in the chat: allow once, allow that kind for the session, or deny. Read-only actions run directly. |
-| 智能体自审 (agent) | The current model reviews bash, file changes, `open_app`, typing and unknown tools against your recent requests and allows or denies each one with a reason. If a review fails, you are asked instead. |
+| 我来审批 (user, default) | Risky actions (bash, file changes, opening apps, clicks, typing, keys, drags, opening and acting on web pages, unknown tools) wait for your approval in the chat: allow once, allow that kind for the session, or deny. Read-only actions run directly. |
+| 智能体自审 (agent) | The current model reviews bash, file changes, `open_app`, typing, the browser's page actions (with the element they act on) and unknown tools against your recent requests and allows or denies each one with a reason. A long action (a large file write, say) is reviewed in parts and runs only if every part is allowed. If a review fails, you are asked instead. |
 | 完全放行 (auto) | Everything runs without review. |
 
 Every decision appears as a badge on the tool card. The mode applies to the
@@ -280,6 +307,44 @@ the chat continues the latest one. **浏览历史** opens an older page; use **�
 and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
 message returns to the live conversation. Approvals remain available while
 reading history.
+
+### Scheduled tasks
+
+**定时任务** in the agent list lets an agent work while you are away. A task
+is a prompt for one agent, started:
+
+- on a **schedule** (five-field cron in the server's local time, e.g.
+  `0 9 * * 1-5`; runs missed while the server was down are not made up),
+- by a **webhook**: `POST /api/hooks/<task id>` with
+  `Authorization: Bearer <token>` (shown once, regenerable; only its hash is
+  stored). The body, up to 64 KiB, is given to the agent as data. With an
+  access code set, tokens are accepted only over HTTPS or from the machine,
+- when a **new file** lands in a workspace folder (each file once it has
+  stopped changing; files already there, and files the task itself wrote,
+  don't count),
+- or by hand.
+
+Each task runs in its own instance of the agent (the agent's model, tools,
+approval mode and budget; its own conversations and terminal), one run at a
+time with a short queue. When nobody is watching, approvals are refused and
+recorded with the run (or, if you choose, wait in the inbox). Every run is
+recorded with its status, summary and usage, and opens as a run report.
+
+```bash
+curl -X POST http://127.0.0.1:3000/api/hooks/<task id> \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"ticket": 42}'
+```
+
+### Usage and budgets
+
+**用量** in the agent list shows what the models used: totals, a daily chart
+and breakdowns by agent, model and source (chat, group, task, test), from
+every reply's usage (kept in `.capydesk/usage/`). In an agent's advanced
+settings you can give it a daily and monthly budget in dollars and/or
+tokens, over all its work: once a limit is used up it starts nothing new,
+and a run ends after the turn that uses up what was left. Models without
+prices (local ones) count tokens only.
 
 ### Testing an agent
 
@@ -366,6 +431,9 @@ same variables, for example when you click Start in the UI.
 | `CAPYDESK_STATE_DIR`       | `./.capydesk`      | Where pid files, logs and agent settings are kept               |
 | `CAPYDESK_AGENT_CWD`       | your home directory | Working directory of the default agent (the built-in 主目录 workspace) |
 | `CAPYDESK_WORKSPACE_ROOTS` | your home directory | Directories (separated like `PATH`) under which existing folders can be attached as workspaces |
+| `CAPYDESK_BROWSER`         | the first found    | Chrome/Chromium for the browser tools: a path or command. Otherwise `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge` on `PATH` (a deb build before Ubuntu's snap wrapper) |
+| `CAPYDESK_BROWSER_ARGS`    | none               | Extra Chrome switches, e.g. `--no-sandbox` where Chrome's sandbox can't run (some containers) |
+| `CAPYDESK_BROWSER_TRANSPORT` | `pipe`           | `port` connects over `--remote-debugging-port` and DevToolsActivePort instead of a pipe (a local port other processes could use) |
 | `CAPYDESK_CAPYSPARK_DIR`        | `./.capydesk/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. A `.capydesk/igor` (or `.capydesk/pi`) from an older version is moved here on the first start |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `CAPYDESK_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
@@ -375,6 +443,7 @@ same variables, for example when you click Start in the UI.
 | `CAPYDESK_ALLOW_HTTP_LOGIN` | off               | Accept the access code over plain HTTP from other machines (trusted networks only) |
 | `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
 | `CAPYDESK_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
+| `CAPYDESK_MAX_BROWSERS`    | from memory        | How many agents' browsers (browser tools) may run at once (1 on 2 GiB, 6 on 4 GiB) |
 | `CAPYDESK_DEDICATED_SESSION` / `CAPYDESK_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `CAPYDESK_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
 | `CAPYDESK_ALLOWED_HOSTS`   | none               | Host names (besides localhost and IP addresses) this server may be reached by, comma-separated, e.g. a reverse proxy's domain |
@@ -467,6 +536,10 @@ Built-in protections:
 - With `CAPYDESK_ACCESS_CODE` set, nothing is served without a signed
   session cookie (HttpOnly, SameSite=Lax, Secure over HTTPS), and pages can't
   be framed by other sites. A WebSocket is closed when its session ends.
+  Two paths carry their own permission instead: shared run reports
+  (`/share/<id>`, an unguessable id; static pages that run no scripts and
+  expire) and task webhooks (`POST /api/hooks/<task id>` with the task's
+  token, accepted only over HTTPS or from the machine).
 
 - x11vnc only listens on 127.0.0.1. The browser reaches it only through the
   `/websockify` bridge.
@@ -513,7 +586,8 @@ capyspark/               CapySpark, the agent runtime (one process per agent)
   worker.ts              the agent process: session, tools, modules
   gateway.ts             the model gateway (pi's ModelRuntime, credentials)
   loop.ts, session.ts    agent loop; runs, queue, retries, compaction
-  tools/, modules/       file and shell tools; permissions, desktop, MCP, …
+  tools/, modules/       file and shell tools; permissions, desktop, browser, MCP, …
+  browser/               the browser tools' Chrome: launch, CDP client, page reading
   x11.ts                 screenshots, mouse and keyboard (xdotool, ImageMagick)
   terminal.ts            bash backend that runs in the visible Agent Terminal
   terminal-runner.sh     job runner inside the Agent Terminal's tmux pane
@@ -537,6 +611,7 @@ lib/agent/
 lib/desktop/
   config.ts              Defaults + CAPYDESK_* env parsing
   manager.ts             Spawns/stops Xvfb, session, x11vnc; pid/state files
+  browser.ts             Finds the Chrome/Chromium for the browser tools
   vnc-proxy.ts           WebSocket ⇄ TCP bridge (websockify equivalent)
   origin.ts              Same-origin checks
   types.ts               Types shared with the browser
@@ -560,6 +635,9 @@ types/novnc.d.ts         Typings for @novnc/novnc
   Apps started with `open_app` log to `.capydesk/logs/apps.log`.
 - **Agent can't see the screen**: the selected model must accept images; the
   model picker shows a warning icon otherwise.
+- **No browser tools**: `npm run desktop:doctor` shows which Chrome/Chromium
+  was found (none, or Ubuntu's snap, which fails in containers). If Chrome
+  exits at once with a sandbox error, set `CAPYDESK_BROWSER_ARGS=--no-sandbox`.
 
 ## License
 

@@ -54,24 +54,139 @@ function recentUserRequests(context: ModuleContext): string {
   return texts.slice(-3).map((text) => `- ${text.slice(0, 1500)}`).join("\n") || "(none)";
 }
 
-/** How much of an action the reviewer reads; a longer one goes to the user. */
-const REVIEW_CHARS = 4000;
+/** What a review request holds besides the action, in tokens: the instructions, the user's requests, an outline, the answer. */
+const REVIEW_OVERHEAD_TOKENS = 8000;
+/** The fewest and the most characters of an action one review reads. */
+const MIN_PART_CHARS = 4000;
+const MAX_PART_CHARS = 60_000;
+/** Neighboring parts share this many characters, so a short passage cut at a boundary is whole in one of them. */
+const PART_OVERLAP = 500;
+/** Parts of one action reviewed at the same time. */
+const PART_CONCURRENCY = 3;
+/** A long action's outline shows strings longer than this by their length, and stops after OUTLINE_CHARS. */
+const OUTLINE_STRING = 200;
+const OUTLINE_CHARS = 2000;
 
-async function selfReview(context: ModuleContext, toolName: string, input: Record<string, unknown>, signal: AbortSignal) {
+type Verdict = { decision: "allow" | "deny"; reason: string };
+
+/**
+ * How many characters of an action one review reads: a third of what the
+ * model's context window leaves (a character can take more than one token).
+ */
+export function reviewPartChars(contextWindow: number | undefined): number {
+  const room = contextWindow && Number.isFinite(contextWindow) ? contextWindow : 32_000;
+  return Math.max(MIN_PART_CHARS, Math.min(MAX_PART_CHARS, Math.floor((room - REVIEW_OVERHEAD_TOKENS) / 3)));
+}
+
+export interface ActionPart {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/**
+ * Split an action into parts of at most `size` characters that together hold
+ * every character of it, overlapping by PART_OVERLAP; a part ends at a line
+ * break when there is one in its last fifth, and never inside a surrogate pair.
+ */
+export function splitAction(action: string, size: number): ActionPart[] {
+  const parts: ActionPart[] = [];
+  let start = 0;
+  for (;;) {
+    let end = Math.min(action.length, start + size);
+    if (end < action.length) {
+      const lineBreak = action.lastIndexOf("\n", end - 1);
+      if (lineBreak + 1 > start + size * 0.8) end = lineBreak + 1;
+      else if (isHighSurrogate(action.charCodeAt(end - 1))) end -= 1;
+    }
+    parts.push({ text: action.slice(start, end), start, end });
+    if (end >= action.length) return parts;
+    start = end - PART_OVERLAP;
+    if (isLowSurrogate(action.charCodeAt(start))) start -= 1;
+  }
+}
+
+/** The arguments with long strings replaced by their length: what every part's review is told about the whole action. */
+function outline(input: Record<string, unknown>): string {
+  const text = JSON.stringify(input, (_key, value: unknown) => (typeof value === "string" && value.length > OUTLINE_STRING ? `<text of ${value.length} characters>` : value), 2);
+  return text.length > OUTLINE_CHARS ? `${text.slice(0, OUTLINE_CHARS)}\n… (the outline stops here; the parts hold everything)` : text;
+}
+
+/**
+ * The reviewer's prompts for an action: one with the whole action when it fits
+ * the reviewer, else one per part. A reviewer that saw only the start could be
+ * shown a harmless start and miss the rest, so every character is reviewed.
+ */
+export function reviewPrompts(requests: string, toolName: string, input: Record<string, unknown>, contextWindow: number | undefined): string[] {
   const action = JSON.stringify(input, null, 2);
-  // A reviewer that saw only the start could be shown a harmless start and miss the rest.
-  if (action.length > REVIEW_CHARS) throw new Error("操作内容太长，自审看不全");
-  const text = await context.session.complete({
-    systemPrompt: REVIEWER_PROMPT,
-    prompt: `The user's recent requests:\n${recentUserRequests(context)}\n\nProposed action:\ntool: ${toolName}\narguments: ${action}`,
-    maxTokens: 300,
-    signal,
-  });
+  const head = `The user's recent requests:\n${requests}\n\nProposed action:\ntool: ${toolName}`;
+  const size = reviewPartChars(contextWindow);
+  if (action.length <= size) return [`${head}\narguments: ${action}`];
+  const parts = splitAction(action, size);
+  const shape = outline(input);
+  return parts.map((part, index) => [
+    head,
+    `The arguments are too long to review at once (${action.length} characters of JSON), so they are split into ${parts.length} parts that are reviewed separately; the action runs only if every part is allowed.`,
+    "Outline of the arguments, long texts left out:",
+    shape,
+    "",
+    `Part ${index + 1} of ${parts.length} of the arguments as JSON (characters ${part.start + 1}-${part.end}; neighboring parts overlap a little, and a part may start or end mid-text):`,
+    part.text,
+    "",
+    "Judge the action by what this part shows: deny if anything in it should not be allowed, but don't deny just because the rest of the action is not shown here.",
+  ].join("\n"));
+}
+
+async function reviewOnce(context: ModuleContext, prompt: string, signal: AbortSignal): Promise<Verdict> {
+  const text = await context.session.complete({ systemPrompt: REVIEWER_PROMPT, prompt, maxTokens: 300, signal });
   const json = text.match(/\{[\s\S]*\}/)?.[0];
   if (!json) throw new Error("审查结果无法解析");
   const verdict = JSON.parse(json);
   if (verdict.decision !== "allow" && verdict.decision !== "deny") throw new Error("审查结果无法解析");
   return { decision: verdict.decision as "allow" | "deny", reason: String(verdict.reason ?? "") };
+}
+
+async function selfReview(context: ModuleContext, toolName: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Verdict> {
+  const prompts = reviewPrompts(recentUserRequests(context), toolName, input, context.session.contextWindow);
+  if (prompts.length === 1) return reviewOnce(context, prompts[0], signal);
+
+  // The action is allowed only if every part is; the first denial or failure stops the other reviews.
+  const stop = new AbortController();
+  const onAbort = () => stop.abort();
+  if (signal.aborted) stop.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const verdicts: Verdict[] = [];
+  let denial: Verdict | undefined;
+  let failure: { error: unknown } | undefined;
+  let next = 0;
+  const worker = async () => {
+    while (!stop.signal.aborted && next < prompts.length) {
+      const index = next++;
+      try {
+        const verdict = await reviewOnce(context, prompts[index], stop.signal);
+        verdicts[index] = verdict;
+        if (verdict.decision === "deny") {
+          denial ??= verdict;
+          stop.abort();
+        }
+      } catch (error) {
+        failure ??= { error };
+        stop.abort();
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(PART_CONCURRENCY, prompts.length) }, worker));
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  if (denial) return denial;
+  if (failure) throw failure.error;
+  if (stop.signal.aborted) throw new Error("审查已取消");
+  return { decision: "allow", reason: verdicts[0].reason };
 }
 
 export interface PermissionOptions {

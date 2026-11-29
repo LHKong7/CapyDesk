@@ -5,12 +5,14 @@ import {
   Camera,
   Check,
   ChevronRight,
+  ChevronsUpDown,
   Command,
   FilePen,
   FilePlus,
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Globe,
   Hourglass,
   Keyboard,
   Loader2,
@@ -18,8 +20,11 @@ import {
   MousePointerClick,
   Move,
   MoveVertical,
+  PanelsTopLeft,
+  ScanText,
   Search,
   SquareTerminal,
+  TextCursorInput,
   Wrench,
   X,
   type LucideIcon,
@@ -51,6 +56,15 @@ const ICONS: Record<string, LucideIcon> = {
   move_mouse: MousePointer2,
   open_app: AppWindow,
   wait: Hourglass,
+  browser_navigate: Globe,
+  browser_snapshot: ScanText,
+  browser_click: MousePointerClick,
+  browser_type: TextCursorInput,
+  browser_select: ChevronsUpDown,
+  browser_scroll: MoveVertical,
+  browser_press: Command,
+  browser_screenshot: Camera,
+  browser_tabs: PanelsTopLeft,
 };
 
 export type ToolStatus = "streaming" | "running" | "done" | "error";
@@ -94,9 +108,11 @@ export function ToolCard({
 
   const args = (call.arguments ?? {}) as Record<string, unknown>;
   const pathLabel = useContext(PathLabelContext);
+  // A browser tool's result names the element it acted on (the arguments only have its ref).
+  const target = call.name.startsWith("browser_") ? ((result?.details ?? run?.result?.details) as { target?: unknown } | undefined)?.target : undefined;
   const shown = pathLabel && FILE_TOOLS.has(call.name) && typeof args.path === "string" && args.path
     ? { ...args, path: pathLabel(args.path) }
-    : args;
+    : typeof target === "string" ? { ...args, target } : args;
   const { label, summary } = describeTool(call.name, shown);
   let status: ToolStatus = result
     ? result.isError

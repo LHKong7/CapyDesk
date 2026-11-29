@@ -111,6 +111,11 @@ CAPYDESK_ACCESS_CODE='访问码' npm run agent:test
 - `/_next/image`，但只限 `url` 指向 `/brand/` 的图片；
 - 开发模式下还有 `/_next/*` 和热更新。
 
+另外两条路径不用会话，而是带着自己的凭据（见 [tasks-reports-usage-design.md](tasks-reports-usage-design.md)）：
+
+- `/share/<id>`：分享的运行报告。id 是 144 位随机数，就是凭据；页面是生成时的静态副本，带严格的 Content-Security-Policy（不运行脚本、不加载外部资源），到期或删除后失效。
+- `POST /api/hooks/<任务 id>`：定时任务的 webhook。要带任务的密钥（`Authorization: Bearer`），服务器只存它的 SHA-256；设了访问码时，和访问码一样只接受 HTTPS 或本机的请求（`AccessGuard.allowsSecret`）。
+
 截图（`/agent-images/`）、`/api/desktop`、主页面等都需要会话。
 
 ### 登录

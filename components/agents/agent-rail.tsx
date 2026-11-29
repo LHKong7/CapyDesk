@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, BookOpen, FolderTree, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
+import { AppWindow, BarChart3, BookOpen, CalendarClock, FolderTree, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -24,8 +24,9 @@ export function agentActivity(agent: AgentSummary): string {
 const MiB = 1024 * 1024;
 
 /** An agent's name as marks and lists show it: a member instance also names its group. */
-export function agentLabel(agent: Pick<AgentSummary, "name" | "group">): string {
-  return agent.group ? `${agent.name} · 群「${agent.group.name}」` : agent.name;
+export function agentLabel(agent: Pick<AgentSummary, "name" | "group" | "task">): string {
+  if (agent.group) return `${agent.name} · 群「${agent.group.name}」`;
+  return agent.task ? `${agent.name} · 任务「${agent.task.name}」` : agent.name;
 }
 
 /** The list of agents and groups beside the chat (wide screens). */
@@ -37,6 +38,9 @@ export function AgentRail({
   onCreate,
   onOpenSkills,
   onOpenWorkspaces,
+  onOpenUsage,
+  onOpenTasks,
+  runningTasks = 0,
   groups,
   selectedGroupId,
   unread,
@@ -52,6 +56,10 @@ export function AgentRail({
   onCreate: () => void;
   onOpenSkills: () => void;
   onOpenWorkspaces: () => void;
+  onOpenUsage: () => void;
+  onOpenTasks: () => void;
+  /** Scheduled tasks running now. */
+  runningTasks?: number;
   groups: GroupSummary[];
   selectedGroupId: string | null;
   /** Unread messages per group. */
@@ -61,7 +69,7 @@ export function AgentRail({
   /** Shown when the server asks for an access code (components/access.ts). */
   onSignOut?: () => void;
 }) {
-  const own = (agents ?? []).filter((agent) => !agent.group);
+  const own = (agents ?? []).filter((agent) => !agent.group && !agent.task);
   const byId = new Map(own.map((agent) => [agent.id, agent]));
   return (
     <nav aria-label="Agent 列表" className="flex h-full w-56 shrink-0 flex-col border-r border-white/10 bg-zinc-900/60">
@@ -182,6 +190,25 @@ export function AgentRail({
       >
         <FolderTree className="size-4" /> 工作区
       </button>
+      <button
+        type="button"
+        onClick={onOpenUsage}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <BarChart3 className="size-4" /> 用量
+      </button>
+      <button
+        type="button"
+        onClick={onOpenTasks}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <CalendarClock className="size-4" /> 定时任务
+        {runningTasks > 0 && (
+          <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-sky-300">
+            <Loader2 className="size-3 animate-spin" /> {runningTasks}
+          </span>
+        )}
+      </button>
       {onSignOut && (
         <button
           type="button"
@@ -195,6 +222,7 @@ export function AgentRail({
         <div className="border-t border-white/10 px-3 py-2 text-[11px] text-zinc-500">
           运行中 {resources.runningAgents} / {resources.maxRunningAgents}
           {resources.maxDesktops > 0 && ` · 独占桌面 ${resources.runningDesktops} / ${resources.maxDesktops}`}
+          {resources.runningBrowsers > 0 && ` · 浏览器 ${resources.runningBrowsers} / ${resources.maxBrowsers}`}
           {resources.availableMemory !== null && ` · 可用内存 ${Math.round(resources.availableMemory / MiB)} MiB`}
         </div>
       )}

@@ -595,7 +595,7 @@ interface TerminalBackend {
 
 - **询问用户**：`host.request({ kind: "permission", toolCallId, toolName, args, reason: "approval" | "boundary" | "app", title, choices })`，答复 `{ choice: "allow" | "allow_session" | "deny" }`。服务器按 `reason` 画审批卡片，不再解析标题里的 JSON。
 - **“本次会话都允许”**：记在内存里，新会话时清空，和现在一样。
-- **审查模型**：提示词和现在相同（英文），输入是工具调用和用户最近的请求，输出 `{"decision","reason"}`；审查本身失败时转为询问用户。
+- **审查模型**：提示词和现在相同（英文），输入是工具调用和用户最近的请求，输出 `{"decision","reason"}`；审查本身失败时转为询问用户。参数超出一次审查能读的长度（按模型的上下文窗口算，4000 到 60000 个字符）时分成相互重叠的几段，每段附上参数的概要分别审查，每个字符都审到；全部通过才放行，一段拒绝就拒绝。
 - **记录**：每个决定写成会话里的 `custom` 条目，`customType: "capydesk-review"`，数据 `{ toolCallId, toolName, mode, decision, reason? }`，和现在相同，所以 `history-store.ts` 和 bridge 画标签的代码不用改。写入后发 `entry_appended`。
 - 被拒绝的调用返回错误结果，理由加上“换一种做法或询问用户”的提示。
 

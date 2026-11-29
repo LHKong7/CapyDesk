@@ -11,6 +11,7 @@
  * Each bridge runs the agent described by its profile (lib/agent/profile.ts);
  * without one it runs the default agent with CapyDesk's original file layout.
  */
+import fs from "node:fs";
 import os from "node:os";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -37,6 +38,7 @@ import {
   agentPaths,
   buildCapySparkConfig,
   defaultAgentProfile,
+  defaultSessionDir,
   skillsDir,
   type AgentPaths,
   type AgentProfile,
@@ -65,10 +67,12 @@ import {
   writeAgentSettings,
 } from "./settings";
 import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
+import { findSession, listSessions, searchSessions, setSessionTitle, type SessionInfo, type SessionMatch } from "./session-list";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { AdmitCancelled } from "../system/memory";
+import { amountOf, type UsageAmount } from "../usage/usage-config";
 import { toUiEvent } from "./ui-event";
 
 type Json = Record<string, unknown>;
@@ -107,11 +111,13 @@ interface BridgeOptions {
   paths?: AgentPaths;
   /** For a member instance: the group it works in and the agent it is. */
   group?: BridgeGroup;
+  /** For a task instance: the scheduled task it runs and the agent it is. */
+  task?: BridgeTask;
   /**
    * The agent finished working (its run settled), with its last answer and what
    * the run used (null when unknown); for group replies and round budgets.
    */
-  onSettled?: (result: { aborted: boolean; text: string | null; usage: RunUsage | null; error?: string }) => void;
+  onSettled?: (result: SettledResult) => void;
   /** The agent started working (a run began). */
   onRunStarted?: () => void;
   /** An API key or custom provider was saved from this agent's chat (auth.json / models.json changed). */
@@ -120,6 +126,21 @@ interface BridgeOptions {
   gateway?: ModelGateway;
   /** An agent test's instance (lib/agent/agent-test.ts): its process also offers the scripted test model. */
   selfTest?: boolean;
+  /** A model reply ended: what it used (for the usage ledger). */
+  onUsage?: (usage: { provider: string; model: string; amount: UsageAmount }) => void;
+  /**
+   * The agent's own budget (profile.budget) as it stands now: what is left for
+   * a run starting now, or why none may start. Checked before every prompt.
+   */
+  agentBudget?: () => AgentBudgetCheck;
+}
+
+/** What is left of an agent's budget (lib/usage/usage-config.ts). */
+export interface AgentBudgetCheck {
+  /** Why no run may start now (a limit is used up). */
+  exceeded: string | null;
+  /** The most a run may use; null without limits. */
+  remainder: RunBudget | null;
 }
 
 export interface BridgeGroup {
@@ -127,6 +148,30 @@ export interface BridgeGroup {
   name: string;
   agentId: string;
 }
+
+export interface BridgeTask {
+  id: string;
+  name: string;
+  agentId: string;
+}
+
+/** How a run ended: its last answer and what it used (null when unknown). */
+export interface SettledResult {
+  aborted: boolean;
+  text: string | null;
+  usage: RunUsage | null;
+  error?: string;
+  /** CapySpark's stop reason (`max_turns`, `budget`, …), when the run settled normally. */
+  stopReason?: string;
+}
+
+/** The agent's own budget is used up: no run may start (lib/usage/usage-config.ts). */
+export class BudgetExceededError extends Error {
+  override name = "BudgetExceededError";
+}
+
+/** An approval refused because nobody watches (a scheduled task's `approvals: "skip"`). */
+export type UnattendedApproval = (approval: { toolName: string; title: string }) => void;
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
 const STEP_ARG_CHARS = 200;
@@ -146,9 +191,18 @@ export class AgentBridge {
   private readonly onCredentialsSaved?: () => void | Promise<void>;
   private readonly gateway?: ModelGateway;
   private readonly selfTest: boolean;
+  private readonly onUsage?: BridgeOptions["onUsage"];
+  private readonly agentBudget?: () => AgentBudgetCheck;
+  /** The latest run was limited by the agent's own budget (not a group round's): say so if it stops for it. */
+  private budgetFromAgent = false;
   /** This agent's token at the model gateway (CapySpark), revoked when the process ends. */
   private gatewayToken: string | null = null;
   private _group: BridgeGroup | undefined;
+  private _task: BridgeTask | undefined;
+  /** While set, permission requests are refused at once and reported here (unattended task runs). */
+  private unattended: UnattendedApproval | null = null;
+  /** Waiting for the current run to settle (waitSettled). */
+  private settledWaiters: ((result: SettledResult) => void)[] = [];
   /** The session's totals when last read: a run's usage is the difference. */
   private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
@@ -189,11 +243,14 @@ export class AgentBridge {
     this._profile = options.profile ?? defaultAgentProfile();
     this.paths = options.paths ?? agentPaths(this.stateDir, this._profile.id);
     this._group = options.group;
+    this._task = options.task;
     this.onSettled = options.onSettled;
     this.onRunStarted = options.onRunStarted;
     this.onCredentialsSaved = options.onCredentialsSaved;
     this.gateway = options.gateway;
     this.selfTest = options.selfTest === true;
+    this.onUsage = options.onUsage;
+    this.agentBudget = options.agentBudget;
     this.admit = options.admit;
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
@@ -265,14 +322,54 @@ export class AgentBridge {
     this.onChange?.();
   }
 
-  /** The name its Agent Terminal shows: a member instance says which group it works for. */
-  get displayName(): string {
-    return this._group ? `${this._profile.name} · ${this._group.name}` : this._profile.name;
+  /** For a task instance: its task and agent. */
+  get task(): BridgeTask | undefined {
+    return this._task;
   }
 
-  /** The id of the dedicated desktop it would use: a member instance uses its agent's. */
+  /** The task was renamed. */
+  setTask(task: BridgeTask) {
+    this._task = task;
+    this.onChange?.();
+  }
+
+  /** The agent this bridge works as: itself, or the agent of a member or task instance. */
+  get baseAgentId(): string {
+    return this._group?.agentId ?? this._task?.agentId ?? this._profile.id;
+  }
+
+  /** A member or task instance rather than one of the user's agents. */
+  get isInstance(): boolean {
+    return Boolean(this._group || this._task);
+  }
+
+  /** The name its Agent Terminal shows: a member instance says which group it works for, a task instance which task. */
+  get displayName(): string {
+    if (this._group) return `${this._profile.name} · ${this._group.name}`;
+    if (this._task) return `${this._profile.name} · 任务「${this._task.name}」`;
+    return this._profile.name;
+  }
+
+  /** The id of the dedicated desktop it would use: an instance uses its agent's. */
   get desktopOwner(): string {
-    return this._group?.agentId ?? this._profile.id;
+    return this.baseAgentId;
+  }
+
+  /** Refuse permission requests at once and report them (null: ask the user again). */
+  setUnattended(handler: UnattendedApproval | null) {
+    this.unattended = handler;
+  }
+
+  /** Resolves when the current (or next) run settles, however it ends. */
+  waitSettled(): Promise<SettledResult> {
+    return new Promise((resolve) => this.settledWaiters.push(resolve));
+  }
+
+  private settled(result: SettledResult) {
+    const waiters = this.settledWaiters;
+    this.settledWaiters = [];
+    for (const resolve of waiters) resolve(result);
+    this.onSettled?.(result);
   }
 
   /** The agent process is running or starting (and holding memory). */
@@ -305,6 +402,7 @@ export class AgentBridge {
         id: desktopMode(profile) === "shared" ? "main" : desktopMode(profile) === "dedicated" ? this.desktopOwner : undefined,
       },
       ...(this._group ? { group: { ...this._group } } : {}),
+      ...(this._task ? { task: { ...this._task } } : {}),
       workspaces: profile.workspaces
         ? [{ id: profile.workspaces.primary, access: "write" as const, primary: true }, ...(profile.workspaces.extra ?? [])]
         : profile.cwd ? [] : [{ id: HOME_WORKSPACE_ID, access: "write" as const, primary: true }],
@@ -473,8 +571,7 @@ export class AgentBridge {
       if (desktopMode(profile) !== "none" && display === undefined) throw new Error("桌面没有启动。");
 
       const workspaces = this.launchWorkspaces?.(profile);
-      const primary = workspaces?.find((workspace) => workspace.primary);
-      const cwd = primary?.path ?? profile.cwd ?? process.env.CAPYDESK_AGENT_CWD ?? os.homedir();
+      const cwd = this.cwdOf(workspaces);
       const boundary = profile.boundary ?? "off";
       const baseEnv = {
         // UTF-8 so the Agent Terminal (tmux) and commands handle non-ASCII text.
@@ -569,6 +666,87 @@ export class AgentBridge {
     }
   }
 
+  /** The working directory: the primary workspace, or the profile's (or the server's) directory. */
+  private cwdOf(workspaces: LaunchWorkspace[] | undefined): string {
+    const primary = workspaces?.find((workspace) => workspace.primary);
+    return primary?.path ?? this.profile.cwd ?? process.env.CAPYDESK_AGENT_CWD ?? os.homedir();
+  }
+
+  // -------------------------------------------------------------------------
+  // Conversations (session files)
+  // -------------------------------------------------------------------------
+
+  /** Where this agent's sessions are, as CapySpark keeps them. */
+  sessionDirectory(): string {
+    if (this.sessionFile) return path.dirname(this.sessionFile);
+    if (this.paths.sessionDir) return this.paths.sessionDir;
+    return defaultSessionDir(capySparkDir(this.stateDir), this.cwdOf(this.launchWorkspaces?.(this.profile)));
+  }
+
+  /** The session file the agent works in (once it has started), for run reports. */
+  get currentSessionFile(): string | undefined {
+    return this.sessionFile;
+  }
+
+  /** Every conversation of the agent, newest first, and which one is open. */
+  async listSessions(): Promise<{ sessions: SessionInfo[]; current: string | null }> {
+    return { sessions: await listSessions(this.sessionDirectory()), current: this.meta.sessionId ?? null };
+  }
+
+  async searchSessions(query: string): Promise<SessionMatch[]> {
+    return searchSessions(this.sessionDirectory(), query);
+  }
+
+  renameSession(sessionId: string, title: string) {
+    setSessionTitle(this.sessionDirectory(), sessionId, title);
+  }
+
+  /** Move a conversation (not the open one) to the trash. */
+  async deleteSession(sessionId: string) {
+    if (sessionId === this.meta.sessionId) throw new Error("不能删除正在进行的会话，请先切换到别的会话。");
+    const dir = this.sessionDirectory();
+    const file = await findSession(dir, sessionId);
+    if (!file) throw new Error("这个会话已不存在。");
+    const trash = path.join(this.stateDir, "trash", "sessions");
+    fs.mkdirSync(trash, { recursive: true, mode: 0o700 });
+    fs.renameSync(file, path.join(trash, `${this.id}-${new Date().toISOString().replace(/[:.]/g, "-")}-${path.basename(file)}`));
+    setSessionTitle(dir, sessionId, "");
+    this.log(`agent ${this.id}: session ${sessionId} moved to the trash`);
+  }
+
+  /** Continue an earlier conversation; the current one stays in the list. */
+  async openSession(sessionId: string) {
+    if (this.meta.status === "running" || this.hasPendingRequests) throw new Error("Agent 正在工作，请先停止当前任务再切换会话。");
+    if (sessionId === this.meta.sessionId) return;
+    const file = await findSession(this.sessionDirectory(), sessionId);
+    if (!file) throw new Error("这个会话已不存在。");
+    while (this.starting) await this.starting.catch(() => {});
+    if (this.stopping) await this.stopping;
+    const agent = this.agentProcess;
+    if (!agent?.alive) {
+      // The process opens it when it starts.
+      this.sessionFile = file;
+      this.setMeta({ lastRun: undefined });
+      await this.ensureStarted();
+      return;
+    }
+    this.setMeta({ status: "starting" });
+    this.starting = (async () => {
+      this.cancelPendingRequests();
+      await agent.send({ type: "switch_session", sessionPath: file });
+      this.setMeta({ lastRun: undefined });
+      await this.refreshFromAgent(agent);
+      await this.applySavedModel(agent);
+      void this.refreshUsage();
+      this.setMeta({ status: "idle" });
+      return agent;
+    })().catch((error) => {
+      this.setMeta({ status: "error", error: (error as Error).message });
+      throw error;
+    }).finally(() => { this.starting = null; });
+    await this.starting;
+  }
+
   /** Give up this agent's gateway token (its CapySpark process ended). */
   private revokeToken() {
     if (this.gatewayToken) this.gateway?.revokeToken(this.gatewayToken);
@@ -598,7 +776,7 @@ export class AgentBridge {
    */
   private endInterruptedRun(running: boolean, error: string) {
     this.onRunEnded?.();
-    if (running) this.onSettled?.({ aborted: true, text: null, usage: null, error });
+    if (running) this.settled({ aborted: true, text: null, usage: null, error });
   }
 
   private async restartAgent() {
@@ -744,6 +922,7 @@ export class AgentBridge {
       }
     }
     if (uiEvent) this.transcript = applyEvent(this.transcript, uiEvent);
+    if (type === "message_end") this.reportUsage(event.message as Json | undefined);
 
     switch (type) {
       case "agent_start":
@@ -795,11 +974,15 @@ export class AgentBridge {
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
       this.onRunEnded?.();
-      if ((event.report as RunReport | undefined)?.stopReason === "max_turns") {
+      const stopReason = (event.report as RunReport | undefined)?.stopReason;
+      if (stopReason === "max_turns") {
         const limit = this.profile.limits?.maxTurnsPerRun;
         this.notify("warning", `已达到每次运行最多 ${limit ?? ""} 轮的上限，Agent 先停下了。发一句“继续”可以让它接着做。`);
+      } else if (stopReason === "budget" && this.budgetFromAgent) {
+        this.notify("warning", `${this.agentBudget?.().exceeded ?? "这个 Agent 的用量预算快用完了"}，Agent 先停下了。可以在 Agent 设置里调整预算。`);
       }
-      this.reportSettled(Boolean(event.aborted));
+      const report = event.report as RunReport | undefined;
+      this.reportSettled(Boolean(event.aborted), stopReason, report?.errorMessage);
       if (this.meta.pendingRestart) {
         this.restartAgent().catch((error) => this.log(`restart after profile change failed: ${(error as Error).message}`));
       } else {
@@ -828,14 +1011,20 @@ export class AgentBridge {
    * Update the usage, and tell the group what the agent answered and what the
    * run used. Both asked right away, before any later prompt can start a new run.
    */
-  private reportSettled(aborted: boolean) {
-    const { onSettled, agentProcess: agent } = this;
+  private reportSettled(aborted: boolean, stopReason?: string, errorMessage?: string) {
+    const { agentProcess: agent } = this;
     const usage = this.refreshUsage();
-    if (!onSettled || !agent) return;
+    if ((!this.onSettled && !this.settledWaiters.length) || !agent) return;
     const text = agent.send<{ text?: string | null }>({ type: "get_last_assistant_text" })
       .then((data) => (typeof data?.text === "string" ? data.text : null))
       .catch(() => lastAssistantText(this.transcript.messages));
-    void Promise.all([text, usage]).then(([text, usage]) => onSettled({ aborted, text, usage }));
+    void Promise.all([text, usage]).then(([text, usage]) => this.settled({
+      aborted,
+      text,
+      usage,
+      ...(stopReason ? { stopReason } : {}),
+      ...(stopReason === "error" && errorMessage ? { error: errorMessage } : {}),
+    }));
   }
 
   /**
@@ -843,8 +1032,9 @@ export class AgentBridge {
    * session (as context, or asking it to answer: `inject`), then the user's
    * own message follows as a real prompt, after any current work.
    */
-  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, budget?: RunBudget, current: () => boolean = () => true) {
+  async deliverGroup(prompt?: { text: string; images?: ImageContent[] }, roundBudget?: RunBudget, current: () => boolean = () => true) {
     this.lastActiveAt = Date.now();
+    const budget = this.runBudget(roundBudget);
     const agent = await this.ensureStarted();
     // The group may have been stopped (or this member removed) while it started: nothing to deliver then.
     if (!current()) return;
@@ -865,9 +1055,10 @@ export class AgentBridge {
    * A user prompt: steered into or queued after current work (`behavior`).
    * A budget (a group round's remainder) only reaches CapySpark; agent has none.
    */
-  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", budget?: RunBudget) {
+  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", roundBudget?: RunBudget) {
     const text = rawText.trim();
     if (!text && !images?.length) return;
+    const budget = this.runBudget(roundBudget);
     const agent = await this.ensureStarted();
     if (this.meta.userControl) {
       this.interruptedByTakeOver = false;
@@ -891,6 +1082,41 @@ export class AgentBridge {
     }
   }
 
+  /**
+   * The budget for a run starting now: a group round's remainder and the
+   * agent's own, whichever is smaller. Throws when the agent's budget is used up.
+   */
+  private runBudget(roundBudget?: RunBudget): RunBudget | undefined {
+    const check = this.agentBudget?.();
+    if (check?.exceeded) throw new BudgetExceededError(`${check.exceeded}，暂时不能开始新的工作。可以在 Agent 设置里调整预算。`);
+    const own = check?.remainder ?? null;
+    const merged: RunBudget = { ...roundBudget };
+    let fromAgent = false;
+    if (own?.maxCost !== undefined && (merged.maxCost === undefined || own.maxCost < merged.maxCost)) {
+      merged.maxCost = own.maxCost;
+      fromAgent = true;
+    }
+    if (own?.maxTokens !== undefined && (merged.maxTokens === undefined || own.maxTokens < merged.maxTokens)) {
+      merged.maxTokens = own.maxTokens;
+      fromAgent = true;
+    }
+    // Queued messages join the current run, which keeps the budget it started with.
+    if (this.meta.status !== "running") this.budgetFromAgent = fromAgent;
+    return merged.maxCost === undefined && merged.maxTokens === undefined ? undefined : merged;
+  }
+
+  /** An assistant message ended: count what it used. */
+  private reportUsage(message: Json | undefined) {
+    if (!this.onUsage || message?.role !== "assistant") return;
+    const amount = amountOf(message.usage);
+    if (!amount) return;
+    try {
+      this.onUsage({ provider: String(message.provider ?? "unknown"), model: String(message.model ?? "unknown"), amount });
+    } catch (error) {
+      this.log(`could not record usage: ${(error as Error).message}`);
+    }
+  }
+
   /** Stop the current work and drop queued messages (the group was stopped). */
   async stopWork() {
     this.cancelPendingRequests();
@@ -909,6 +1135,12 @@ export class AgentBridge {
     if (request.kind === "permission") {
       const agent = this.agentProcess;
       if (!agent) return;
+      if (this.unattended) {
+        // Nobody is there to answer: refuse, and the run's record says so.
+        agent.respondHost(id, { choice: "deny" });
+        this.unattended({ toolName: request.toolName, title: request.title });
+        return;
+      }
       // The session grant covers the whole tool, so name the tool, not this call ("点击", not "双击").
       const { label } = describeTool(request.toolName);
       const labels = request.choices.map((choice) =>

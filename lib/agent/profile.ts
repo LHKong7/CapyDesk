@@ -95,6 +95,26 @@ export function memberPaths(stateDir: string, groupId: string, agentId: string):
   };
 }
 
+/**
+ * A scheduled task's working identity (a task instance, `s-<task id>`;
+ * lib/tasks/): its own sessions, instructions file and Agent Terminal under
+ * the task, but the agent's settings file, so approval mode and model stay
+ * the agent's.
+ */
+export function taskPaths(stateDir: string, taskId: string, agentId: string): AgentPaths {
+  if (!isAgentId(agentId) || !/^[0-9a-f]{8}$/.test(taskId)) throw new Error("Invalid task instance.");
+  const root = path.join(stateDir, "tasks", taskId, "instance");
+  const id = `s-${taskId}`;
+  return {
+    id,
+    settingsFile: agentPaths(stateDir, agentId).settingsFile,
+    sessionDir: path.join(root, "sessions"),
+    instructionsFile: path.join(root, "instructions.md"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `capydesk-agent-${id}`,
+  };
+}
+
 /** The id of an agent's test instance (lib/agent/agent-test.ts); never a stored agent's id. */
 export function testInstanceId(agentId: string): string {
   return `t-${agentId}`;

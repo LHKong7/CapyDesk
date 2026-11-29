@@ -23,6 +23,7 @@ import { HOME_WORKSPACE_ID } from "../lib/workspace/workspace-config";
 import { readJsonl, response, writeJsonl, type Json } from "./jsonl";
 import { SocketGateway, type ModelGateway } from "./llm";
 import { activityModule, deniedNote } from "./modules/activity";
+import { browserModule } from "./modules/browser";
 import { groupModule, workspacesModule } from "./modules/context";
 import { desktopModule } from "./modules/desktop";
 import { documentsModule } from "./modules/documents";
@@ -125,6 +126,8 @@ async function init(config: CapySparkConfig) {
   const modules: ModuleFactory[] = [
     // First: it turns read/write on Office files to the document tools before anyone is asked about them.
     (context) => documentsModule(context),
+    // Before the permission module: it names the element a ref points at, for the approval card and the reviewer.
+    (context) => browserModule(context),
     (context) => permissionModule(context, {
       rules,
       sandbox: config.boundary.mode !== "off" && config.boundary.sandbox,
@@ -181,6 +184,10 @@ async function handle(record: Json): Promise<unknown> {
     case "new_session":
       host.cancelAll();
       await requireSession().newSession();
+      return { cancelled: false };
+    case "switch_session":
+      host.cancelAll();
+      await requireSession().switchSession(String(record.sessionPath ?? ""));
       return { cancelled: false };
     case "set_model":
       return requireSession().setModel(String(record.provider), String(record.modelId));

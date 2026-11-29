@@ -16,6 +16,7 @@ import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-conf
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import type { VoiceLanguage, VoiceSettings } from "./voice";
+import type { TaskInput, TaskSummary } from "../tasks/task-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -168,6 +169,8 @@ export interface AgentSummary {
   lease?: { holding: boolean; waiting?: number };
   /** A member instance: the agent `agentId` working in group `id`. */
   group?: { id: string; name: string; agentId: string };
+  /** A task instance: the agent `agentId` running scheduled task `id`. */
+  task?: { id: string; name: string; agentId: string };
   /** The workspaces it works with (the primary one first). */
   workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
   /** How strictly it is kept to its workspaces. */
@@ -218,6 +221,9 @@ export interface ResourceInfo {
   /** Dedicated desktops in use, and how many this machine allows (0: none). */
   runningDesktops: number;
   maxDesktops: number;
+  /** Agents' browsers (browser tools) running, and how many this machine allows. */
+  runningBrowsers: number;
+  maxBrowsers: number;
   /** Bytes available for new processes, when measurable. */
   availableMemory: number | null;
   totalMemory: number;
@@ -294,6 +300,11 @@ export type ClientMessage =
    */
   | { type: "test_agent"; requestId: string; agentId: string; options?: AgentTestOptions }
   | { type: "cancel_agent_test"; agentId: string }
+  /** Model usage between two local days (YYYY-MM-DD, inclusive). Reply `UsageReport` (lib/usage/usage-config.ts). */
+  | { type: "usage_report"; requestId: string; from: string; to: string }
+  | SessionRequest
+  | ReportRequest
+  | TaskRequest
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
@@ -431,6 +442,91 @@ export type GroupClientMessage =
   /** Messages before `before` (a seq), for scrolling back. */
   | { type: "load_group_history"; requestId: string; groupId: string; before: number };
 
+/** One conversation as the history list shows it. */
+export interface SessionInfo {
+  id: string;
+  title: string;
+  /** The title was given by the user (otherwise it is the first message). */
+  named: boolean;
+  createdAt: number;
+  updatedAt: number;
+  /** File size in bytes (screenshots make sessions large). */
+  size: number;
+}
+
+export interface SessionMatch {
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  hits: { entryId: string; role: "user" | "assistant" | "custom"; snippet: string; at?: number }[];
+}
+
+/**
+ * One agent's conversations (its session files; lib/agent/session-list.ts).
+ * Each gets a `reply`: `list_sessions` → `{ sessions: SessionInfo[]; current: string | null }`,
+ * `search_sessions` → `{ matches: SessionMatch[] }`, the others `{}`.
+ * `agentId` may name a member instance too.
+ */
+export type SessionRequest =
+  | { type: "list_sessions"; requestId: string; agentId: string }
+  | { type: "search_sessions"; requestId: string; agentId: string; query: string }
+  /** Continue that conversation (the agent must not be working). */
+  | { type: "open_session"; requestId: string; agentId: string; sessionId: string }
+  /** The user's title for it ("" goes back to its first message). */
+  | { type: "rename_session"; requestId: string; agentId: string; sessionId: string; title: string }
+  /** Move it to the trash (not the open one). */
+  | { type: "delete_session"; requestId: string; agentId: string; sessionId: string };
+
+export const SESSION_REQUEST_TYPES = [
+  "list_sessions", "search_sessions", "open_session", "rename_session", "delete_session",
+] as const satisfies readonly SessionRequest["type"][];
+
+/**
+ * Which run a report is about: a run of an agent's conversation (the current
+ * one unless `sessionId`; the run `entryId` belongs to, else the latest), or
+ * a scheduled task's run.
+ */
+export type ReportTarget =
+  | { agentId: string; sessionId?: string; entryId?: string }
+  | { taskId: string; runId: string };
+
+/** Run reports and their share links (lib/report/). Each gets a `reply`. */
+export type ReportRequest =
+  /** Reply `RunReportData` (lib/report/report-config.ts), images as `/agent-images/` URLs. */
+  | { type: "run_report"; requestId: string; target: ReportTarget }
+  /** Reply `{ name, mimeType, data }` (base64), like download_file. */
+  | { type: "export_run_report"; requestId: string; target: ReportTarget; format: "html" | "markdown" }
+  /** A read-only page at `/share/<id>` for `days` days. Reply `ShareInfo`. */
+  | { type: "share_run_report"; requestId: string; target: ReportTarget; days: number }
+  /** Reply `{ shares: ShareInfo[] }`. */
+  | { type: "list_shares"; requestId: string }
+  /** Reply `{ shares: ShareInfo[] }`. */
+  | { type: "delete_share"; requestId: string; id: string };
+
+export const REPORT_REQUEST_TYPES = [
+  "run_report", "export_run_report", "share_run_report", "list_shares", "delete_share",
+] as const satisfies readonly ReportRequest["type"][];
+
+/** Scheduled tasks (lib/tasks/). Each gets a `reply`; every tab gets `tasks` when they change. */
+export type TaskRequest =
+  /** Reply `{ taskId, token? }`: a webhook task's token is shown only now. */
+  | { type: "create_task"; requestId: string; task: TaskInput }
+  /** Reply `{ token? }` (a task switched to a webhook gets one). */
+  | { type: "update_task"; requestId: string; taskId: string; task: TaskInput }
+  | { type: "delete_task"; requestId: string; taskId: string }
+  /** Run it now (queued after a run in progress). */
+  | { type: "run_task"; requestId: string; taskId: string }
+  /** Stop its run and drop the queued ones. */
+  | { type: "stop_task"; requestId: string; taskId: string }
+  /** Reply `{ runs: TaskRun[] }`, newest first. */
+  | { type: "task_runs"; requestId: string; taskId: string }
+  /** Reply `{ token }`; the old token stops working. */
+  | { type: "regenerate_task_token"; requestId: string; taskId: string };
+
+export const TASK_REQUEST_TYPES = [
+  "create_task", "update_task", "delete_task", "run_task", "stop_task", "task_runs", "regenerate_task_token",
+] as const satisfies readonly TaskRequest["type"][];
+
 /** Workspace and file panel requests; each gets a `reply` with the same requestId. */
 export type WorkspaceRequest =
   | { type: "create_workspace"; requestId: string; name: string; description?: string }
@@ -507,6 +603,8 @@ export type ServerMessage =
   | { type: "files_changed"; workspaceId: string; paths: string[] }
   /** Every group's summary, sent on connect and whenever one changes. */
   | { type: "groups"; groups: GroupSummary[] }
+  /** Every scheduled task's summary, sent on connect and whenever one changes. */
+  | { type: "tasks"; tasks: TaskSummary[] }
   /** The latest messages of the group this tab opened. */
   | { type: "group_snapshot"; groupId: string; messages: GroupMessage[]; hasEarlier: boolean }
   /** A new message in the group this tab opened. */

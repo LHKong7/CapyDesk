@@ -131,6 +131,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | `abort` | | Cancels open host requests, aborts the run and waits until it settles |
 | `clear_queue` | | Drops queued steering and follow-ups |
 | `new_session` | | Aborts, clears the queue, starts a new session file |
+| `switch_session` | `sessionPath` | Aborts, clears the queue and continues another session file of the agent's session directory (pi's `switch_session`); refused for files elsewhere |
 | `set_model` | `provider`, `modelId` | Fails when unknown or without credentials; clamps the thinking level |
 | `set_thinking_level` | `level` | Clamped to what the model supports |
 | `compact` | `customInstructions?` | Aborts a run, then compacts now. Fails with pi's messages ("Nothing to compact (session too small)", "Already compacted", "Compaction cancelled"); `abort` cancels it, and a `prompt` meanwhile is refused |
@@ -287,6 +288,7 @@ Either way the current turn finishes first.
 
 - **`abort`**: aborts the run's controller and waits for it to settle.
 - **`new_session`**: aborts, clears the queue, creates a new session file and reloads (modules get `onSessionStart`).
+- **`switch_session`**: the conversation list's "open" (lib/agent/session-list.ts, `AgentBridge.openSession`): the file must be a `.jsonl` directly in `paths.sessionDir`; it aborts, clears the queue, opens the file (`SessionFile.open`) and reloads as `new_session` does. Opening the current file again changes nothing.
 - **`set_model` / `set_thinking_level`**: append `model_change` / `thinking_level_change` entries, so the session reopens with them. A new session records both at once.
 - **`compact`**: aborts a run, then compacts with optional instructions. While it runs, `abort` cancels it and a prompt is refused, as in pi.
 
@@ -313,6 +315,7 @@ Sections, in order:
 | `capydesk_group` | Group module: the group's context from the server (`group_context`), member instances only |
 | `capydesk_workspaces` | Workspaces module: the workspaces and boundary (`capyspark/workspace-guide.ts`); left out for the plain home setup |
 | `capydesk_desktop` | Desktop module: the desktop guide, or the no-desktop guide |
+| `capydesk_browser` | Browser module: when to use the browser tools and how (only when a browser is installed and the agent has browser tools) |
 
 Every section except the preamble is wrapped in `<name>…</name>`. As in pi run with `--no-approve` (how CapyDesk ran it), a workspace's own `.pi/` settings, prompts and `.agents/skills` are not read.
 
@@ -366,12 +369,38 @@ pi's tools (`capyspark/tools/`), in pi's order:
 - **After an action**, the tool waits 600 ms and returns a fresh screenshot unless asked not to.
 - **Shared desktop.** Every action first asks for the agent's turn (`acquire`). It is refused (`stale`) when someone else used the desktop since this agent's last screenshot.
 
+### Browser tools
+
+`capyspark/modules/browser.ts` over `capyspark/browser/`. The agent's own Chrome or Chromium, driven over the Chrome DevTools Protocol (CDP). Offered to every agent when a browser is found (`findBrowser` in `lib/desktop/browser.ts`: `CAPYDESK_BROWSER`, else `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge` on `PATH`, a deb build before Ubuntu's snap wrapper, else the macOS app bundles); looked for again before each run.
+
+| Tool | Access / approval | Arguments |
+|---|---|---|
+| `browser_navigate` | gui / review | `url` (http, https, about:blank; a bare host gets `https://`, `localhost:…` `http://`), or `action`: `back`, `forward`, `reload` |
+| `browser_snapshot` | observe / never | `offset` (characters), `links` (show link URLs), `wait_for` (text to wait for, up to 10 s) |
+| `browser_click` | gui / review | `ref`, `double` |
+| `browser_type` | gui / review | `ref`, `text`, `clear` (default true: replace), `submit` (press Enter) |
+| `browser_select` | gui / review | `ref`, `value` (an option's text or value; native `<select>` only) |
+| `browser_scroll` | gui / never | `direction`, `amount` (screens), or `ref` (into view) |
+| `browser_press` | gui / review | `keys` ("Enter", "ctrl+a", "shift+Tab Tab", …), `ref` (focused first) |
+| `browser_screenshot` | observe / never | none (the viewport, fitted to 1280×800, as JPEG) |
+| `browser_tabs` | observe / never | `action`: `list`, `select`, `new` (blank), `close`; `index` (1-based) |
+
+- **The process.** Started on first use (`launch.ts`) with a profile of its own (`<agent dir>/browser`, next to the sandbox `tmp/`), no first-run, default-browser, keyring, translate or password prompts, a 1280×800 window, and `about:blank`. Visible on the agent's X display when it has a desktop (Linux only), `--headless=new` otherwise. `--no-sandbox` is added when running as root; `CAPYDESK_BROWSER_ARGS` adds switches. One browser per worker; if it dies or is closed, the next tool starts it again (and says so). `dispose` sends `Browser.close`, then kills its process group. Before each start the module asks the server for room (`browser_start`; the registry allows at most `maxBrowsers` agent browsers and, on Linux, needs about 384 MiB free, stopping idle agents to make room): a refusal is the tool's error, with the reason. When the process is gone it reports `browser_stopped` (`onClosed`).
+- **The connection.** By default a pipe (`--remote-debugging-pipe`, NUL-separated JSON on fds 3 and 4): no local port that another process (another agent's shell, which shares the network) could drive this browser and its cookies through, and the browser quits on its own when the worker dies, however it dies. `CAPYDESK_BROWSER_TRANSPORT=port` uses `--remote-debugging-port=0` and the WebSocket in `DevToolsActivePort` instead; a browser left running on the profile then (its worker was killed) is found by its `SingletonLock` and stopped before the next start. `cdp.ts` is the client: one connection with flat sessions (`Target.attachToTarget` with `flatten`).
+- **Reading a page** (`page-script.ts`). A script runs in an isolated world (`Page.createIsolatedWorld`): the page's scripts can't see or change it, and it changes nothing in the DOM. It walks the composed tree (open shadow roots, slots, same-origin iframes; other iframes are named but not read), skips what isn't shown (`display: none`, `visibility: hidden`, `aria-hidden`, collapsed overflow), and gives every link and control a ref kept in a `WeakMap`. Refs count up per worker, so a ref of an earlier page is refused rather than taken for an element of a later one. `snapshot.ts` renders the result: one line per block, headings as `#`, list items as `-`, cells joined with ` | `, links inline as `[text](e5)`, other controls as `role "name" [e7]` with value, placeholder, state and options; form fields get a line each. Controls are links, buttons, inputs, selects, text areas, `summary`, editable content, elements with interactive ARIA roles, and elements made clickable by a pointer cursor or `onclick` (`clickable`). A label whose input is hidden (a styled checkbox) stands for the input. Long pages come in pieces of 12 000 characters, ending at a line break, with a note giving the next `offset`.
+- **Acting.** Clicks are `Input.dispatchMouseEvent` at the element's center after `scrollIntoView`; when another element would get the click there (an overlay, a cookie banner), the click is refused and that element named. An element without visible area is clicked by script. Typing focuses the field, selects its content (unless `clear: false`) and uses `Input.insertText`; date and time fields get their value set. Keys are `Input.dispatchKeyEvent` (`keys.ts`). Nothing touches the X pointer or keyboard, so the browser tools ask for no desktop turn. `Emulation.setFocusEmulationEnabled` keeps pages behaving as focused when the window isn't the active one.
+- **Waiting.** After an action: up to 4 s (20 s while a document loads; 30 s for `browser_navigate`) until the main frame has stopped loading and no request (other than WebSockets, event streams and requests older than 5 s) started in the last 400 ms. A new tab the action opened becomes the current tab. The result is the action, notes (dialogs, downloads, new tabs, a closed browser), and the page: whole after a navigation, otherwise the lines that changed (`+`/`-`, from the `diff` package), or the page again when that list would be long.
+- **Dialogs and files.** `alert` and "leave page?" are accepted, `confirm` and `prompt` dismissed, and the result says so. File choosers are intercepted (uploads are not supported). Downloads (`allowAndName` into `<agent dir>/browser-downloads`, then moved) are saved in the primary workspace's `downloads/` (`Downloads/` for the home workspace) and reported with `files_changed`; up to 500 MB each. With a read-only primary workspace downloads are refused. PDFs are downloaded rather than shown (the viewer has no text to read).
+- **URL policy** (`policy.ts`), checked in `beforeToolCall` and again in `execute`: only http, https and about:blank; no credentials in the URL; not CapyDesk's own UI (a loopback host on the server's `PORT`), so an agent can't answer its own approval cards through it. Pages can still link wherever Chrome itself lets web pages go.
+- **Approvals.** The module runs before the permission module. For `browser_click`, `browser_type`, `browser_select` and `browser_press` it describes the element the ref names (`button "Place order"`, `link "Next" (https://…)`, the focused element for `browser_press` without a ref) and adds it to the call's arguments as `target` (they are a copy; the transcript keeps the model's), so the approval card and the reviewer see what would be acted on. That is why clicks are `review`, unlike the desktop's `click`. An unknown or stale ref is refused there, before anyone is asked. Results carry `details.target`, which the tool card shows. Browser tools are not file tools: the workspace boundary doesn't apply to them, and the browser runs outside bwrap like `open_app` (it opens no `file:` URLs and saves only into the primary workspace).
+- **Shared desktop.** A visible browser asks for the agent's turn (`acquire` with `force`) before it starts and before `browser_tabs` opens a tab or brings one to the front (`Target.createTarget`, `Target.activateTarget` raise the window, which takes the keyboard focus; a tab a page opens on a click is shown by Chrome itself), and reports its pid with `opened`, so the window is attributed to the agent.
+
 ### Choosing tools
 
 `selectTools` follows pi's `--tools` rules:
 - no selection, or the `full` preset, gives everything;
-- `terminal` is `read`, `bash`, `edit`, `write`;
-- `readonly` is `read`, `grep`, `find`, `ls`, `screenshot`;
+- `terminal` is `read`, `bash`, `edit`, `write`, the document tools and the browser tools;
+- `readonly` is `read`, `grep`, `find`, `ls`, `screenshot`, `read_document` and the browser tools that only look (`browser_navigate`, `browser_snapshot`, `browser_scroll`, `browser_screenshot`, `browser_tabs`);
 - `custom` is a list with `*` patterns.
 
 MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always stays. The set is computed before every request, so MCP tools that appear later are declared with a system message patch.
@@ -392,7 +421,7 @@ MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always sta
    - `approval: "never"` tools pass.
    - `auto` lets everything pass.
    - `user` asks with a card ("允许 Agent 执行这个操作吗？"), unless the tool was allowed for the session.
-   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. If the review fails, or the action is longer than the reviewer reads (4000 characters of JSON), the user is asked (fail closed).
+   - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. The reviewer reads every character of the action: arguments longer than one review reads (`reviewPartChars`: a third of what the model's context window leaves after 8000 tokens, from 4000 to 60000 characters of JSON) are split into overlapping parts, each reviewed in full with an outline of the arguments (at most three at a time); the action is allowed only if every part is, and the first denial stops the rest. If a review fails, the user is asked (fail closed).
 
 Every decision is appended to the session as a `REVIEW_ENTRY_TYPE` custom entry. The chat draws badges from these, live and from history. A cancelled request (abort, new session) blocks the call with "The approval request was cancelled". "Allow for this session" is per tool name, and resets with a new session.
 
@@ -445,6 +474,7 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 | Module | Does |
 |---|---|
 | `documents` | The document tools (below); first, so `read`/`write` on an Office file are turned to them before anyone is asked about the call |
+| `browser` | The browser tools and the `capydesk_browser` section; before `permission`, so it refuses URLs and names the element a ref points at before anyone is asked |
 | `permission` | The permission pipeline above |
 | `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff; the document tools too) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
 | `mcp` | MCP servers, their tools, `tool_search`, the resource tools, the `mcp_servers` section |
@@ -582,7 +612,7 @@ Per-agent locations come from `agentPaths` and `memberPaths` in `lib/agent/profi
 | Sessions | `capyspark/sessions/--<cwd>--/` | `agents/<id>/sessions/` | `groups/<g>/members/<id>/sessions/` |
 | Agent Terminal jobs | `agent-terminal/` | `agents/<id>/agent-terminal/` | under the member directory |
 | tmux socket | `capydesk-agent` | `capydesk-agent-<id>` | `capydesk-agent-g-<g>-<id>` |
-| Instructions, sandbox `tmp/` and `home/` | `agents/main/` | `agents/<id>/` | `groups/<g>/members/<id>/` |
+| Instructions, sandbox `tmp/` and `home/`, browser profile `browser/` | `agents/main/` | `agents/<id>/` | `groups/<g>/members/<id>/` |
 
 ### Environment variables
 
@@ -591,6 +621,9 @@ Per-agent locations come from `agentPaths` and `memberPaths` in `lib/agent/profi
 | `CAPYDESK_CAPYSPARK_DIR` | The CapySpark directory |
 | `CAPYDESK_CAPYSPARK_ENTRY`, `CAPYDESK_GATEWAY_ENTRY` | Run another worker or gateway file |
 | `CAPYDESK_AGENT_CWD` | The home workspace (default: the home directory) |
+| `CAPYDESK_BROWSER` | The Chrome/Chromium for the browser tools (a path or command) |
+| `CAPYDESK_BROWSER_ARGS` | Extra browser switches, e.g. `--no-sandbox` |
+| `CAPYDESK_BROWSER_TRANSPORT` | `port`: connect over `--remote-debugging-port` instead of a pipe |
 | `CAPYSPARK_OFFLINE` | No remote catalog fetches (pi's `PI_OFFLINE`) |
 | `CAPYSPARK_NO_RG=1`, `CAPYSPARK_NO_FD=1` | `grep`/`find` use their built-in fallbacks instead of rg/fd |
 | `LLAMA_BASE_URL` | The llama.cpp provider's server |
@@ -611,6 +644,7 @@ Tests use `node:test` through tsx. `npm run test:capyspark` runs `scripts/test-c
 | `scripts/test-capyspark-gateway.ts` | The gateway: providers from `ModelRuntime`, streaming over the socket, unknown tokens, reconnecting after a restart |
 | `scripts/test-capyspark-mcp.ts` | MCP: configuration and values, OAuth files, exposure and `tool_search`, results, resources, the sandbox, real stdio and HTTP servers |
 | `scripts/test-capyspark-documents.ts` | `lib/document/` (XML and ZIP round trips, Word and PowerPoint edits across runs, Excel cells, shared formulas and recalculation, new documents) and the document tools and module |
+| `scripts/test-capyspark-browser.ts` | Browser discovery, the URL policy, keys, snapshot rendering, pieces and change lists; with a Chrome or Chromium installed (else skipped), the browser itself, headless, against a local site: reading (shadow DOM, iframes, hidden parts), clicks, a covered element, styled radio buttons, dialogs, forms, refs of an earlier page, new tabs, scrolling, screenshots, long pages, downloads, a browser that dies, the WebSocket transport, and the module's checks before approval |
 | `scripts/test-capyspark-process.ts` | Worker and gateway as real processes: gateway death and reconnect, restart, a crash mid-tool, aborts with pending permissions and in flight |
 | `capyspark/session-file.test.ts` | Session files under damage and growth (partial lines, long lines, reopening a session that never reached the disk); context files around the state directory; unreadable skills |
 | `capyspark/jsonl.test.ts` | Line splitting across chunks and in linear time; requests that time out |
@@ -665,3 +699,5 @@ Rules:
 | An approval card stays open | The worker cancels its requests on abort, new session and exit; check the bridge log for a worker that exited |
 | The desktop turn never comes | Someone took over the desktop (`take_over`); hand it back, or abort the run |
 | `[capyspark] …` lines in the server log | The worker's stderr: uncaught errors, module errors, failed hides |
+| No browser tools | `npm run desktop:doctor` shows the browser found (none, or Ubuntu's snap, which fails in containers); `scripts/install-ubuntu-deps.sh --chrome` |
+| "The browser exited while starting" | Its last stderr lines are in the error; a sandbox error needs `CAPYDESK_BROWSER_ARGS=--no-sandbox` |

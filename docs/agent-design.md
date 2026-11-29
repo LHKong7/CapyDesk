@@ -50,6 +50,7 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 | `screenshot` | （在聊天中显示截图） | 用 ImageMagick 的 `import` 截屏，缩放后转成 JPEG |
 | `click`、`type_text`、`press_keys`、`scroll`、`drag`、`move_mouse` | 鼠标和键盘真的在动；网页在目标位置画出波纹，并显示一行说明 | 通过 xdotool 操作；网页上的提示层由工具参数生成 |
 | `open_app` | 应用窗口出现在桌面上 | 以独立进程启动，日志写到 `.capydesk/logs/apps.log` |
+| `browser_*`（打开、读取、点击、输入网页等） | agent 自己的 Chrome 窗口里网页在变化；真实的鼠标键盘不动 | 通过 Chrome DevTools Protocol（CDP）驱动：网页读成文字，按元素编号（如 `[e12]`）操作；没有桌面的 agent 用无窗口的浏览器。见 [capyspark.md](capyspark.md) 的 Browser tools |
 
 **坐标**：截图会缩放到 1280×800 以内。模型给出的是截图上的坐标，工具执行时换算回桌面的实际像素。网页上的提示层用同一个函数（`lib/agent/coords.ts`）把位置画到 noVNC 画布上。
 
@@ -67,12 +68,12 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 
 | 模式 | 需要审批的工具 | 处理方式 |
 |---|---|---|
-| 我来审批（`user`，默认） | bash、write、edit、open_app、click、type_text、press_keys、drag，以及其他扩展或 MCP 提供的工具 | 聊天里弹出审批卡片：允许 / 本次会话都允许此类操作 / 拒绝 |
-| 智能体自审（`agent`） | bash、write、edit、open_app、type_text，以及其他扩展或 MCP 提供的工具 | 用当前模型进行一次审查，结合用户最近的请求，输出 `{"decision","reason"}`。如果审查本身失败，转为询问用户 |
+| 我来审批（`user`，默认） | bash、write、edit、open_app、click、type_text、press_keys、drag，浏览器的打开网页、点击、输入、选择和按键，以及其他扩展或 MCP 提供的工具 | 聊天里弹出审批卡片：允许 / 本次会话都允许此类操作 / 拒绝 |
+| 智能体自审（`agent`） | bash、write、edit、open_app、type_text，浏览器的打开网页、点击、输入、选择和按键，以及其他扩展或 MCP 提供的工具 | 用当前模型进行一次审查，结合用户最近的请求，输出 `{"decision","reason"}`。操作太长、一次审不完时（比如写一个大文件）分段审查，每段都完整地审，全部通过才放行。如果审查本身失败，转为询问用户 |
 | 完全放行（`auto`） | — | 不做任何审查 |
 
-- 只读工具（read、ls、grep、find、screenshot、wait、scroll、move_mouse）在任何模式下都不需要审批。
-- 自审模式下不审查点击：只有坐标、看不到屏幕，审查无法判断。
+- 只读工具（read、ls、grep、find、screenshot、wait、scroll、move_mouse，以及 browser_snapshot、browser_scroll、browser_screenshot、browser_tabs）在任何模式下都不需要审批。
+- 自审模式下不审查桌面点击：只有坐标、看不到屏幕，审查无法判断。浏览器的点击不同：审批前会先查出元素编号对应的是什么（例如 `button "Place order"`），审批卡片和审查都能看到，所以浏览器点击也要审查。
 - 被拒绝的调用会返回原因给模型，并提示它换一种做法或询问用户。
 - 每个审批结果都会作为自定义条目（`capydesk-review`）写进 pi 会话，显示为工具卡片上的标签，重新打开会话后依然可见。
 
@@ -115,7 +116,8 @@ server.ts ─┬─ AgentBridge ⇄ pi --mode rpc        (子进程，stdin/stdo
 
 ## 已知限制和后续计划
 
-- Ubuntu 24.04 自带的 Firefox / Chromium 是 snap 包，在容器里通常无法运行。需要浏览器时，请另外安装 deb 版本（例如 Mozilla 官方 APT 源提供的 Firefox）。以后可以考虑增加基于 Playwright/CDP 的浏览器工具。
+- Ubuntu 24.04 自带的 Firefox / Chromium 是 snap 包，在容器里通常无法运行。需要浏览器时，请另外安装 deb 版本：`scripts/install-ubuntu-deps.sh --chrome` 从 Google 的 APT 源安装 Chrome（仅 amd64），agent 的浏览器工具（`browser_*`，基于 CDP）就用它；桌面上的 Firefox 可以用 Mozilla 官方 APT 源的 deb 版本。
+- 浏览器工具不能上传文件；JavaScript 弹窗自动处理（提示框接受，确认框取消）；跨站的 iframe 里的内容读不到。
 - 每个项目只有一个桌面和一个 agent，也还没有历史会话列表（目前只支持新建对话和自动接着上次的会话）。
 - 截图会保存在会话文件里，长时间的会话文件会变大。以后可以只在上下文中保留最近几张截图。
 - 后续可以做：操作录像和回放、文件编辑时在桌面上用编辑器打开并定位到对应行、多会话和多桌面。

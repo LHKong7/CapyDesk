@@ -104,9 +104,11 @@ test("profiles: only launch settings need a restart", () => {
 });
 
 test("memory limits scale from a 2 GiB machine and can be overridden", () => {
-  assert.deepEqual(memoryLimits(2 * GiB, {}), { total: 2 * GiB, maxRunningAgents: 5, maxDesktops: 1 });
-  assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 5 });
-  assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 16, maxDesktops: 8 });
+  assert.deepEqual(memoryLimits(2 * GiB, {}), { total: 2 * GiB, maxRunningAgents: 5, maxDesktops: 1, maxBrowsers: 1 });
+  assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 5, maxBrowsers: 6 });
+  assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 16, maxDesktops: 8, maxBrowsers: 16 });
+  assert.equal(memoryLimits(1 * GiB, {}).maxBrowsers, 1, "one browser is always allowed");
+  assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_BROWSERS: "3" }).maxBrowsers, 3);
   assert.equal(memoryLimits(0.5 * GiB, {}).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "5" }).maxRunningAgents, 5);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
@@ -123,6 +125,43 @@ test("registry: agents that exist when it starts get the model gateway too", asy
     const bridge = registry.get(id) as unknown as { gateway?: unknown };
     assert.equal(bridge.gateway, registry.gateway, `${id} has the gateway`);
   }
+});
+
+test("registry: agents' browsers count against the machine's browser limit", async (t) => {
+  const dir = tempState(t);
+  saveProfile(dir, { id: "early", name: "Early", desktop: { mode: "none" }, createdAt: 1 });
+  const registry = new AgentRegistry({ stateDir: dir, limits: { total: 2 * GiB, maxRunningAgents: 3, maxDesktops: 0, maxBrowsers: 1 } });
+  t.after(() => registry.shutdown());
+  // Pretend both processes run (an agent's browser ends with its process); neither is idle, so none can be stopped.
+  const alive = new Map([["main", true], ["early", true]]);
+  for (const id of alive.keys()) {
+    Object.defineProperty(registry.get(id)!, "processAlive", { get: () => alive.get(id) });
+  }
+  const ask = (id: string, op: "browser_start" | "browser_stopped") =>
+    (registry as unknown as { serverRequest(id: string, request: { op: string }): Promise<{ ok: boolean; error?: string }> }).serverRequest(id, { op });
+  const resources = () => {
+    const sent: ServerMessage[] = [];
+    const remove = registry.addClient({ send: (message) => sent.push(message) });
+    remove();
+    const roster = sent.find((message) => message.type === "agents");
+    return roster?.type === "agents" ? roster.resources : null;
+  };
+
+  assert.deepEqual(await ask("main", "browser_start"), { ok: true });
+  assert.deepEqual(await ask("main", "browser_start"), { ok: true }, "asking again for a running browser is fine");
+  assert.equal(resources()?.runningBrowsers, 1);
+  assert.equal(resources()?.maxBrowsers, 1);
+  const refused = await ask("early", "browser_start");
+  assert.equal(refused.ok, false);
+  assert.match(refused.error!, /at most 1 agent browser/);
+
+  await ask("main", "browser_stopped");
+  assert.deepEqual(await ask("early", "browser_start"), { ok: true }, "room again once the other browser stopped");
+
+  // A browser whose agent process is gone no longer counts.
+  alive.set("early", false);
+  assert.deepEqual(await ask("main", "browser_start"), { ok: true });
+  assert.equal(resources()?.runningBrowsers, 1);
 });
 
 test("profile store: main always exists; profiles share the settings file", (t) => {
