@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, BarChart3, BookOpen, CalendarClock, FolderTree, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
+import { AppWindow, BarChart3, BookOpen, CalendarClock, FolderTree, Kanban, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -40,6 +40,7 @@ export function AgentRail({
   onOpenWorkspaces,
   onOpenUsage,
   onOpenTasks,
+  onOpenBoard,
   runningTasks = 0,
   groups,
   selectedGroupId,
@@ -58,6 +59,7 @@ export function AgentRail({
   onOpenWorkspaces: () => void;
   onOpenUsage: () => void;
   onOpenTasks: () => void;
+  onOpenBoard: () => void;
   /** Scheduled tasks running now. */
   runningTasks?: number;
   groups: GroupSummary[];
@@ -208,6 +210,13 @@ export function AgentRail({
             <Loader2 className="size-3 animate-spin" /> {runningTasks}
           </span>
         )}
+      </button>
+      <button
+        type="button"
+        onClick={onOpenBoard}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <Kanban className="size-4" /> 任务看板
       </button>
       {onSignOut && (
         <button

@@ -1,7 +1,7 @@
 /**
  * Scheduled tasks (lib/tasks/): cron parsing and next runs, task
  * validation, and the TaskManager's triggers (schedule, webhook, folder,
- * manual), queue, stop, deletion and persistence, against a fake host.
+ * manual), queue, stop, deletion, persistence and board cards, against a fake host.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -240,4 +240,130 @@ test("after a restart, a run that was in progress is recorded as interrupted", a
   const [run] = again.runs(task.id);
   assert.equal(run.status, "aborted");
   assert.match(run.error!, /服务器重启/);
+});
+
+function boardCard(manager: TaskManager, id: string) {
+  const card = manager.boardCards().find((item) => item.id === id);
+  assert.ok(card);
+  return card;
+}
+
+test("board cards use a task's configuration and keep their own runs and review state", async (t) => {
+  const now = { value: at(11, 26, 8, 59).getTime() };
+  const { manager, runs, settle, store } = setup(t, now);
+  const { task } = manager.create(input({ session: "continue", approvals: "wait" }));
+  const first = manager.createBoardCard({ title: "工单 #42", description: "整理本周的退款请求。", taskId: task.id });
+  const second = manager.createBoardCard({ title: "工单 #43", description: "检查上周的发票。", taskId: task.id });
+  assert.equal(first.status, "todo");
+  assert.notEqual(first.id, second.id);
+  assert.throws(() => manager.reviewBoardCard(first.id));
+
+  now.value = at(11, 26, 9, 0).getTime();
+  manager.fire();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].task.session, "continue");
+  assert.doesNotMatch(runs[0].prompt, /工单/);
+  manager.runNow(task.id, first.id);
+  manager.runNow(task.id, second.id);
+  assert.equal(boardCard(manager, first.id).status, "queued");
+  assert.equal(boardCard(manager, second.id).status, "queued");
+  assert.throws(() => manager.runNow(task.id, first.id));
+  assert.equal(manager.summaries()[0].queued, 2);
+
+  runs[0].finish({ status: "done" });
+  await settle();
+  assert.equal(boardCard(manager, first.id).status, "running");
+  assert.equal(boardCard(manager, second.id).status, "queued");
+  assert.equal(runs[1].task.agentId, task.agentId);
+  assert.equal(runs[1].task.approvals, "wait");
+  assert.equal(runs[1].task.session, "new");
+  assert.match(runs[1].prompt, /写一份日报/);
+  assert.match(runs[1].prompt, /工单 #42/);
+  assert.match(runs[1].prompt, /整理本周的退款请求/);
+  assert.doesNotMatch(runs[1].prompt, /检查上周的发票/);
+
+  const sessionId = "019a0000-0000-7000-8000-000000000042";
+  runs[1].finish({ status: "done", sessionId, summary: "已整理退款请求" });
+  await settle();
+  assert.equal(boardCard(manager, first.id).status, "review");
+  assert.equal(boardCard(manager, first.id).completedAt, undefined);
+  assert.equal(boardCard(manager, second.id).status, "running");
+  assert.equal(runs[2].task.session, "new");
+  assert.match(runs[2].prompt, /检查上周的发票/);
+  assert.doesNotMatch(runs[2].prompt, /整理本周的退款请求/);
+  const firstRuns = manager.boardCardRuns(first.id);
+  assert.equal(firstRuns.length, 1);
+  assert.equal(firstRuns[0].cardId, first.id);
+  assert.equal(manager.run(task.id, firstRuns[0].id)?.sessionId, sessionId, "the report can resolve the exact task run");
+  assert.equal(runs[0].task.session, "continue");
+  assert.equal(manager.get(task.id)?.session, "continue");
+  assert.equal(manager.runs(task.id).find((run) => run.trigger === "schedule")?.cardId, undefined);
+
+  now.value += 100;
+  manager.reviewBoardCard(first.id);
+  assert.equal(boardCard(manager, first.id).status, "done");
+  assert.equal(boardCard(manager, first.id).completedAt, now.value);
+  assert.throws(() => manager.runNow(task.id, first.id));
+  runs[2].finish({ status: "error", error: "发票暂时不可访问" });
+  await settle();
+  assert.equal(boardCard(manager, second.id).status, "todo");
+  assert.equal(manager.boardCardRuns(second.id)[0].error, "发票暂时不可访问");
+
+  manager.runNow(task.id, second.id);
+  runs[3].finish({ status: "done" });
+  await settle();
+  assert.equal(boardCard(manager, second.id).status, "review");
+  const secondRuns = manager.boardCardRuns(second.id);
+  assert.equal(secondRuns.length, 2);
+  assert.ok(secondRuns.every((run) => run.cardId === second.id));
+  assert.deepEqual(new Set(secondRuns.map((run) => run.status)), new Set(["error", "done"]));
+  assert.equal(manager.boardCardRuns(first.id).length, 1);
+  assert.equal(store.runs(task.id).find((run) => run.id === firstRuns[0].id)?.cardId, first.id);
+});
+
+test("a task stop returns running and queued cards to the board for retry", async (t) => {
+  const { manager, runs, settle } = setup(t, { value: Date.now() });
+  const { task } = manager.create(input({ trigger: { kind: "manual" } }));
+  const running = manager.createBoardCard({ title: "处理中", description: "", taskId: task.id });
+  const queued = manager.createBoardCard({ title: "排队中", description: "", taskId: task.id });
+  manager.runNow(task.id, running.id);
+  manager.runNow(task.id, queued.id);
+  manager.stop(task.id);
+  await settle();
+
+  assert.equal(runs.length, 1);
+  assert.equal(boardCard(manager, running.id).status, "todo");
+  assert.equal(boardCard(manager, queued.id).status, "todo");
+  assert.equal(manager.boardCardRuns(running.id)[0].status, "aborted");
+  manager.runNow(task.id, queued.id);
+  assert.equal(boardCard(manager, queued.id).status, "running");
+});
+
+test("board cards restore completed reviews and recover interrupted dispatches", async (t) => {
+  const now = { value: Date.now() };
+  const { manager, store, host, runs, settle } = setup(t, now);
+  const { task } = manager.create(input({ trigger: { kind: "manual" } }));
+  const completed = manager.createBoardCard({ title: "已验收", description: "", taskId: task.id });
+  manager.runNow(task.id, completed.id);
+  runs[0].finish({ status: "done" });
+  await settle();
+  manager.reviewBoardCard(completed.id);
+
+  const running = manager.createBoardCard({ title: "处理中", description: "", taskId: task.id });
+  const queued = manager.createBoardCard({ title: "排队中", description: "", taskId: task.id });
+  manager.runNow(task.id, running.id);
+  manager.runNow(task.id, queued.id);
+  assert.equal(boardCard(manager, running.id).status, "running");
+  assert.equal(boardCard(manager, queued.id).status, "queued");
+
+  manager.dispose();
+  const reopened = new TaskManager(store, host, () => now.value);
+  t.after(() => reopened.dispose());
+  assert.equal(boardCard(reopened, completed.id).status, "done");
+  assert.equal(boardCard(reopened, completed.id).completedAt, now.value);
+  assert.equal(boardCard(reopened, running.id).status, "todo");
+  assert.equal(boardCard(reopened, queued.id).status, "todo");
+  assert.equal(reopened.boardCardRuns(running.id)[0].status, "aborted");
+  assert.equal(runs.length, 2, "restart does not automatically rerun work");
+  await settle();
 });

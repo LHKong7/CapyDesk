@@ -27,6 +27,7 @@ import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
+import { BoardDialog } from "@/components/tasks/board-dialog";
 import { TasksDialog } from "@/components/tasks/tasks-dialog";
 import { RunReportContext } from "@/components/reports/report-context";
 import type { ReportTarget } from "@/lib/agent/protocol";
@@ -45,7 +46,7 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | "board" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** The run report shown, if any. */
@@ -190,6 +191,7 @@ export function Workspace() {
       onOpenWorkspaces={() => setDialog("workspaces")}
       onOpenUsage={() => setDialog("usage")}
       onOpenTasks={() => setDialog("tasks")}
+      onOpenBoard={() => setDialog("board")}
       groups={hub.groups}
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
@@ -314,6 +316,7 @@ export function Workspace() {
           onOpenWorkspaces={() => setDialog("workspaces")}
           onOpenUsage={() => setDialog("usage")}
           onOpenTasks={() => setDialog("tasks")}
+          onOpenBoard={() => setDialog("board")}
           runningTasks={hub.tasks.filter((task) => task.running).length}
           groups={hub.groups}
           selectedGroupId={hub.group?.id ?? null}
@@ -420,6 +423,19 @@ export function Workspace() {
             setDialog(null);
             selectAgent(instanceId);
           }}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "board" && (
+        <BoardDialog
+          cards={hub.boardCards}
+          tasks={hub.tasks}
+          agents={own}
+          connected={agent.connected}
+          request={hub.request}
+          reportOpen={reportTarget !== null}
+          onOpenReport={setReportTarget}
+          onOpenTasks={() => setDialog("tasks")}
           onClose={() => setDialog(null)}
         />
       )}

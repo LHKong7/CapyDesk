@@ -10,7 +10,7 @@ import { isWorkspaceId, workspaceRelativePath } from "../workspace/workspace-con
 import { describeCron, parseCron } from "./cron";
 
 const TASK_ID = /^[0-9a-f]{8}$/;
-const TASK_INSTANCE = /^s-([0-9a-f]{8})$/;
+const TASK_INSTANCE = /^s-([0-9a-f]{8})(?:-board)?$/;
 
 export const TASK_LIMITS = { name: 60, prompt: 16 * 1024, tasks: 100, runsKept: 100, queue: 10 };
 
@@ -55,8 +55,11 @@ export type RunStatus = "running" | "done" | "error" | "aborted" | "budget" | "m
 export interface TaskRun {
   id: string;
   taskId: string;
+  cardId?: string;
+  /** Agent used for a card run, even if the task is later reassigned. */
+  agentId?: string;
   trigger: TriggerKind;
-  /** What started it: the webhook body (shortened) or the new file. */
+  /** What started it: a card title, the webhook body (shortened), or the new file. */
   input?: string;
   startedAt: number;
   endedAt?: number;
@@ -104,8 +107,8 @@ export function isTaskId(id: unknown): id is string {
   return typeof id === "string" && TASK_ID.test(id);
 }
 
-export function taskInstanceId(taskId: string): string {
-  return `s-${taskId}`;
+export function taskInstanceId(taskId: string, board = false): string {
+  return `s-${taskId}${board ? "-board" : ""}`;
 }
 
 export function parseTaskInstanceId(id: string): string | null {

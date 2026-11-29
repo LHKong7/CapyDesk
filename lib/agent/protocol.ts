@@ -17,6 +17,7 @@ import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
+import type { BoardCard, BoardCardInput } from "../tasks/board-types";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -305,6 +306,7 @@ export type ClientMessage =
   | SessionRequest
   | ReportRequest
   | TaskRequest
+  | BoardRequest
   | WorkspaceRequest
   | GroupClientMessage
   | ProviderClientMessage
@@ -514,8 +516,8 @@ export type TaskRequest =
   /** Reply `{ token? }` (a task switched to a webhook gets one). */
   | { type: "update_task"; requestId: string; taskId: string; task: TaskInput }
   | { type: "delete_task"; requestId: string; taskId: string }
-  /** Run it now (queued after a run in progress). */
-  | { type: "run_task"; requestId: string; taskId: string }
+  /** Run it now (queued after a run in progress), optionally for a board card. */
+  | { type: "run_task"; requestId: string; taskId: string; cardId?: string }
   /** Stop its run and drop the queued ones. */
   | { type: "stop_task"; requestId: string; taskId: string }
   /** Reply `{ runs: TaskRun[] }`, newest first. */
@@ -526,6 +528,14 @@ export type TaskRequest =
 export const TASK_REQUEST_TYPES = [
   "create_task", "update_task", "delete_task", "run_task", "stop_task", "task_runs", "regenerate_task_token",
 ] as const satisfies readonly TaskRequest["type"][];
+
+/** Board cards on the shared task board. Each gets a `reply`. */
+export type BoardRequest =
+  /** Reply `{ cardId }`. */
+  | { type: "create_board_card"; requestId: string; card: BoardCardInput }
+  | { type: "review_board_card"; requestId: string; cardId: string }
+  /** Reply `{ runs: TaskRun[] }`, newest first. */
+  | { type: "board_card_runs"; requestId: string; cardId: string };
 
 /** Workspace and file panel requests; each gets a `reply` with the same requestId. */
 export type WorkspaceRequest =
@@ -605,6 +615,8 @@ export type ServerMessage =
   | { type: "groups"; groups: GroupSummary[] }
   /** Every scheduled task's summary, sent on connect and whenever one changes. */
   | { type: "tasks"; tasks: TaskSummary[] }
+  /** The task board, sent on connect and whenever a card changes. */
+  | { type: "board_cards"; cards: BoardCard[] }
   /** The latest messages of the group this tab opened. */
   | { type: "group_snapshot"; groupId: string; messages: GroupMessage[]; hasEarlier: boolean }
   /** A new message in the group this tab opened. */

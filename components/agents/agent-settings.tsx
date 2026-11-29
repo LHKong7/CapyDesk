@@ -143,9 +143,9 @@ export function Modal({ title, onClose, children, footer, wide }: {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[90dvh] w-full ${wide ? "max-w-3xl" : "max-w-lg"} flex-col rounded-xl border border-white/10 bg-zinc-900 shadow-2xl`}>
-        <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-          <h2 className="font-semibold text-zinc-100">{title}</h2>
-          <button type="button" aria-label="关闭" onClick={onClose} className="text-zinc-400 hover:text-white">
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+          <h2 className="min-w-0 wrap-anywhere font-semibold text-zinc-100">{title}</h2>
+          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 text-zinc-400 hover:text-white">
             <X className="size-4" />
           </button>
         </div>

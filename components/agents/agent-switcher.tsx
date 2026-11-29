@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, BookOpen, CalendarClock, ChevronDown, FolderTree, LogOut, Plus, Users } from "lucide-react";
+import { BarChart3, BookOpen, CalendarClock, ChevronDown, FolderTree, Kanban, LogOut, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
@@ -19,6 +19,7 @@ export function AgentSwitcher({
   onOpenWorkspaces,
   onOpenUsage,
   onOpenTasks,
+  onOpenBoard,
   groups = [],
   selectedGroup,
   onSelectGroup,
@@ -33,6 +34,7 @@ export function AgentSwitcher({
   onOpenWorkspaces: () => void;
   onOpenUsage?: () => void;
   onOpenTasks?: () => void;
+  onOpenBoard?: () => void;
   /** Groups appear in the same menu on narrow screens. */
   groups?: GroupSummary[];
   selectedGroup?: GroupSummary | null;
@@ -187,6 +189,19 @@ export function AgentSwitcher({
               className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
             >
               <CalendarClock className="size-4" /> 定时任务
+            </button>
+          )}
+          {onOpenBoard && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenBoard();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+            >
+              <Kanban className="size-4" /> 任务看板
             </button>
           )}
           {onOpenUsage && (

@@ -13,6 +13,7 @@ import path from "node:path";
 
 import type { CapySparkConfig } from "./capyspark-protocol";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
+import { isTaskId, taskInstanceId } from "../tasks/task-config";
 
 import {
   DEFAULT_AGENT_ID,
@@ -101,10 +102,10 @@ export function memberPaths(stateDir: string, groupId: string, agentId: string):
  * the task, but the agent's settings file, so approval mode and model stay
  * the agent's.
  */
-export function taskPaths(stateDir: string, taskId: string, agentId: string): AgentPaths {
-  if (!isAgentId(agentId) || !/^[0-9a-f]{8}$/.test(taskId)) throw new Error("Invalid task instance.");
-  const root = path.join(stateDir, "tasks", taskId, "instance");
-  const id = `s-${taskId}`;
+export function taskPaths(stateDir: string, taskId: string, agentId: string, board = false): AgentPaths {
+  if (!isAgentId(agentId) || !isTaskId(taskId)) throw new Error("Invalid task instance.");
+  const root = path.join(stateDir, "tasks", taskId, board ? "board-instance" : "instance");
+  const id = taskInstanceId(taskId, board);
   return {
     id,
     settingsFile: agentPaths(stateDir, agentId).settingsFile,

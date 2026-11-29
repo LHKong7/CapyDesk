@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { isBoardCardId, normalizeBoardCardInput, type BoardCardInput } from "./board-types";
 import { isTaskId, normalizeTask, TASK_LIMITS, type TaskProfile, type TaskRun } from "./task-config";
 
 function writeJson(file: string, value: unknown, mode = 0o600) {
@@ -17,11 +18,20 @@ function writeJson(file: string, value: unknown, mode = 0o600) {
   fs.renameSync(temporary, file);
 }
 
+export interface BoardCardRecord extends BoardCardInput {
+  id: string;
+  createdAt: number;
+  completedAt?: number;
+  runs: TaskRun[];
+}
+
 export class TaskStore {
   readonly root: string;
+  private readonly boardRoot: string;
 
   constructor(private readonly stateDir: string, private readonly log: (message: string) => void = () => {}) {
     this.root = path.join(stateDir, "tasks");
+    this.boardRoot = path.join(this.root, "board");
   }
 
   dir(id: string): string {
@@ -51,6 +61,38 @@ export class TaskStore {
 
   save(task: TaskProfile) {
     writeJson(path.join(this.dir(task.id), "task.json"), task);
+  }
+
+  listBoardCards(): BoardCardRecord[] {
+    let names: string[];
+    try {
+      names = fs.readdirSync(this.boardRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.log(`could not list board cards: ${(error as Error).message}`);
+      return [];
+    }
+    const cards: BoardCardRecord[] = [];
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -5);
+      if (!isBoardCardId(id)) continue;
+      try {
+        const data = JSON.parse(fs.readFileSync(path.join(this.boardRoot, name), "utf8"));
+        const input = normalizeBoardCardInput(data);
+        const createdAt = Number.isFinite(data.createdAt) ? data.createdAt : 0;
+        const completedAt = Number.isFinite(data.completedAt) ? data.completedAt : undefined;
+        const runs = Array.isArray(data.runs) ? (data.runs as TaskRun[]).filter((run) => run?.taskId === input.taskId && run.cardId === id) : [];
+        cards.push({ ...input, id, createdAt, completedAt, runs });
+      } catch (error) {
+        this.log(`board card ${id} could not be read: ${(error as Error).message}`);
+      }
+    }
+    return cards.sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  saveBoardCard(card: BoardCardRecord) {
+    if (!isBoardCardId(card.id)) throw new Error("卡片标识无效。");
+    writeJson(path.join(this.boardRoot, `${card.id}.json`), card);
   }
 
   runs(id: string): TaskRun[] {

@@ -19,8 +19,9 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
+import type { BoardCard } from "@/lib/tasks/board-types";
 import type { TaskSummary } from "@/lib/tasks/task-config";
 import { DEFAULT_VOICE, type VoiceSettings } from "@/lib/agent/voice";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -39,6 +40,7 @@ export type RequestMessage =
   | SessionRequest
   | ReportRequest
   | TaskRequest
+  | BoardRequest
   | WorkspaceRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
@@ -100,6 +102,8 @@ export interface AgentsConnection {
   groups: GroupSummary[];
   /** Every scheduled task's summary. */
   tasks: TaskSummary[];
+  /** The board snapshot, or null before the first one arrives. */
+  boardCards: BoardCard[] | null;
   /** The group open in this tab, if any. */
   group: GroupView | null;
   /** Open a group (null: close it). */
@@ -164,6 +168,7 @@ export function useAgents(): AgentsConnection {
   const [fileTicks, setFileTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [boardCards, setBoardCards] = useState<BoardCard[] | null>(null);
   const [group, setGroup] = useState<GroupView | null>(null);
   const [agentTests, setAgentTests] = useState<Record<string, AgentTestReport>>({});
   const groupRef = useRef<string | null>(null);
@@ -312,6 +317,9 @@ export function useAgents(): AgentsConnection {
             return;
           case "tasks":
             setTasks(message.tasks);
+            return;
+          case "board_cards":
+            setBoardCards(message.cards);
             return;
           case "group_snapshot":
             if (message.groupId !== groupRef.current) return;
@@ -507,6 +515,7 @@ export function useAgents(): AgentsConnection {
     fileTicks,
     groups,
     tasks,
+    boardCards,
     group,
     openGroup,
     postToGroup,

@@ -25,6 +25,7 @@ import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 import { isDay } from "../usage/usage-config";
+import { isBoardCardId } from "../tasks/board-types";
 import { isTaskId } from "../tasks/task-config";
 
 // Room for pasted screenshots and file uploads (25 MiB, base64-encoded).
@@ -114,8 +115,26 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isRequestId(data.requestId) && isTaskId(data.taskId) && isObject(data.task)
         ? { type: "update_task", requestId: data.requestId as string, taskId: data.taskId, task: data.task as never }
         : null;
+    case "run_task": {
+      if (!isRequestId(data.requestId) || !isTaskId(data.taskId)) return null;
+      const request = { type: "run_task", requestId: data.requestId as string, taskId: data.taskId } as const;
+      if (data.cardId === undefined) return request;
+      return isBoardCardId(data.cardId) ? { ...request, cardId: data.cardId } : null;
+    }
+    case "create_board_card": {
+      const card = data.card;
+      if (!isRequestId(data.requestId) || !isObject(card)) return null;
+      const { title, description, taskId } = card;
+      return typeof title === "string" && typeof description === "string" && isTaskId(taskId)
+        ? { type: "create_board_card", requestId: data.requestId as string, card: { title, description, taskId } }
+        : null;
+    }
+    case "review_board_card":
+    case "board_card_runs":
+      return isRequestId(data.requestId) && isBoardCardId(data.cardId)
+        ? { type: data.type, requestId: data.requestId as string, cardId: data.cardId }
+        : null;
     case "delete_task":
-    case "run_task":
     case "stop_task":
     case "task_runs":
     case "regenerate_task_token":
@@ -432,12 +451,12 @@ export function createAgentSocket(
           return;
         }
         const payload = JSON.stringify(message);
-        // A history snapshot may itself exceed the streaming watermark. Give
+        // A history or board snapshot may itself exceed the streaming watermark. Give
         // one in-flight snapshot extra room so its next small delta does not
         // force a reconnect loop. Further snapshots cannot add more allowance;
         // release it once the socket drains back to the normal watermark.
         // The check happens before sending, so one final frame may exceed it.
-        if (message.type === "snapshot" && snapshotAllowance === 0) {
+        if ((message.type === "snapshot" || message.type === "board_cards") && snapshotAllowance === 0) {
           snapshotAllowance = Buffer.byteLength(payload);
         }
         ws.send(payload);

@@ -502,42 +502,48 @@ function RunsView({ task, request, busy, footerError, onBack, onStop, onRun, onO
         </>
       }
     >
-      {!runs ? (
-        <div className="flex justify-center py-8"><Loader2 className="size-5 animate-spin text-zinc-500" /></div>
-      ) : runs.length === 0 ? (
-        <p className="py-8 text-center text-xs text-zinc-500">还没有运行过。</p>
-      ) : (
-        <ul className="space-y-2">
-          {runs.map((run) => (
-            <li key={run.id} className="rounded-lg border border-white/10 px-3 py-2">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                <span className={`font-medium ${STATUS_TONE[run.status]}`}>
-                  {run.status === "running" && <Loader2 className="mr-1 inline size-3 animate-spin" />}
-                  {RUN_STATUS_TEXT[run.status]}
-                </span>
-                <span className="text-zinc-400">{shortTime(run.startedAt)}</span>
-                <span className="text-zinc-500">{TRIGGER_KIND_TEXT[run.trigger]}</span>
-                {run.endedAt && <span className="text-zinc-500">用时 {durationText(run.endedAt - run.startedAt)}</span>}
-                {run.usage && <span className="text-zinc-500">{formatTokens(run.usage.tokens)} tokens · {formatCost(run.usage.cost)}</span>}
-                <span className="flex-1" />
-                {run.sessionId && run.status !== "running" && (
-                  <button type="button" onClick={() => onOpenReport(run.id)} className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200">
-                    <ClipboardList className="size-3.5" /> 运行报告
-                  </button>
-                )}
-              </div>
-              {run.input && <div className="mt-1 truncate font-mono text-[11px] text-zinc-500" title={run.input}>{run.input}</div>}
-              {run.error && <div className="mt-1 text-xs text-red-300">{run.error}</div>}
-              {run.summary && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-zinc-300">{run.summary}</p>}
-              {run.skippedApprovals?.length ? (
-                <div className="mt-1 text-[11px] text-amber-200">
-                  跳过了 {run.skippedApprovals.length} 个需要审批的操作：{run.skippedApprovals.map((item) => item.title || item.toolName).join("；")}
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
+      <TaskRunList runs={runs} onOpenReport={onOpenReport} />
     </Modal>
+  );
+}
+
+export function TaskRunList({ runs, onOpenReport, empty = "还没有运行过。" }: {
+  runs: TaskRun[] | null;
+  onOpenReport?: (runId: string) => void;
+  empty?: string;
+}) {
+  if (!runs) return <div className="flex justify-center py-8"><Loader2 className="size-5 animate-spin text-zinc-500" /></div>;
+  if (!runs.length) return <p className="py-8 text-center text-xs text-zinc-500">{empty}</p>;
+  return (
+    <ul className="space-y-2">
+      {runs.map((run) => (
+        <li key={run.id} className="rounded-lg border border-white/10 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            <span className={`font-medium ${STATUS_TONE[run.status]}`}>
+              {run.status === "running" && <Loader2 className="mr-1 inline size-3 animate-spin" />}
+              {RUN_STATUS_TEXT[run.status]}
+            </span>
+            <span className="text-zinc-400">{shortTime(run.startedAt)}</span>
+            <span className="text-zinc-500">{TRIGGER_KIND_TEXT[run.trigger]}</span>
+            {run.endedAt && <span className="text-zinc-500">用时 {durationText(run.endedAt - run.startedAt)}</span>}
+            {run.usage && <span className="text-zinc-500">{formatTokens(run.usage.tokens)} tokens · {formatCost(run.usage.cost)}</span>}
+            <span className="flex-1" />
+            {onOpenReport && run.sessionId && run.status !== "running" && (
+              <button type="button" onClick={() => onOpenReport(run.id)} className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200">
+                <ClipboardList className="size-3.5" /> 运行报告
+              </button>
+            )}
+          </div>
+          {run.input && <div className="mt-1 truncate font-mono text-[11px] text-zinc-500" title={run.input}>{run.input}</div>}
+          {run.error && <div className="mt-1 text-xs text-red-300">{run.error}</div>}
+          {run.summary && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-zinc-300">{run.summary}</p>}
+          {run.skippedApprovals?.length ? (
+            <div className="mt-1 text-[11px] text-amber-200">
+              跳过了 {run.skippedApprovals.length} 个需要审批的操作：{run.skippedApprovals.map((item) => item.title || item.toolName).join("；")}
+            </div>
+          ) : null}
+        </li>
+      ))}
+    </ul>
   );
 }

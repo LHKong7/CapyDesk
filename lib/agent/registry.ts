@@ -57,6 +57,7 @@ import {
   type AgentMeta,
   type AgentCommand,
   type AgentSummary,
+  type BoardRequest,
   type ClientMessage,
   type LaterChange,
   type ReportRequest,
@@ -165,6 +166,7 @@ export class AgentRegistry implements AgentHub {
   private readonly limits: MemoryLimits;
   private readonly log: (message: string) => void;
   private rosterTimer: ReturnType<typeof setTimeout> | null = null;
+  private boardChanged = false;
   /** Turn-taking on the shared desktop. */
   readonly lease: DesktopLease;
   private readonly windows: WindowTracker;
@@ -246,7 +248,7 @@ export class AgentRegistry implements AgentHub {
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
 
-  private add(profile: AgentProfile, member?: { group: BridgeGroup }, task?: BridgeTask): AgentBridge {
+  private add(profile: AgentProfile, member?: { group: BridgeGroup }, task?: BridgeTask, board = false): AgentBridge {
     const { id } = profile;
     /** The agent it works as: itself, or a member's or task's agent. */
     const base = member?.group.agentId ?? task?.agentId ?? id;
@@ -284,7 +286,7 @@ export class AgentRegistry implements AgentHub {
             onSettled: (result) => this.groups.onSettled(member.group.id, member.group.agentId, result),
           }
         : {}),
-      ...(task ? { paths: taskPaths(this.stateDir, task.id, task.agentId), task } : {}),
+      ...(task ? { paths: taskPaths(this.stateDir, task.id, task.agentId, board), task } : {}),
     });
     this.bridges.set(id, bridge);
     return bridge;
@@ -496,6 +498,7 @@ export class AgentRegistry implements AgentHub {
     client.send(this.workspaceList());
     client.send({ type: "groups", groups: this.groups.summaries() });
     client.send({ type: "tasks", tasks: this.tasks.summaries() });
+    client.send({ type: "board_cards", cards: this.tasks.boardCards() });
     client.send({ type: "voice", settings: readVoiceSettings(this.stateDir) });
     for (const report of this.testReports.values()) client.send({ type: "agent_test", agentId: report.agentId, report });
     return () => {
@@ -589,6 +592,10 @@ export class AgentRegistry implements AgentHub {
     this.rosterTimer = setTimeout(() => {
       this.rosterTimer = null;
       const messages: ServerMessage[] = [this.roster(), { type: "groups", groups: this.groups.summaries() }, { type: "tasks", tasks: this.tasks.summaries() }];
+      if (this.boardChanged) {
+        this.boardChanged = false;
+        messages.push({ type: "board_cards", cards: this.tasks.boardCards() });
+      }
       for (const client of this.clients.keys()) {
         try {
           for (const message of messages) client.send(message);
@@ -785,7 +792,10 @@ export class AgentRegistry implements AgentHub {
       case "run_task":
       case "stop_task":
       case "task_runs":
-      case "regenerate_task_token": {
+      case "regenerate_task_token":
+      case "create_board_card":
+      case "review_board_card":
+      case "board_card_runs": {
         try {
           client?.send({ type: "reply", requestId: message.requestId, data: await this.taskRequest(message) });
         } catch (error) {
@@ -896,8 +906,11 @@ export class AgentRegistry implements AgentHub {
     const agent = this.bridges.get(agentId);
     if (!agent) return;
     for (const task of this.tasks.tasks()) {
-      const instance = this.bridges.get(taskInstanceId(task.id));
-      if (task.agentId === agentId && instance) await instance.updateProfile(this.taskInstanceProfile(agent.profile, task));
+      if (task.agentId !== agentId) continue;
+      for (const board of [false, true]) {
+        const instance = this.bridges.get(taskInstanceId(task.id, board));
+        if (instance) await instance.updateProfile(this.taskInstanceProfile(agent.profile, task, board));
+      }
     }
   }
 
@@ -1760,8 +1773,8 @@ export class AgentRegistry implements AgentHub {
    * How an agent works on a task: its own profile with the instance's id;
    * a folder trigger's workspace is added (writable) if the agent lacks it.
    */
-  private taskInstanceProfile(agent: AgentProfile, task: TaskProfile): AgentProfile {
-    const profile: AgentProfile = { ...agent, id: taskInstanceId(task.id) };
+  private taskInstanceProfile(agent: AgentProfile, task: TaskProfile, board: boolean): AgentProfile {
+    const profile: AgentProfile = { ...agent, id: taskInstanceId(task.id, board) };
     if (task.trigger.kind === "folder") {
       const watched = task.trigger.workspaceId;
       const own = agent.workspaces ?? (agent.cwd ? undefined : { primary: HOME_WORKSPACE_ID });
@@ -1779,24 +1792,24 @@ export class AgentRegistry implements AgentHub {
   }
 
   /** The task's instance, created or brought up to date with its agent. */
-  private async taskInstance(task: TaskProfile, agent: AgentBridge): Promise<AgentBridge> {
-    const id = taskInstanceId(task.id);
+  private async taskInstance(task: TaskProfile, agent: AgentBridge, board: boolean): Promise<AgentBridge> {
+    const id = taskInstanceId(task.id, board);
     const info: BridgeTask = { id: task.id, name: task.name, agentId: task.agentId };
-    const profile = this.taskInstanceProfile(agent.profile, task);
+    const profile = this.taskInstanceProfile(agent.profile, task, board);
     let bridge = this.bridges.get(id);
     if (bridge && bridge.task?.agentId !== task.agentId) {
-      await this.dropTaskInstance(task.id);
+      await this.dropTaskInstance(task.id, board);
       bridge = undefined;
     }
-    if (!bridge) return this.add(profile, undefined, info);
+    if (!bridge) return this.add(profile, undefined, info, board);
     if (bridge.task?.name !== task.name) bridge.setTask(info);
     await bridge.updateProfile(profile);
     return bridge;
   }
 
   /** Stop and forget a task's instance (its conversations stay in the task's directory). */
-  private async dropTaskInstance(taskId: string) {
-    const id = taskInstanceId(taskId);
+  private async dropTaskInstance(taskId: string, board: boolean) {
+    const id = taskInstanceId(taskId, board);
     const bridge = this.bridges.get(id);
     if (!bridge) return;
     for (const state of this.clients.values()) {
@@ -1809,15 +1822,16 @@ export class AgentRegistry implements AgentHub {
     this.cancelWait(id);
     await bridge.shutdown();
     this.activity.forgetReader(id);
-    if (bridge.task) execFile("tmux", ["-L", taskPaths(this.stateDir, taskId, bridge.task.agentId).tmuxSocket, "kill-server"], () => {});
+    if (bridge.task) execFile("tmux", ["-L", taskPaths(this.stateDir, taskId, bridge.task.agentId, board).tmuxSocket, "kill-server"], () => {});
     this.scheduleRoster();
   }
 
   /** One run of a task in its instance; resolves when the run is over. */
-  private async runTask(task: TaskProfile, prompt: string, signal: AbortSignal): Promise<RunOutcome> {
+  private async runTask(task: TaskProfile, prompt: string, signal: AbortSignal, cardId?: string): Promise<RunOutcome> {
     const agent = this.bridges.get(task.agentId);
     if (!agent || agent.isInstance) return { status: "error", error: "执行任务的 agent 已不存在。" };
-    const instance = await this.taskInstance(task, agent);
+    // A card run should never replace the conversation a recurring task continues.
+    const instance = await this.taskInstance(task, agent, cardId !== undefined);
     const skipped: { toolName: string; title: string }[] = [];
     instance.setUnattended(task.approvals === "skip" ? (approval) => skipped.push(approval) : null);
     // Stopping also ends a wait for a run slot (the machine was full), as for a group member.
@@ -1873,14 +1887,20 @@ export class AgentRegistry implements AgentHub {
           return null;
         }
       },
-      run: (task: TaskProfile, prompt: string, signal: AbortSignal) => this.runTask(task, prompt, signal),
-      dropInstance: (taskId: string) => this.dropTaskInstance(taskId),
+      run: (task: TaskProfile, prompt: string, signal: AbortSignal, cardId?: string) => this.runTask(task, prompt, signal, cardId),
+      dropInstance: async (taskId: string) => {
+        await Promise.all([this.dropTaskInstance(taskId, false), this.dropTaskInstance(taskId, true)]);
+      },
       changed: () => this.scheduleRoster(),
+      boardChanged: () => {
+        this.boardChanged = true;
+        this.scheduleRoster();
+      },
       log: this.log,
     };
   }
 
-  private async taskRequest(message: TaskRequest): Promise<unknown> {
+  private async taskRequest(message: TaskRequest | BoardRequest): Promise<unknown> {
     switch (message.type) {
       case "create_task": {
         const { task, token } = this.tasks.create(message.task);
@@ -1892,7 +1912,7 @@ export class AgentRegistry implements AgentHub {
         await this.tasks.delete(message.taskId);
         return {};
       case "run_task":
-        this.tasks.runNow(message.taskId);
+        this.tasks.runNow(message.taskId, message.cardId);
         return {};
       case "stop_task":
         this.tasks.stop(message.taskId);
@@ -1901,6 +1921,13 @@ export class AgentRegistry implements AgentHub {
         return { runs: this.tasks.runs(message.taskId) };
       case "regenerate_task_token":
         return { token: this.tasks.regenerateToken(message.taskId) };
+      case "create_board_card":
+        return { cardId: this.tasks.createBoardCard(message.card).id };
+      case "review_board_card":
+        this.tasks.reviewBoardCard(message.cardId);
+        return {};
+      case "board_card_runs":
+        return { runs: this.tasks.boardCardRuns(message.cardId) };
     }
   }
 
@@ -1930,14 +1957,15 @@ export class AgentRegistry implements AgentHub {
     const run = this.tasks.run(taskId, runIdValue);
     if (!task || !run) throw new Error("这次运行已不存在。");
     if (!run.sessionId) throw new Error("这次运行没有留下对话记录。");
-    const dir = taskPaths(this.stateDir, task.id, task.agentId).sessionDir!;
+    const agentId = run.agentId ?? task.agentId;
+    const dir = taskPaths(this.stateDir, task.id, agentId, run.cardId !== undefined).sessionDir!;
     const file = await findSession(dir, run.sessionId);
     if (!file) throw new Error("这次运行的对话记录已不存在。");
-    const agent = this.bridges.get(task.agentId);
+    const agent = this.bridges.get(agentId);
     return {
       file,
       selector: { after: run.startedAt - 2_000 },
-      agent: { id: task.agentId, name: agent?.profile.name ?? task.agentId },
+      agent: { id: agentId, name: agent?.profile.name ?? agentId },
       task: { name: task.name, trigger: `${TRIGGER_KIND_TEXT[run.trigger]}${run.input ? ` · ${run.input}` : ""}` },
     };
   }
