@@ -179,6 +179,33 @@ test("a retryable error is retried after the failed reply is hidden", async (t) 
   assert.ok(session.entries().entries.some((entry) => entry.type === "context_edit"), "and is hidden with a context edit");
 });
 
+test("the last reply text skips replies without text that did not end normally, within the run", async (t) => {
+  const { session, faux, events, nextSettle } = setup(t);
+  await session.init();
+  const run = async (...replies: AssistantMessage[]) => {
+    faux.setResponses(replies);
+    const settled = nextSettle();
+    await session.prompt("go", undefined, undefined);
+    await settled;
+    return report(events);
+  };
+  assert.equal((await run(fauxAssistantMessage([fauxText("First answer.")]))).lastAssistantText, "First answer.");
+
+  // Text, then tools, then a failure without text: the text said before it counts (pi #12119).
+  const failed = await run(
+    fauxAssistantMessage([fauxText("Checking."), fauxToolCall("ls", {})], { stopReason: "toolUse" }),
+    fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 invalid request" }),
+  );
+  assert.equal(failed.stopReason, "error");
+  assert.equal(failed.lastAssistantText, "Checking.");
+  assert.equal(session.lastAssistantText(), "Checking.");
+
+  // A run that fails before saying anything has no text: an earlier run's answer is not reused.
+  const silent = await run(fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 invalid request" }));
+  assert.equal(silent.lastAssistantText, null);
+  assert.equal(session.lastAssistantText(), null);
+});
+
 test("the turn limit ends a run after that many turns", async (t) => {
   const { session, faux, events, nextSettle } = setup(t, { maxTurns: 1 });
   await session.init();

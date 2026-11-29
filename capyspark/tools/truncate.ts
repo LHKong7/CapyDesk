@@ -19,7 +19,7 @@ export interface TruncationResult {
   totalBytes: number;
   outputLines: number;
   outputBytes: number;
-  /** Tail truncation only: the kept last line is only its end. */
+  /** Tail truncation only: the first kept line is only its end (an over-long line at the end, possibly followed by blank lines). */
   lastLinePartial: boolean;
   /** Head truncation only: the first line alone is over the byte limit, so nothing is kept. */
   firstLineExceedsLimit: boolean;
@@ -37,6 +37,10 @@ function splitLinesForCounting(content: string): string[] {
   const lines = content.split("\n");
   if (content.endsWith("\n")) lines.pop();
   return lines;
+}
+
+function isBlankLine(line: string): boolean {
+  return line.trim().length === 0;
 }
 
 /** Bytes as a short human-readable size ("512B", "50.0KB", "1.2MB"). */
@@ -148,11 +152,13 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
     const lineBytes = Buffer.byteLength(line, "utf-8") + (kept.length > 0 ? 1 : 0);
     if (keptBytes + lineBytes > maxBytes) {
       truncatedBy = "bytes";
-      // Nothing kept yet and this line alone is too long: keep its end.
-      if (kept.length === 0) {
-        const end = truncateStringToBytesFromEnd(line, maxBytes);
+      // This line is too long and nothing, or only blank lines, come after it: keep its end, so
+      // the output is not just the blank lines (pi 1.6, #12062, #12350).
+      const remainingBytes = maxBytes - keptBytes - (kept.length > 0 ? 1 : 0);
+      if (kept.length === 0 || (!isBlankLine(line) && kept.every(isBlankLine) && remainingBytes > 0)) {
+        const end = truncateStringToBytesFromEnd(line, remainingBytes);
         kept.unshift(end);
-        keptBytes = Buffer.byteLength(end, "utf-8");
+        keptBytes += lineBytes - Buffer.byteLength(line, "utf-8") + Buffer.byteLength(end, "utf-8");
         lastLinePartial = true;
       }
       break;

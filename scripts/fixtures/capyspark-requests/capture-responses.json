@@ -20,7 +20,7 @@
         "x-stainless-retry-count": "0",
         "x-stainless-timeout": "300",
         "x-stainless-lang": "js",
-        "x-stainless-package-version": "7.19.0",
+        "x-stainless-package-version": "7.59.0",
         "x-stainless-os": "<masked>",
         "x-stainless-arch": "<masked>",
         "x-stainless-runtime": "node",
@@ -239,7 +239,7 @@
         "x-stainless-retry-count": "0",
         "x-stainless-timeout": "300",
         "x-stainless-lang": "js",
-        "x-stainless-package-version": "7.19.0",
+        "x-stainless-package-version": "7.59.0",
         "x-stainless-os": "<masked>",
         "x-stainless-arch": "<masked>",
         "x-stainless-runtime": "node",
@@ -302,7 +302,8 @@
             "id": "fc_capture_1",
             "call_id": "call_capture_1",
             "name": "ls",
-            "arguments": "{}"
+            "arguments": "{}",
+            "status": "completed"
           },
           {
             "type": "function_call_output",

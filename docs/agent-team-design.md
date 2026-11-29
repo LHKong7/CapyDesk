@@ -336,7 +336,7 @@ agent 配置里的 `workspaces`（主工作区和附加工作区的 id 及读写
 1. 通过 RPC `prompt` 发送扩展命令（`/capydesk-group-sync`）在 agent 工作中也会立即执行，并且不在对话里留下用户消息。（pi 文档写明会立即执行，需要实测后一点。）
 2. 命令里调用 `pi.sendMessage` 时 `deliverAs: "nextTurn"` 的消息会随下一条 RPC 用户消息一起交给模型；`triggerTurn: true` 在空闲时开始一轮，`deliverAs: "followUp"` 在工作中排到这一轮之后。
 3. `capydesk-group` 自定义消息在 `transcript.ts`、历史分页和 `ui-event.ts` 里都能正确显示和计数。
-4. `get_last_assistant_text` 在一轮包含多次工具调用、最后以文字结束时，取到的是最后那段文字；以工具调用结束（没有文字）时返回 null，群里应显示“（没有文字回复）”。
+4. `get_last_assistant_text` 在一轮包含多次工具调用、最后以文字结束时，取到的是最后那段文字；最后的回复没有文字且没有正常结束（被中止、出错、只调用工具）时，往前取这一轮里最近一段文字（和 pi 1.6 一样）；这一轮一句话都没说时返回 null，群里应显示“（没有文字回复）”。只看这一轮，不会把上一轮的回答再发一次。
 5. 成员实例与同一 agent 的私聊同时运行时（两个 pi 进程，同一个设置文件），互不影响；“本次会话都允许”只作用于各自的会话。
 6. 扩展的 `tool_call` 钩子能拿到 read、write、edit、grep、find、ls 的路径参数，拦截时的原因会作为工具结果交给模型（pi 的 `protected-paths` 示例就是这样做的）。
 7. bubblewrap 在目标 Ubuntu 上能用（需要非特权用户命名空间；在 Docker 里可能被默认策略禁止），在 tmux 的 Agent 终端里运行正常，每条命令的额外耗时可以接受。

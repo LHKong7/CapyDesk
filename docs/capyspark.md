@@ -139,7 +139,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | `get_state` | | `{sessionFile, sessionId, model, thinkingLevel, isStreaming}` |
 | `get_entries` | `since?` | Session entries after an entry id, and the leaf id |
 | `get_session_stats` | | Token and cost totals of the session file, context usage |
-| `get_last_assistant_text` | | Text of the last assistant reply |
+| `get_last_assistant_text` | | Text of the last reply of the latest run, skipping replies without text that did not end normally (aborted, failed, tool calls only), as pi 1.6 does; null when the run said nothing |
 | `get_available_models` | | Models with credentials, from the gateway |
 | `get_capabilities` | | `CapySparkCapabilities`: the active tools (names and labels), the skills the next run loads, skill warnings, the model; the agent test asks |
 
@@ -161,7 +161,7 @@ CapySpark's own:
 `RunReport`:
 - `sessionId`, `turns`;
 - `usage`: every reply in the run, retried and aborted ones included;
-- `lastAssistantText`;
+- `lastAssistantText`: what `get_last_assistant_text` returns;
 - `stopReason`: `stop`, `aborted`, `error`, `max_turns` (`limits.maxTurnsPerRun`) or `budget` (the `budget` passed with `prompt`/`inject`, used by group rounds);
 - `errorMessage?`.
 
@@ -234,7 +234,7 @@ agent_end
   - An unknown tool, invalid arguments or a blocked call becomes an error result the model reads.
 - If every result of a batch sets `terminate`, the run stops without the follow-up model call.
 - **Truncated replies.** If a reply stopped with `length`, its tool calls are not run. Each gets the error "the response hit the output token limit … Re-issue the tool call", because its arguments may be cut off.
-- **Aborts.** An aborted reply ends the run. An abort during tool execution does not end it directly, as in pi: unstarted parallel calls end with "Operation aborted", and a sequential batch stops after the current call. The loop then makes its next request, which the aborted signal turns into an aborted reply.
+- **Aborts.** An aborted reply ends the run. An abort during tool execution does not end it directly, as in pi: every call of the batch that has not started (parallel or sequential) ends with an "Operation aborted" result, so none is left without one, and none asks for approval (pi 1.6, #9986). The loop then makes its next request, which the aborted signal turns into an aborted reply.
 
 ## The session
 

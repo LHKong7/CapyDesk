@@ -29,6 +29,8 @@ export interface BashToolDetails {
   truncated: boolean;
   /** The full output (real path), when the output was truncated. */
   full_output_path?: string;
+  /** Why the full output could not be saved, when it was truncated and saving failed. */
+  full_output_error?: string;
 }
 
 /** Minimum time between streamed partial results. */
@@ -80,6 +82,8 @@ export interface OutputSnapshot {
   truncation: TruncationResult;
   /** Real path of the full output file, once there is one. */
   fullOutputPath?: string;
+  /** Why the full output file could not be written, when it could not. */
+  fullOutputError?: string;
 }
 
 /**
@@ -153,7 +157,12 @@ export class OutputAccumulator {
       maxBytes: this.maxBytes,
     };
     if (options.persistIfTruncated && truncation.truncated) this.ensureTempFile();
-    return { content: truncation.content, truncation, fullOutputPath: this.tempFileError ? undefined : this.tempFilePath };
+    return {
+      content: truncation.content,
+      truncation,
+      fullOutputPath: this.tempFileError ? undefined : this.tempFilePath,
+      ...(this.tempFileError ? { fullOutputError: this.tempFileError.message } : {}),
+    };
   }
 
   /**
@@ -302,6 +311,8 @@ export function createBashTool(): ToolDef<BashToolInput, BashToolDetails | undef
       const output = new OutputAccumulator(ctx.tmpDir);
       const shownPath = (realPath: string | undefined) =>
         realPath === undefined ? undefined : path.join(ctx.tmpDirShown, path.basename(realPath));
+      // Errors name the real temp file; the model knows the directory by its shown path.
+      const shownError = (message: string) => message.split(ctx.tmpDir).join(ctx.tmpDirShown);
 
       let acceptingOutput = true;
       let updateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -352,15 +363,14 @@ export function createBashTool(): ToolDef<BashToolInput, BashToolDetails | undef
         output.finish();
         clearUpdateTimer();
         emitOutputUpdate();
-        const snapshot = output.snapshot({ persistIfTruncated: true });
-        if (snapshot.truncation.truncated) {
-          await output.closeTempFile();
-        } else {
+        if (!output.snapshot({ persistIfTruncated: true }).truncation.truncated) {
           // Raw output over the limits whose text (without ANSI) is within them.
           await output.discardTempFile();
-          snapshot.fullOutputPath = undefined;
+          return { ...output.snapshot(), fullOutputPath: undefined, fullOutputError: undefined };
         }
-        return snapshot;
+        // The file is only final once closed: a write can still fail while it flushes (pi 1.6).
+        await output.closeTempFile();
+        return output.snapshot({ persistIfTruncated: true });
       };
 
       const formatOutput = (snapshot: OutputSnapshot, emptyText = "(no output)") => {
@@ -370,10 +380,13 @@ export function createBashTool(): ToolDef<BashToolInput, BashToolDetails | undef
           const startLine = truncation.totalLines - truncation.outputLines + 1;
           const endLine = truncation.totalLines;
           const shown = shownPath(snapshot.fullOutputPath);
-          const fullOutput = shown ? `Full output: ${shown}` : "Full output could not be saved.";
+          const fullOutput = shown ? `Full output: ${shown}`
+            : snapshot.fullOutputError ? `Could not save the full output: ${shownError(snapshot.fullOutputError)}`
+            : "Full output could not be saved.";
           if (truncation.lastLinePartial) {
+            // The partial line is the first one shown: blank lines may follow it.
             const lastLineSize = formatSize(output.lastLineBytes());
-            text += `\n\n[Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} (line is ${lastLineSize}). ${fullOutput}]`;
+            text += `\n\n[Showing last ${formatSize(truncation.outputBytes)} of line ${startLine} (line is ${lastLineSize}). ${fullOutput}]`;
           } else if (truncation.truncatedBy === "lines") {
             text += `\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. ${fullOutput}]`;
           } else {
@@ -408,6 +421,7 @@ export function createBashTool(): ToolDef<BashToolInput, BashToolDetails | undef
 
         const details: BashToolDetails = { exit_code: exitCode, truncated: snapshot.truncation.truncated };
         if (snapshot.truncation.truncated && snapshot.fullOutputPath) details.full_output_path = snapshot.fullOutputPath;
+        else if (snapshot.truncation.truncated && snapshot.fullOutputError) details.full_output_error = shownError(snapshot.fullOutputError);
         if (exitCode !== 0) {
           return { content: [{ type: "text", text: appendStatus(text, `Command exited with code ${exitCode}`) }], details, isError: true };
         }

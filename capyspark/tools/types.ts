@@ -96,6 +96,8 @@ export interface ToolContext {
   checkPath?: (absolutePath: string, mode: "read" | "write") => void;
   /** Whether the current model accepts images. */
   modelAcceptsImages: boolean;
+  /** The current model's id, if one is selected. */
+  modelId?: string;
   imageLimits: ImageResizeLimits;
 }
 

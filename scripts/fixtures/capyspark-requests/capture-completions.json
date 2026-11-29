@@ -20,7 +20,7 @@
         "x-stainless-retry-count": "0",
         "x-stainless-timeout": "300",
         "x-stainless-lang": "js",
-        "x-stainless-package-version": "7.19.0",
+        "x-stainless-package-version": "7.59.0",
         "x-stainless-os": "<masked>",
         "x-stainless-arch": "<masked>",
         "x-stainless-runtime": "node",
@@ -38,7 +38,7 @@
         "model": "capture-model",
         "messages": [
           {
-            "role": "developer",
+            "role": "system",
             "content": [
               {
                 "type": "text",
@@ -262,7 +262,7 @@
         "x-stainless-retry-count": "0",
         "x-stainless-timeout": "300",
         "x-stainless-lang": "js",
-        "x-stainless-package-version": "7.19.0",
+        "x-stainless-package-version": "7.59.0",
         "x-stainless-os": "<masked>",
         "x-stainless-arch": "<masked>",
         "x-stainless-runtime": "node",
@@ -280,7 +280,7 @@
         "model": "capture-model",
         "messages": [
           {
-            "role": "developer",
+            "role": "system",
             "content": [
               {
                 "type": "text",

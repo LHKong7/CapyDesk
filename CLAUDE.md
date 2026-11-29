@@ -10,7 +10,7 @@ AGENTS.md (imported above) holds the Next.js 16 warning and the rules about whic
 
 A Next.js app plus a custom Node server that runs coding agents against a headless Ubuntu desktop (Xvfb + Xfce + x11vnc). The browser shows a chat next to a live noVNC view of that desktop. Design notes, in Chinese: `docs/agent-design.md`.
 
-The agents run on **CapySpark** (`capyspark/`), CapyDesk's own agent runtime, modeled on the pi coding agent (`@earendil-works/pi-coding-agent`, pinned 1.5.x) and using pi's model layer (pi-ai and pi's `ModelRuntime`) for provider compatibility. Technical reference, in English: `docs/capyspark.md`; design, in Chinese: `docs/agent-runtime-design.md`. pi used to run the agents (with CapyDesk's extension); it was replaced by CapySpark (first called Igor) and removed. pi's packages stay as libraries: pi-ai, pi-coding-agent (its `ModelRuntime` in the model gateway) and pi-mcp.
+The agents run on **CapySpark** (`capyspark/`), CapyDesk's own agent runtime, modeled on the pi coding agent (`@earendil-works/pi-coding-agent`, pinned 1.7.x) and using pi's model layer (pi-ai and pi's `ModelRuntime`) for provider compatibility. Technical reference, in English: `docs/capyspark.md`; design, in Chinese: `docs/agent-runtime-design.md`. pi used to run the agents (with CapyDesk's extension); it was replaced by CapySpark (first called Igor) and removed. pi's packages stay as libraries: pi-ai, pi-coding-agent (its `ModelRuntime` in the model gateway) and pi-mcp.
 
 ## Commands
 

@@ -24,22 +24,29 @@ export interface ReadToolInput {
 
 export interface ReadToolDetails {
   truncation?: TruncationResult;
+  /**
+   * The model selected when an image was read, if it has no image input. For
+   * the user only: pi-ai gives that model a placeholder per request, so the
+   * stored result stays right after a switch to a model that can see it (pi 1.6, #12131).
+   */
+  imageUnsupportedByModel?: string;
 }
-
-const NON_VISION_IMAGE_NOTE = "[Current model does not support images. The image will be omitted from this request.]";
 
 /**
  * Chunks of a local file the way fs.readFile reads it: a regular file up to
  * its size when opened (text appended meanwhile is not counted, a growing
  * file still ends); a file reporting size 0 (/proc files) and other types
- * until EOF.
+ * until EOF. Aborts are left to the reader, which stops taking chunks;
+ * leaving its loop closes the stream. A signal given to the stream itself
+ * could abort before the stream's iterator listens, and its unhandled
+ * 'error' would end the process (pi 1.6, #11956).
  */
-async function* readLocalFileChunks(filePath: string, signal: AbortSignal): AsyncGenerator<Buffer> {
+async function* readLocalFileChunks(filePath: string): AsyncGenerator<Buffer> {
   const handle = await open(filePath, "r");
   try {
     const stats = await handle.stat();
     const end = stats.isFile() && stats.size > 0 ? stats.size - 1 : undefined;
-    for await (const chunk of handle.createReadStream({ end, signal, autoClose: false })) yield chunk as Buffer;
+    for await (const chunk of handle.createReadStream({ end, autoClose: false })) yield chunk as Buffer;
   } finally {
     await handle.close();
   }
@@ -172,7 +179,7 @@ async function readText(
   const startLine = offset ? Math.max(0, offset - 1) : 0;
   const startLineDisplay = startLine + 1;
   const { totalFileLines, truncation, firstLineBytes } = isStreamableRange(offset, limit)
-    ? await selectLinesFromStream(readLocalFileChunks(absolutePath, signal), startLine, limit, signal)
+    ? await selectLinesFromStream(readLocalFileChunks(absolutePath), startLine, limit, signal)
     : selectLinesFromBuffer(await readFile(absolutePath), startLine, limit);
 
   if (startLine >= totalFileLines) {
@@ -246,9 +253,6 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
         const mimeType = await detectImageMimeTypeFromFile(absolutePath);
 
         if (mimeType) {
-          if (!ctx.modelAcceptsImages) {
-            return { content: [{ type: "text", text: `Read image file [${mimeType}]\n${NON_VISION_IMAGE_NOTE}` }] as TextContent[] };
-          }
           const processed = await processImage(await readFile(absolutePath), mimeType, ctx.imageLimits);
           if (!processed.ok) {
             return { content: [{ type: "text", text: `Read image file [${mimeType}]\n${processed.message}` }] as TextContent[] };
@@ -259,6 +263,7 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
             { type: "text", text: note },
             { type: "image", data: processed.data, mimeType: processed.mimeType },
           ];
+          if (!ctx.modelAcceptsImages) return { content, details: { imageUnsupportedByModel: ctx.modelId ?? "unknown" } };
           return { content };
         }
 

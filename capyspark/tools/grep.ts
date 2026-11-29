@@ -331,7 +331,7 @@ export function createGrepTool(options: GrepToolOptions = {}): ToolDef<GrepToolI
         glob: {
           type: "string",
           description:
-            "Filter files by glob pattern, relative to path, e.g. '*.ts', 'src/**/*.ts' or '**/*.spec.ts'. A pattern without '/' matches file names at any depth",
+            "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth",
         },
         ignoreCase: { type: "boolean", description: "Case-insensitive search (default: false)" },
         literal: { type: "boolean", description: "Treat pattern as literal string instead of regex (default: false)" },

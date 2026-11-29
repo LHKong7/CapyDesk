@@ -16,7 +16,7 @@
       "path": "/google/v1beta/models/capture-model:streamGenerateContent?alt=sse",
       "headers": {
         "connection": "keep-alive",
-        "x-goog-api-client": "google-genai-sdk/2.21.0 gl-node/<masked>",
+        "x-goog-api-client": "google-genai-sdk/3.6.1 gl-node/<masked>",
         "content-type": "application/json",
         "x-goog-api-key": "fake-key-capture-google",
         "accept": "*/*",
@@ -190,7 +190,7 @@
       "path": "/google/v1beta/models/capture-model:streamGenerateContent?alt=sse",
       "headers": {
         "connection": "keep-alive",
-        "x-goog-api-client": "google-genai-sdk/2.21.0 gl-node/<masked>",
+        "x-goog-api-client": "google-genai-sdk/3.6.1 gl-node/<masked>",
         "content-type": "application/json",
         "x-goog-api-key": "fake-key-capture-google",
         "accept": "*/*",

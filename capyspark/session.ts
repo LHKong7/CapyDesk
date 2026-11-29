@@ -108,6 +108,8 @@ export class AgentSession implements ModuleSession {
   /** A manual compaction in progress (pi's `_compactionAbortController`): `abort` cancels it. */
   private manualCompaction: AbortController | null = null;
   private entryIds = new WeakMap<object, string>();
+  /** The replies of the current (or last) run, for lastAssistantText. */
+  private runReplies = new WeakSet<object>();
   private settingsCache: CapySparkSettings;
   private templates: PromptTemplate[] = [];
   private budget: RunBudget | null = null;
@@ -307,6 +309,7 @@ export class AgentSession implements ModuleSession {
       terminal: this.deps.terminal,
       ...(this.boundary ? this.boundaryChecks(this.boundary) : {}),
       modelAcceptsImages: Boolean(this.model?.input.includes("image")),
+      ...(this.model ? { modelId: this.model.id } : {}),
       imageLimits: this.imageLimits(),
     };
   }
@@ -377,7 +380,10 @@ export class AgentSession implements ModuleSession {
     switch (event.type) {
       case "message_end":
         this.persist(event.message);
-        if (event.message.role === "assistant") addUsage(this.runState.usage, event.message.usage);
+        if (event.message.role === "assistant") {
+          addUsage(this.runState.usage, event.message.usage);
+          this.runReplies.add(event.message);
+        }
         this.deps.emit({ type: "message_end", message: event.message });
         if (event.message.role === "assistant") this.assistantMessageEnded(event.message);
         break;
@@ -501,6 +507,7 @@ export class AgentSession implements ModuleSession {
     const controller = new AbortController();
     this.budget = budget ?? null;
     this.runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop", errorMessage: undefined };
+    this.runReplies = new WeakSet();
     const done = this.execute(prompts, controller).finally(() => {
       this.run = null;
     });
@@ -609,7 +616,7 @@ export class AgentSession implements ModuleSession {
         sessionId: this.file.id,
         turns: this.runState.turns,
         usage: this.runState.usage,
-        lastAssistantText: last ? messageText(last).trim() || null : null,
+        lastAssistantText: this.lastAssistantText(),
         stopReason: this.runState.stopReason,
         ...(this.runState.errorMessage ? { errorMessage: this.runState.errorMessage } : {}),
       };
@@ -917,9 +924,21 @@ export class AgentSession implements ModuleSession {
     };
   }
 
+  /**
+   * pi's getLastAssistantText (1.6, #12119): the text of the last reply,
+   * skipping replies without text that did not end normally (aborted, failed
+   * or only calling tools). Unlike pi it looks only at the current (or last)
+   * run's replies, so a group member whose run failed before saying anything
+   * never posts an earlier run's answer again.
+   */
   lastAssistantText(): string | null {
-    const last = this.lastAssistant();
-    return last ? messageText(last).trim() || null : null;
+    for (let i = this.context.length - 1; i >= 0; i--) {
+      const message = this.context[i];
+      if (message.role !== "assistant" || !this.runReplies.has(message)) continue;
+      const text = messageText(message).trim();
+      if (text || message.stopReason === "stop") return text || null;
+    }
+    return null;
   }
 
   async availableModels() {

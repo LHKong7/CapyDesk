@@ -544,7 +544,8 @@ export class SessionFile {
         if (entry.id === compaction.firstKeptEntryId) kept = true;
         if (kept && !(entry.type === "message" && entry.message.role === "system")) contextEntries.push(entry);
       }
-      contextEntries.push(...branch.slice(index + 1));
+      // A loop, not push(...): spreading ~120k entries overflows the stack (pi #12154).
+      for (let i = index + 1; i < branch.length; i++) contextEntries.push(branch[i]);
     }
 
     const edits = new Map<string, Extract<SessionEntry, { type: "context_edit" }>>();

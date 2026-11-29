@@ -290,7 +290,7 @@ const SCENARIOS: Scenario[] = [
     prompt: "go",
   },
   {
-    name: "abort during a sequential batch skips the rest",
+    name: "abort during a sequential batch: the rest end as aborted",
     tools: [{ ...acting("hang", (driver) => driver.abort(), { waitForAbort: true }), executionMode: "sequential" }, echo("fast")],
     replies: () => [calls(call("hang", "x", "c1"), call("fast", "y", "c2")), reply("never")],
     prompt: "go",

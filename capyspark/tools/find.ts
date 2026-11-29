@@ -4,10 +4,12 @@
  * or else a Node walk producing the same output, at most `limit` results
  * and 50KB.
  *
- * As with fd, a pattern without "/" matches entry names; one with "/" is
- * matched against the whole path (with "**\/" put in front); an all-lowercase
- * pattern matches case-insensitively; directories end in "/" (fd 9 and
- * later). The fallback (also forced with `CAPYSPARK_NO_FD=1` or `backend: "node"`)
+ * As with fd, a pattern without "/" matches entry names at any depth; a
+ * relative one with "/" is matched from the search directory, like grep's
+ * `glob` (pi 1.6, #12066: "src/*.ts" finds "src/a.ts" but not "pkg/src/a.ts";
+ * "**\/src/*.ts" finds both), an absolute one against the absolute path; a
+ * leading "./" is dropped; an all-lowercase pattern matches
+ * case-insensitively; directories end in "/" (fd 9 and later). The fallback (also forced with `CAPYSPARK_NO_FD=1` or `backend: "node"`)
  * always skips `.git` and `node_modules` and reads ignore files as walk.ts
  * describes.
  *
@@ -109,16 +111,25 @@ class FindCollector {
   }
 }
 
-/**
- * fd matches a pattern with "/" against the absolute path, so it needs a
- * leading "**\/" to match anything below the search root.
- */
-function effectivePattern(pattern: string): { pattern: string; isPathPattern: boolean } {
+interface EffectivePattern {
+  pattern: string;
+  isPathPattern: boolean;
+  /** A path pattern anchored at the search directory (not absolute). */
+  isRelativePathPattern: boolean;
+  /** fd's smart case, decided by the pattern alone: all lowercase matches case-insensitively. */
+  ignoreCase: boolean;
+}
+
+function effectivePattern(input: string): EffectivePattern {
+  // fd's full paths never contain "/./", so "./src/*.ts" would find nothing (pi #12020).
+  const pattern = input.replace(/^(?:\.\/)+/, "");
   const isPathPattern = pattern.includes("/");
-  if (isPathPattern && !pattern.startsWith("/") && !pattern.startsWith("**/") && pattern !== "**") {
-    return { pattern: `**/${pattern}`, isPathPattern };
-  }
-  return { pattern, isPathPattern };
+  return {
+    pattern,
+    isPathPattern,
+    isRelativePathPattern: isPathPattern && !path.isAbsolute(pattern),
+    ignoreCase: pattern === pattern.toLowerCase(),
+  };
 }
 
 function runFd(fd: string, pattern: string, searchPath: string, insideGitRepo: boolean, collector: FindCollector, limit: number, signal: AbortSignal): Promise<void> {
@@ -128,10 +139,18 @@ function runFd(fd: string, pattern: string, searchPath: string, insideGitRepo: b
     // default keeps parent rules from crossing into nested repositories.
     if (!insideGitRepo) args.push("--no-require-git");
     const effective = effectivePattern(pattern);
+    let fdPattern = effective.pattern;
     // One result past the limit tells "exactly N matches" apart from "more than N".
     args.push("--glob", "--max-results", String(limit + 1));
     if (effective.isPathPattern) args.push("--full-path");
-    args.push("--", effective.pattern, searchPath);
+    if (effective.isRelativePathPattern) {
+      // fd matches the absolute path, so the pattern goes after the glob-escaped search path.
+      // Smart case follows the pattern, not the search path's letters, so it is set explicitly.
+      const escapedRoot = searchPath.replace(/\/+$/, "").replace(/[\\*?[\]{}]/g, "\\$&");
+      fdPattern = `${escapedRoot}/${fdPattern}`;
+      if (effective.ignoreCase) args.push("--ignore-case");
+    }
+    args.push("--", fdPattern, searchPath);
 
     const child = spawn(fd, args, { stdio: ["ignore", "pipe", "pipe"] });
     const lines = createInterface({ input: child.stdout });
@@ -170,12 +189,12 @@ function runFd(fd: string, pattern: string, searchPath: string, insideGitRepo: b
 
 async function runFallback(pattern: string, searchPath: string, collector: FindCollector, signal: AbortSignal): Promise<void> {
   const effective = effectivePattern(pattern);
-  // fd's smart case: an all-lowercase pattern matches case-insensitively.
-  const flags = effective.pattern === effective.pattern.toLowerCase() ? "i" : "";
-  const regex = new RegExp(`^${globToRegExpSource(effective.pattern, true)}$`, flags);
+  const regex = new RegExp(`^${globToRegExpSource(effective.pattern, true)}$`, effective.ignoreCase ? "i" : "");
   for await (const entry of walkTree(searchPath, { signal, gitignore: "always", ignoreFiles: [".ignore", ".fdignore"] })) {
     if (signal.aborted) throw new Error("Operation aborted");
-    const subject = effective.isPathPattern ? entry.path.split(path.sep).join("/") : path.basename(entry.path);
+    // Names for name patterns, the path from the search directory for relative ones, else the absolute path.
+    const subject = !effective.isPathPattern ? path.basename(entry.path)
+      : (effective.isRelativePathPattern ? entry.relative : entry.path).split(path.sep).join("/");
     if (!regex.test(subject)) continue;
     if (collector.add(entry.isDirectory ? `${entry.relative}/` : entry.relative)) return;
   }
@@ -191,7 +210,7 @@ export function createFindTool(options: FindToolOptions = {}): ToolDef<FindToolI
       type: "object",
       required: ["pattern"],
       properties: {
-        pattern: { type: "string", description: "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'" },
+        pattern: { type: "string", description: "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth" },
         path: { type: "string", description: "Directory to search in (default: current directory)" },
         limit: { type: "number", description: "Maximum number of results (default: 1000)" },
       },

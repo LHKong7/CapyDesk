@@ -159,6 +159,14 @@ test("truncateTail keeps the end, partially for one overlong last line", () => {
   assert.ok(partial.outputBytes <= 50 * 1024);
   assert.ok(!partial.content.includes("�"), "cut on a character boundary");
 
+  // An overlong line followed by blank lines: its end is kept, not only the blank lines (pi #12062, #12350).
+  const beforeBlank = truncateTail(`start\n${"x".repeat(60_000)}\n\n`);
+  assert.equal(beforeBlank.lastLinePartial, true);
+  assert.equal(beforeBlank.outputLines, 2);
+  assert.match(beforeBlank.content, /^x+\n$/);
+  assert.equal(beforeBlank.outputBytes, Buffer.byteLength(beforeBlank.content));
+  assert.ok(beforeBlank.outputBytes <= 50 * 1024);
+
   assert.deepEqual(truncateLine("abc", 5), { text: "abc", wasTruncated: false });
   assert.deepEqual(truncateLine("abcdef", 3), { text: "abc... [truncated]", wasTruncated: true });
   assert.equal(formatSize(512), "512B");
@@ -239,13 +247,11 @@ test("read detects images by content and returns them as image blocks", async (t
     assert.deepEqual(Buffer.from(image.data, "base64"), png, "small images pass unchanged");
   }
 
-  const noVision = await run(createReadTool(), { path: "picture.txt" }, { ...ctx, modelAcceptsImages: false });
-  assert.deepEqual(noVision.content, [
-    {
-      type: "text",
-      text: "Read image file [image/png]\n[Current model does not support images. The image will be omitted from this request.]",
-    },
-  ]);
+  // Without image input the image is still stored (pi-ai sends that model a placeholder per
+  // request), so a later switch to a vision model sees it, and no stale note (pi #12131).
+  const noVision = await run(createReadTool(), { path: "picture.txt" }, { ...ctx, modelAcceptsImages: false, modelId: "text-only" });
+  assert.deepEqual(noVision.content, result.content);
+  assert.deepEqual(noVision.details, { imageUnsupportedByModel: "text-only" });
 });
 
 test("images: resized with Photon to the limits, passed unchanged or left out without it", async (t) => {
@@ -543,6 +549,10 @@ const FIND_CASES = [
   { pattern: "*.ts" },
   { pattern: "*.TS" },
   { pattern: "src/**/*.ts" },
+  { pattern: "src/*.ts" },
+  { pattern: "./src/*.ts" },
+  { pattern: "deep/*.ts" },
+  { pattern: "**/deep/*.ts" },
   { pattern: "deep" },
   { pattern: "*" },
   { pattern: "*.{txt,ts}" },
@@ -557,6 +567,12 @@ test("find (Node fallback): fd's matching rules and pi's output", async (t) => {
   assert.deepEqual(sortedLines(await run(find, { pattern: "*.ts" }, ctx)), ["src/Upper.TS", "src/b.ts", "src/deep/c.ts"]);
   assert.deepEqual(sortedLines(await run(find, { pattern: "*.TS" }, ctx)), ["src/Upper.TS"]);
   assert.deepEqual(sortedLines(await run(find, { pattern: "src/**/*.ts" }, ctx)), ["src/Upper.TS", "src/b.ts", "src/deep/c.ts"]);
+  // Path patterns start at the search directory, like grep's glob (pi #12066); "./" is dropped (pi #12020).
+  assert.deepEqual(sortedLines(await run(find, { pattern: "src/*.ts" }, ctx)), ["src/Upper.TS", "src/b.ts"]);
+  assert.deepEqual(sortedLines(await run(find, { pattern: "./src/*.ts" }, ctx)), ["src/Upper.TS", "src/b.ts"]);
+  assert.equal(text(await run(find, { pattern: "deep/*.ts" }, ctx)), "No files found matching pattern");
+  assert.deepEqual(sortedLines(await run(find, { pattern: "**/deep/*.ts" }, ctx)), ["src/deep/c.ts"]);
+  assert.equal(text(await run(find, { pattern: "deep/*.ts", path: "src" }, ctx)), "deep/c.ts");
   assert.deepEqual(sortedLines(await run(find, { pattern: "*" }, ctx)), [
     ".gitignore",
     ".hidden",

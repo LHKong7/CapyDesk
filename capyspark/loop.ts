@@ -221,6 +221,9 @@ async function prepare(reply: AssistantMessage, toolCall: ToolCall, hooks: LoopH
     kind: "immediate",
     finalized: { toolCall, result: { ...errorResult(message), ...(terminate ? { terminate: true } : {}) }, isError: true },
   });
+  // Once aborted, skip preparation and the hooks (no approval card); the
+  // callers still record this result, so no call is left without one (pi #9986).
+  if (signal.aborted) return immediate("Operation aborted");
   const tool = hooks.tools().find((candidate) => candidate.name === toolCall.name);
   if (!tool) return immediate(`Tool ${toolCall.name} not found`);
   try {
@@ -281,7 +284,10 @@ async function executeTools(reply: AssistantMessage, calls: ToolCall[], hooks: L
   return sequential ? executeSequential(reply, calls, hooks, signal) : executeParallel(reply, calls, hooks, signal);
 }
 
-/** One call after the other: each result message right after its call, stopping when aborted. */
+/**
+ * One call after the other: each result message right after its call. After
+ * an abort, the calls not started yet get an "Operation aborted" result.
+ */
 async function executeSequential(reply: AssistantMessage, calls: ToolCall[], hooks: LoopHooks, signal: AbortSignal) {
   const finalized: Finalized[] = [];
   const results: ToolResultMessage[] = [];
@@ -292,7 +298,6 @@ async function executeSequential(reply: AssistantMessage, calls: ToolCall[], hoo
     await emitEnd(done, hooks);
     results.push(await emitResultMessage(done, hooks));
     finalized.push(done);
-    if (signal.aborted) break;
   }
   return { messages: results, terminate: finalized.length > 0 && finalized.every((done) => done.result.terminate === true) };
 }
@@ -317,7 +322,6 @@ async function executeParallel(reply: AssistantMessage, calls: ToolCall[], hooks
         return done;
       });
     }
-    if (signal.aborted) break;
   }
   const ordered = await Promise.all(finalized.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry))));
   const results: ToolResultMessage[] = [];
