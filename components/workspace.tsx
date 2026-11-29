@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowLeft, FlaskConical, FolderTree, Monitor, Settings2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowLeft, FlaskConical, FolderTree, Inbox, Monitor, Settings2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
 import { signOut, useAccessStatus } from "@/components/access";
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
@@ -12,10 +12,10 @@ import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agen
 import { AgentTestDialog } from "@/components/agents/agent-test-dialog";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
 import { SkillLibraryDialog } from "@/components/agents/skill-library";
-import { ApprovalInbox } from "@/components/agents/approval-inbox";
+import { ApprovalInbox, ApprovalInboxContent, pendingAgents } from "@/components/agents/approval-inbox";
 import { FileLinkContext, toBase64, type UploadFiles } from "@/components/chat/attachments";
 import { VoiceContext } from "@/components/chat/voice";
-import { ChatPanel, IconButton } from "@/components/chat/chat-panel";
+import { ChatPanel, IconButton, type ChatHeaderAction } from "@/components/chat/chat-panel";
 import { PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
@@ -197,14 +197,12 @@ export function Workspace() {
       onSignOut={onSignOut}
     />
   );
-  const inbox = (
-    <ApprovalInbox
-      agents={agents}
-      excludeId={inGroup && !showingMember ? "" : selectedId}
-      onRespond={(agentId, id, response) => hub.sendRaw({ type: "ui_response", agentId, id, ...response })}
-      onOpen={selectAgent}
-    />
-  );
+  const inbox: ComponentProps<typeof ApprovalInbox> = {
+    agents,
+    excludeId: inGroup && !showingMember ? "" : selectedId,
+    onRespond: (agentId, id, response) => hub.sendRaw({ type: "ui_response", agentId, id, ...response }),
+    onOpen: selectAgent,
+  };
 
   let chat: ReactNode;
   if (inGroup && !showingMember) {
@@ -227,7 +225,7 @@ export function Workspace() {
         onOpenFile={openGroupFile}
         upload={upload}
         title={switcher}
-        headerActions={inbox}
+        headerActions={<ApprovalInbox {...inbox} />}
       />
     ) : (
       <div className="flex h-full items-center justify-center text-sm text-zinc-500">这个群组已不存在。</div>
@@ -235,6 +233,31 @@ export function Workspace() {
   } else {
     const member = summary?.group;
     const taskOf = summary?.task;
+    const waiting = pendingAgents(agents, inbox.excludeId);
+    const count = waiting.reduce((sum, item) => sum + item.requests.length, 0);
+    const testing = hub.agentTests[selectedId]?.state === "running";
+    const headerActions: ChatHeaderAction[] = [{
+      id: "approvals",
+      label: count ? `其他 Agent 有 ${count} 个请求待处理` : "其他 Agent 的请求",
+      icon: <Inbox className="size-4" />,
+      badge: count,
+      renderPanel: (close) => <ApprovalInboxContent waiting={waiting} onRespond={inbox.onRespond} onOpen={inbox.onOpen} onClose={close} />,
+    }];
+    if (!member && !taskOf) {
+      headerActions.push({
+        id: "test",
+        label: testing ? "正在测试这个 Agent" : "测试 Agent",
+        icon: <FlaskConical className={`size-4 ${testing ? "animate-pulse text-sky-300" : ""}`} />,
+        onClick: () => setDialog("test"),
+        disabled: !profile,
+      }, {
+        id: "settings",
+        label: "Agent 设置",
+        icon: <Settings2 className="size-4" />,
+        onClick: () => setDialog("settings"),
+        disabled: !profile,
+      });
+    }
     chat = (
       <PathLabelContext.Provider value={pathLabel}>
       <RunReportContext.Provider value={openReport}>
@@ -250,42 +273,28 @@ export function Workspace() {
         onOpenSessions={member || taskOf ? undefined : () => setDialog("sessions")}
         title={taskOf ? (
           <span className="flex min-w-0 items-center gap-1.5">
-            <IconButton title="返回" onClick={() => selectAgent(taskOf.agentId)}>
+            <IconButton title="返回" className="shrink-0" onClick={() => selectAgent(taskOf.agentId)}>
               <ArrowLeft className="size-4" />
             </IconButton>
             {summary && <AgentAvatar name={summary.name} avatar={summary.avatar} size="sm" />}
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold leading-tight">{summary?.name}</span>
-              <span className="block truncate text-[11px] leading-tight text-zinc-500">任务「{taskOf.name}」</span>
+              <span data-chat-title className="block truncate text-sm font-semibold leading-tight">{summary?.name}</span>
+              <span data-chat-title className="block truncate text-[11px] leading-tight text-zinc-500">任务「{taskOf.name}」</span>
             </span>
           </span>
         ) : member ? (
           <span className="flex min-w-0 items-center gap-1.5">
-            <IconButton title="返回群聊" onClick={() => setMemberView(null)}>
+            <IconButton title="返回群聊" className="shrink-0" onClick={() => setMemberView(null)}>
               <ArrowLeft className="size-4" />
             </IconButton>
             {summary && <AgentAvatar name={summary.name} avatar={summary.avatar} size="sm" />}
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold leading-tight">{summary?.name}</span>
-              <span className="block truncate text-[11px] leading-tight text-zinc-500">群「{member.name}」</span>
+              <span data-chat-title className="block truncate text-sm font-semibold leading-tight">{summary?.name}</span>
+              <span data-chat-title className="block truncate text-[11px] leading-tight text-zinc-500">群「{member.name}」</span>
             </span>
           </span>
         ) : switcher}
-        headerActions={
-          <>
-            {inbox}
-            {!member && !taskOf && (
-              <IconButton title={hub.agentTests[selectedId]?.state === "running" ? "正在测试这个 Agent" : "测试 Agent"} onClick={() => setDialog("test")} disabled={!profile}>
-                <FlaskConical className={`size-4 ${hub.agentTests[selectedId]?.state === "running" ? "animate-pulse text-sky-300" : ""}`} />
-              </IconButton>
-            )}
-            {!member && !taskOf && (
-              <IconButton title="Agent 设置" onClick={() => setDialog("settings")} disabled={!profile}>
-                <Settings2 className="size-4" />
-              </IconButton>
-            )}
-          </>
-        }
+        headerActions={headerActions}
       />
       </RunReportContext.Provider>
       </PathLabelContext.Provider>

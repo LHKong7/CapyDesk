@@ -60,28 +60,28 @@ export function AgentSwitcher({
     };
   }, [open]);
 
-  if (!selected && !selectedGroup) return <span className="font-semibold tracking-tight">CapyDesk</span>;
+  if (!selected && !selectedGroup) return <span data-chat-title className="block truncate font-semibold tracking-tight">CapyDesk</span>;
   const others = (agents ?? []).filter((agent) => !agent.group && !agent.task && (selectedGroup || agent.id !== selectedId));
   const waiting = others.some((agent) => agent.requests.length > 0);
 
   return (
-    <div ref={root} className="relative min-w-0">
+    <div ref={root} title={selectedGroup?.name ?? selected?.name} className="relative min-w-0">
       <button
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-haspopup="menu"
-        className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1 hover:bg-white/5 md:pointer-events-none"
+        className="flex min-w-0 max-w-full items-center gap-2 rounded-md px-1 py-1 hover:bg-white/5 md:pointer-events-none"
       >
         {selectedGroup ? (
           <>
             <Users className="size-4 shrink-0 text-sky-300" />
-            <span className="truncate font-semibold tracking-tight">{selectedGroup.name}</span>
+            <span data-chat-title className="truncate font-semibold tracking-tight">{selectedGroup.name}</span>
           </>
         ) : selected ? (
           <>
             <AgentAvatar name={selected.name} avatar={selected.avatar} size="sm" />
-            <span className="truncate font-semibold tracking-tight">{selected.name}</span>
+            <span data-chat-title className="truncate font-semibold tracking-tight">{selected.name}</span>
           </>
         ) : null}
         <ChevronDown className="size-3.5 shrink-0 text-zinc-500 md:hidden" />

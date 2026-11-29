@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Ellipsis,
   History,
   KeyRound,
   Loader2,
@@ -11,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import Image from "next/image";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { AgentConnection } from "@/components/use-agents";
 import { LaterChanges } from "@/components/files/later-changes";
@@ -38,12 +39,24 @@ const EXAMPLES = [
   "整理一下主目录，告诉我哪些文件夹最大",
 ];
 
+export type ChatHeaderAction = {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  badge?: number;
+  disabled?: boolean;
+  mobileOnly?: boolean;
+} & (
+  | { onClick: () => void; renderPanel?: never }
+  | { onClick?: never; renderPanel: (close: () => void) => ReactNode }
+);
+
 export function ChatPanel({
   agent,
   providers,
   onShowDesktop,
   title,
-  headerActions,
+  headerActions = [],
   onOpenSessions,
   onUndoRun,
   onCheckUndo,
@@ -63,12 +76,11 @@ export function ChatPanel({
   /** Shown at the start of the header instead of the product name, e.g. the agent's name. */
   title?: ReactNode;
   /** Extra header buttons, before the built-in ones. */
-  headerActions?: ReactNode;
+  headerActions?: ChatHeaderAction[];
   /** Open the list of earlier conversations ("历史会话"); absent: not offered. */
   onOpenSessions?: () => void;
 }) {
   const { state, connected, connection, send } = agent;
-  const [showKeys, setShowKeys] = useState(false);
   // Saving a key restarts the agent: "sent" until it goes to "starting", then
   // "restarting" until it is idle (or failed) again.
   const [saving, setSaving] = useState<"no" | "sent" | "restarting">("no");
@@ -110,46 +122,31 @@ export function ChatPanel({
     return false;
   };
 
+  const actions: ChatHeaderAction[] = [
+    ...headerActions,
+    {
+      id: "models",
+      label: "模型服务",
+      icon: <KeyRound className="size-4" />,
+      disabled: !state,
+      renderPanel: () => state && (
+        <ApiKeyForm
+          customProviders={state.customProviders ?? []}
+          busy={configurationBusy}
+          saving={savingKey}
+          onSaveCustom={saveCustom}
+          providers={providers}
+        />
+      ),
+    },
+  ];
+  if (onOpenSessions) actions.push({ id: "history", label: "历史会话", icon: <History className="size-4" />, onClick: onOpenSessions, disabled: !state });
+  actions.push({ id: "new", label: "新对话", icon: <SquarePen className="size-4" />, onClick: () => send({ type: "new_session" }), disabled: !state || status === "starting" });
+  if (onShowDesktop) actions.push({ id: "desktop", label: "查看桌面", icon: <Monitor className="size-4" />, onClick: onShowDesktop, mobileOnly: true });
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-zinc-950">
-      <header className="relative flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-3">
-        {title ?? <span className="font-semibold tracking-tight">CapyDesk</span>}
-        <AgentStatusPill status={status} />
-        <div className="ml-auto flex items-center gap-0.5">
-          {headerActions}
-          <IconButton title="模型服务" onClick={() => setShowKeys(!showKeys)} pressed={showKeys}>
-            <KeyRound className="size-4" />
-          </IconButton>
-          {onOpenSessions && (
-            <IconButton title="历史会话" onClick={onOpenSessions} disabled={!state}>
-              <History className="size-4" />
-            </IconButton>
-          )}
-          <IconButton
-            title="新对话"
-            onClick={() => send({ type: "new_session" })}
-            disabled={!state || status === "starting"}
-          >
-            <SquarePen className="size-4" />
-          </IconButton>
-          {onShowDesktop && (
-            <IconButton title="查看桌面" onClick={onShowDesktop} className="md:hidden">
-              <Monitor className="size-4" />
-            </IconButton>
-          )}
-        </div>
-        {showKeys && state && (
-          <div className="absolute right-3 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-4 shadow-2xl">
-            <ApiKeyForm
-              customProviders={state.customProviders ?? []}
-              busy={configurationBusy}
-              saving={savingKey}
-              onSaveCustom={saveCustom}
-              providers={providers}
-            />
-          </div>
-        )}
-      </header>
+      <ChatHeader title={title} status={status} actions={actions} />
 
       {state && (
         <div className="flex items-center gap-3 border-b border-white/10 px-3 py-1.5 text-xs">
@@ -502,14 +499,144 @@ export const STATUS_TEXT: Record<AgentStatus | "offline" | "connecting", [string
 function AgentStatusPill({ status }: { status: AgentStatus | "offline" | "connecting" }) {
   const [text, tone] = STATUS_TEXT[status];
   return (
-    <span className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs text-zinc-300">
+    <span className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-xs text-zinc-300">
       <span className={`size-1.5 rounded-full ${tone}`} />
       {text}
     </span>
   );
 }
 
+function ChatHeader({ title, status, actions }: {
+  title?: ReactNode;
+  status: Parameters<typeof AgentStatusPill>[0]["status"];
+  actions: ChatHeaderAction[];
+}) {
+  const headerRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const inlineRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const [compact, setCompact] = useState(true);
+  const [open, setOpen] = useState<string | null>(null);
+  const menuId = useId();
+  const moreId = `${menuId}-toggle`;
+  const menuOpen = compact && open === "more";
+  const closeAndFocus = useCallback(() => {
+    setOpen(null);
+    document.getElementById(compact ? moreId : `${menuId}-${open}`)?.focus();
+  }, [compact, menuId, moreId, open]);
+
+  useLayoutEffect(() => {
+    const header = headerRef.current!;
+    const heading = titleRef.current!;
+    const badge = statusRef.current!;
+    const inline = inlineRef.current!;
+    const measure = () => {
+      if (!header.clientWidth) return;
+      const { paddingLeft, paddingRight, columnGap } = getComputedStyle(header);
+      // A title label may already be ellipsized. Include its hidden width so
+      // swapping the action buttons for one trigger never changes the decision.
+      const clipped = Math.max(0, ...Array.from(heading.querySelectorAll<HTMLElement>("[data-chat-title]"),
+        (label) => label.scrollWidth - label.clientWidth));
+      const needed = heading.getBoundingClientRect().width + clipped + badge.getBoundingClientRect().width
+        + inline.getBoundingClientRect().width + 2 * parseFloat(columnGap);
+      const available = header.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+      const narrow = needed > available + 0.5;
+      setCompact(narrow);
+      if (!narrow) setOpen((current) => current === "more" ? null : current);
+    };
+    measure();
+    const sizes = new ResizeObserver(measure);
+    for (const element of [header, heading, badge, inline]) sizes.observe(element);
+    const labels = new MutationObserver(measure);
+    labels.observe(heading, { subtree: true, childList: true, characterData: true });
+    return () => {
+      sizes.disconnect();
+      labels.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!actionsRef.current?.contains(event.target as Node)) setOpen(null);
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeAndFocus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("keydown", onEscape);
+    };
+  }, [open, closeAndFocus]);
+
+  const select = (action: ChatHeaderAction) => {
+    if (menuOpen) moreRef.current?.focus();
+    setOpen(action.renderPanel && open !== action.id ? action.id : null);
+    action.onClick?.();
+  };
+  const panel = actions.find((action) => action.id === open)?.renderPanel?.(closeAndFocus);
+  const pending = actions.reduce((count, action) => count + (action.badge ?? 0), 0);
+
+  return (
+    <header ref={headerRef} className="relative flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-3">
+      <div ref={titleRef} className="min-w-0">
+        {title ?? <span data-chat-title className="block truncate font-semibold tracking-tight">CapyDesk</span>}
+      </div>
+      <div ref={statusRef} className="shrink-0"><AgentStatusPill status={status} /></div>
+      <div ref={actionsRef} className="ml-auto flex shrink-0 items-center">
+        <div ref={inlineRef} inert={compact} className={`flex w-max items-center gap-0.5 ${compact ? "invisible absolute right-3" : ""}`}>
+          {actions.map((action) => (
+            <IconButton key={action.id} id={`${menuId}-${action.id}`} title={action.label} disabled={action.disabled}
+              pressed={action.renderPanel ? open === action.id : undefined} className={action.mobileOnly ? "md:hidden" : ""} onClick={() => select(action)}>
+              <span className="relative">{action.icon}<HeaderCount count={action.badge} /></span>
+            </IconButton>
+          ))}
+        </div>
+        {compact && (
+          <button ref={moreRef} id={moreId} type="button" aria-label={pending ? `更多操作，${pending} 个请求待处理` : "更多操作"}
+            title="更多操作" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}
+            onClick={() => setOpen(menuOpen ? null : "more")}
+            className={`relative inline-flex size-8 items-center justify-center rounded-md transition ${menuOpen ? "bg-white/15 text-white" : "text-zinc-300 hover:bg-white/10 hover:text-white"}`}>
+            <Ellipsis className="size-4" aria-hidden />
+            <HeaderCount count={pending} />
+          </button>
+        )}
+        {menuOpen && (
+          <div id={menuId} className="absolute right-3 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-52 max-w-[calc(100%_-_1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-1.5 shadow-2xl">
+            {actions.map((action) => (
+              <button key={action.id} type="button" disabled={action.disabled} onClick={() => select(action)}
+                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-zinc-200 hover:bg-white/10 focus-visible:bg-white/10 disabled:opacity-40 ${action.mobileOnly ? "md:hidden" : ""}`}>
+                <span className="shrink-0 text-zinc-400" aria-hidden>{action.icon}</span>
+                <span>{action.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {panel && (
+          <div className="absolute right-3 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[calc(100%_-_1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-4 shadow-2xl">
+            {panel}
+          </div>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function HeaderCount({ count = 0 }: { count?: number }) {
+  if (!count) return null;
+  return (
+    <span aria-hidden className="absolute -right-1 -top-1 rounded-full bg-amber-400 px-1 text-[10px] font-semibold leading-4 text-zinc-950">
+      {count}
+    </span>
+  );
+}
+
 export function IconButton({
+  id,
   title,
   onClick,
   disabled,
@@ -517,6 +644,7 @@ export function IconButton({
   className = "",
   children,
 }: {
+  id?: string;
   title: string;
   onClick: () => void;
   disabled?: boolean;
@@ -526,6 +654,7 @@ export function IconButton({
 }) {
   return (
     <button
+      id={id}
       type="button"
       title={title}
       aria-label={title}
