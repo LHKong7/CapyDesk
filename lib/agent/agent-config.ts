@@ -5,6 +5,7 @@
  */
 import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type BoundaryMode } from "../workspace/workspace-config";
 import { normalizeBudget, type AgentBudget } from "../usage/usage-config";
+import { normalizeKnowledgeGrants, type KnowledgeGrant } from "../knowledge/knowledge-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -49,6 +50,12 @@ export const BROWSER_TOOLS = [
 ] as const;
 /** The browser tools that only look (or go to a page): the read-only preset's. */
 export const BROWSER_READ_TOOLS = ["browser_navigate", "browser_snapshot", "browser_scroll", "browser_screenshot", "browser_tabs"] as const;
+/**
+ * CapySpark's knowledge tools (capyspark/modules/knowledge.ts): the knowledge
+ * bases mounted on the agent; only agents with one mounted have them. They only read
+ * (knowledge_compute runs a sanctioned, read-only query, and asks for approval).
+ */
+export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge_read", "knowledge_compute"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
@@ -96,6 +103,12 @@ export interface AgentProfile {
   budget?: AgentBudget;
   /** The MCP servers (names in CapySpark's mcp.json) the agent uses; unset: every enabled one, empty: none (CapySpark only). */
   mcp?: { servers?: string[] };
+  /**
+   * Knowledge bases mounted on the agent (lib/knowledge/), loaded with its
+   * knowledge tools; `write`: it may maintain one (never the default agent,
+   * and only with a workspace boundary), through the write guard.
+   */
+  knowledge?: KnowledgeGrant[];
   createdAt?: number;
 }
 
@@ -286,6 +299,17 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     }
   }
 
+  if (input.knowledge !== undefined && input.knowledge !== null) {
+    const knowledge = normalizeKnowledgeGrants(input.knowledge);
+    if (knowledge.some((grant) => grant.access === "write")) {
+      // Maintaining a knowledge base relies on the write guard and on shell commands
+      // seeing it read-only, which needs the workspace boundary's sandbox.
+      if (id === DEFAULT_AGENT_ID) throw new Error("默认 agent 只能只读挂载知识库。");
+      if (!profile.boundary) throw new Error("要让 agent 维护知识库，先给它打开工作区边界（越界写需确认或严格）。");
+    }
+    if (knowledge.length) profile.knowledge = knowledge;
+  }
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
@@ -295,7 +319,7 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
-    p.limits ?? null, p.mcp ?? null,
+    p.limits ?? null, p.mcp ?? null, p.knowledge ?? [],
   ]);
   return launch(before) !== launch(after);
 }

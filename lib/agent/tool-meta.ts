@@ -104,6 +104,22 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
         : "列出";
       return { label: "浏览器标签页", summary };
     }
+    case "knowledge_load":
+      return { label: "加载知识库", summary: str(args.kb) };
+    case "knowledge_search": {
+      const scope = [args.kb, args.dir].filter((part) => typeof part === "string" && part).join(" / ");
+      const what = [args.query && `“${str(args.query, 40)}”`, args.type && `类型 ${str(args.type, 30)}`, args.tag && `标签 ${str(args.tag, 30)}`, args.filter]
+        .filter(Boolean).join("，");
+      return { label: what ? "搜索知识库" : "浏览知识库", summary: [scope, what].filter(Boolean).join("：") || "全部知识库" };
+    }
+    case "knowledge_read":
+      return { label: "阅读知识", summary: `${str(args.kb, 30)} / ${str(args.concept, 60)}` };
+    case "knowledge_compute": {
+      const params = args.params && typeof args.params === "object"
+        ? Object.entries(args.params as Record<string, unknown>).map(([name, value]) => `${name}=${typeof value === "string" ? value : JSON.stringify(value)}`).join("，")
+        : "";
+      return { label: "运行计算", summary: `${str(args.kb, 30)} / ${str(args.concept, 50)}${params ? `（${str(params, 60)}）` : ""}` };
+    }
     default:
       return { label: name, summary: str(args, 60) };
   }

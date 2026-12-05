@@ -18,11 +18,14 @@ import {
   type AgentCommand,
   type ClientMessage,
   type ReportTarget,
+  KNOWLEDGE_REQUEST_TYPES,
+  type KnowledgeRequest,
   type ServerMessage,
   type WorkspaceRequest,
 } from "./protocol";
 import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
+import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 import { isDay } from "../usage/usage-config";
 import { isBoardCardId } from "../tasks/board-types";
@@ -219,6 +222,35 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "undo_run":
     case "undo_check":
       return parseWorkspaceRequest(data);
+    case "create_knowledge":
+    case "update_knowledge":
+    case "delete_knowledge":
+    case "import_knowledge":
+    case "export_knowledge":
+    case "set_knowledge_identity":
+    case "kb_overview":
+    case "kb_validate":
+    case "kb_list_dir":
+    case "kb_concept":
+    case "kb_read_file":
+    case "kb_read_source":
+    case "kb_save_concept":
+    case "kb_verify":
+    case "kb_set_review":
+    case "kb_compute":
+    case "kb_graph":
+    case "kb_data_sources":
+    case "kb_set_data_source":
+    case "kb_write_file":
+    case "kb_upload":
+    case "kb_make_dir":
+    case "kb_move":
+    case "kb_delete_path":
+    case "kb_download":
+    case "kb_history":
+    case "kb_read_version":
+    case "kb_restore":
+      return parseKnowledgeRequest(data);
     case "create_group":
       if (data.newMembers !== undefined
         && (!Array.isArray(data.newMembers) || data.newMembers.length > GROUP_LIMITS.members || !data.newMembers.every(isObject))) return null;
@@ -388,6 +420,103 @@ function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest 
     }
   })();
   return ok ? (data as unknown as WorkspaceRequest) : null;
+}
+
+const optionalText = (value: unknown, max: number) => value === undefined || (typeof value === "string" && value.length <= max);
+
+/** The concept form's fields: shapes only (lib/knowledge/store.ts checks the values). */
+function isConceptInput(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const tags = value.tags;
+  const sources = value.sources;
+  return typeof value.path === "string" && value.path.length <= 4096 && typeof value.type === "string" && value.type.length <= 200
+    && optionalText(value.title, 1000) && optionalText(value.description, 4000) && optionalText(value.resource, 4096)
+    && (value.status === undefined || value.status === "draft" || value.status === "stable" || value.status === "deprecated")
+    && optionalText(value.supersededBy, 4096)
+    && (tags === undefined || (Array.isArray(tags) && tags.length <= KNOWLEDGE_LIMITS.tags && tags.every((tag) => typeof tag === "string" && tag.length <= 200)))
+    && (sources === undefined || (Array.isArray(sources) && sources.length <= KNOWLEDGE_LIMITS.sources && sources.every((source) => isObject(source)
+      && typeof source.resource === "string" && source.resource.length <= 4096 && optionalText(source.id, 200) && optionalText(source.title, 1000)
+      && optionalText(source.author, 200) && optionalText(source.lastModified, 100)
+      && (source.usageCount === undefined || (typeof source.usageCount === "number" && Number.isFinite(source.usageCount))))))
+    && (value.computation === undefined || isComputationInput(value.computation))
+    && typeof value.body === "string";
+}
+
+function isComputationInput(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return typeof value.runtime === "string" && value.runtime.length <= 64 && optionalText(value.database, 4096)
+    && (value.attester === "builtin" || value.attester === "keep")
+    && Array.isArray(value.parameters) && value.parameters.length <= 64
+    && value.parameters.every((parameter) => isObject(parameter) && typeof parameter.name === "string" && parameter.name.length <= 100
+      && typeof parameter.type === "string" && parameter.type.length <= 64 && typeof parameter.required === "boolean");
+}
+
+function parseKnowledgeRequest(data: Record<string, unknown>): KnowledgeRequest | null {
+  if (!isRequestId(data.requestId) || !(KNOWLEDGE_REQUEST_TYPES as readonly unknown[]).includes(data.type)) return null;
+  const text = (key: string, max = 4096, optional = false) =>
+    data[key] === undefined ? optional : typeof data[key] === "string" && (data[key] as string).length <= max;
+  const flag = (key: string) => data[key] === undefined || typeof data[key] === "boolean";
+  const base = isKnowledgeId(data.knowledgeId);
+  const commit = typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit);
+  const ok = (() => {
+    switch (data.type) {
+      case "create_knowledge":
+        return text("name", 200) && text("description", 4000, true) && text("license", 200, true) && text("id", 64, true);
+      case "update_knowledge": {
+        const settings = data.settings;
+        return base && text("name", 200, true) && text("description", 4000, true) && text("license", 200, true)
+          && (settings === undefined || (isObject(settings) && ["trustDeclared", "autoIndex", "autoLog"].every((key) => settings[key] === undefined || typeof settings[key] === "boolean")
+            && (settings.keepDays === undefined || (Number.isInteger(settings.keepDays) && (settings.keepDays as number) >= 0))));
+      }
+      case "delete_knowledge":
+      case "export_knowledge":
+      case "kb_graph":
+      case "kb_overview":
+      case "kb_validate":
+        return base;
+      case "import_knowledge":
+        return text("filename", 255) && typeof data.data === "string" && (data.into === undefined || isKnowledgeId(data.into))
+          && text("name", 200, true) && flag("overwrite") && flag("trustDeclared");
+      case "set_knowledge_identity":
+        return text("identity", 200);
+      case "kb_list_dir":
+      case "kb_concept":
+      case "kb_read_file":
+      case "kb_read_source":
+      case "kb_delete_path":
+      case "kb_download":
+        return base && text("path");
+      case "kb_save_concept":
+        return base && isConceptInput(data.concept) && text("previousPath", 4096, true) && flag("leaveStub") && flag("create") && flag("verify");
+      case "kb_verify":
+        return base && text("path");
+      case "kb_compute":
+        return base && text("path") && (data.params === undefined || (isObject(data.params) && Object.keys(data.params).length <= 64
+          && Object.values(data.params).every((value) => value === null || ["string", "number", "boolean"].includes(typeof value))));
+      case "kb_data_sources":
+        return true;
+      case "kb_set_data_source":
+        return text("name", 64) && (data.path === null || text("path", 4096));
+      case "kb_set_review":
+        return base && text("path") && (data.staleAfter === null || (typeof data.staleAfter === "string" && data.staleAfter.length <= 64));
+      case "kb_write_file":
+        return base && text("path") && typeof data.text === "string";
+      case "kb_upload":
+        return base && text("path") && text("name", 255) && typeof data.data === "string" && flag("asReference");
+      case "kb_make_dir":
+        return base && text("path") && text("name", 255);
+      case "kb_move":
+        return base && text("from") && text("to");
+      case "kb_history":
+        return base && text("path", 4096, true);
+      case "kb_read_version":
+      case "kb_restore":
+        return base && text("path") && commit;
+      default:
+        return false;
+    }
+  })();
+  return ok ? (data as unknown as KnowledgeRequest) : null;
 }
 
 /** One agent's command, without its agentId. */

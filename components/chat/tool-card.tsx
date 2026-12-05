@@ -11,8 +11,11 @@ import {
   FilePlus,
   FileSpreadsheet,
   FileText,
+  BookOpenText,
+  Calculator,
   FolderOpen,
   Globe,
+  Library,
   Hourglass,
   Keyboard,
   Loader2,
@@ -65,7 +68,27 @@ const ICONS: Record<string, LucideIcon> = {
   browser_press: Command,
   browser_screenshot: Camera,
   browser_tabs: PanelsTopLeft,
+  knowledge_load: Library,
+  knowledge_search: Search,
+  knowledge_read: BookOpenText,
+  knowledge_compute: Calculator,
 };
+
+/** A knowledge_compute result's value and whether the server attested it (its details). */
+function ComputedValue({ details }: { details: unknown }) {
+  const result = details as { value?: unknown; attested?: boolean } | undefined;
+  if (!result || !("value" in result)) return null;
+  const value = typeof result.value === "string" ? result.value : JSON.stringify(result.value);
+  return result.attested ? (
+    <span title="服务器运行了规定的计算，校验通过" className="shrink-0 rounded border border-emerald-400/30 bg-emerald-400/10 px-1.5 py-px font-mono text-[11px] text-emerald-200">
+      {value} · 已证明
+    </span>
+  ) : (
+    <span title="这个值没有经过校验" className="shrink-0 rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-px font-mono text-[11px] text-amber-200">
+      {value} · 未证明
+    </span>
+  );
+}
 
 export type ToolStatus = "streaming" | "running" | "done" | "error";
 
@@ -157,6 +180,7 @@ export function ToolCard({
         >
           {status === "streaming" ? "正在生成参数…" : summary}
         </span>
+        {call.name === "knowledge_compute" && <ComputedValue details={result?.details ?? run?.result?.details} />}
         {badge}
         {duration && <span className="shrink-0 text-xs text-zinc-500">{duration}</span>}
         <StatusIcon status={status} />

@@ -66,8 +66,25 @@ export type BrowserRequest =
 
 export type BrowserReply = { ok: true } | { ok: false; error: string };
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest;
-export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply;
+/**
+ * The knowledge tools (capyspark/modules/knowledge.ts): the server reads the
+ * knowledge bases mounted on the agent (lib/knowledge/tools.ts answers).
+ * `kb`: a knowledge base id; `concept`: a concept ID or bundle path.
+ */
+export type KnowledgeToolRequest =
+  | { op: "kb_load"; kb: string }
+  | { op: "kb_search"; kb?: string; query?: string; type?: string; tag?: string; dir?: string; filter?: string; offset?: number; limit?: number }
+  | { op: "kb_read"; kb: string; concept: string; offset?: number; limit?: number }
+  /** Run an Attested Computation with these parameter values; the server attests the run. */
+  | { op: "kb_compute"; kb: string; concept: string; params?: Record<string, unknown> }
+  /** The agent changed files of a knowledge base it maintains (bundle paths): index, log and version them. */
+  | { op: "kb_changed"; kb: string; paths: string[] };
+
+/** The text the model reads, and what the tool card shows. */
+export type KnowledgeToolReply = { ok: true; text: string; details?: Record<string, unknown> } | { ok: false; error: string };
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";

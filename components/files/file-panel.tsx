@@ -47,7 +47,7 @@ type Listing = { entries: FileEntry[]; truncated: boolean; hidden?: number } | {
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 const parentOf = (target: string) => target.split("/").slice(0, -1).join("/");
 
-function fromBase64(data: string): Uint8Array<ArrayBuffer> {
+export function fromBase64(data: string): Uint8Array<ArrayBuffer> {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -656,7 +656,8 @@ function PdfView({ data, title }: { data: string; title: string }) {
   return <iframe src={url} title={title} className="h-[calc(100%-2.25rem)] min-h-96 w-full border-0 bg-white" />;
 }
 
-function FileView({ content, onBack, onDownload }: {
+/** A file's preview: text, Markdown, image, PDF or an Office document (also used by the knowledge pages). */
+export function FileView({ content, onBack, onDownload }: {
   content: FileContent | { path: string; error: string } | "loading" | null;
   onBack: () => void;
   /** Save the shown file (the current version, not an old one). */

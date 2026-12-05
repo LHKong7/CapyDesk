@@ -19,7 +19,8 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { BoardRequest, ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, KnowledgeRequest, ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { BoardCard } from "@/lib/tasks/board-types";
 import type { TaskSummary } from "@/lib/tasks/task-config";
@@ -41,7 +42,8 @@ export type RequestMessage =
   | ReportRequest
   | TaskRequest
   | BoardRequest
-  | WorkspaceRequest;
+  | WorkspaceRequest
+  | KnowledgeRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
 export type LoginMessage = Extract<ServerMessage, { type: "provider_login_prompt" | "provider_login_prompt_closed" | "provider_login_event" }>;
@@ -98,6 +100,12 @@ export interface AgentsConnection {
   voice: VoiceSettings;
   /** Counts file changes per workspace, so open file panels know to refresh. */
   fileTicks: Record<string, number>;
+  /** Every knowledge base on the server. */
+  knowledge: KnowledgeSummary[];
+  /** The user's OKF identity (`human:<id>`), which what they write in knowledge bases is recorded under; null: not set. */
+  knowledgeIdentity: string | null;
+  /** Counts changes per knowledge base, so open knowledge pages know to refresh. */
+  knowledgeTicks: Record<string, number>;
   /** Every group's summary. */
   groups: GroupSummary[];
   /** Every scheduled task's summary. */
@@ -166,6 +174,9 @@ export function useAgents(): AgentsConnection {
   const [versions, setVersions] = useState(false);
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE);
   const [fileTicks, setFileTicks] = useState<Record<string, number>>({});
+  const [knowledge, setKnowledge] = useState<KnowledgeSummary[]>([]);
+  const [knowledgeIdentity, setKnowledgeIdentity] = useState<string | null>(null);
+  const [knowledgeTicks, setKnowledgeTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [boardCards, setBoardCards] = useState<BoardCard[] | null>(null);
@@ -301,6 +312,13 @@ export function useAgents(): AgentsConnection {
             return;
           case "files_changed":
             setFileTicks((ticks) => ({ ...ticks, [message.workspaceId]: (ticks[message.workspaceId] ?? 0) + 1 }));
+            return;
+          case "knowledge":
+            setKnowledge(message.bases);
+            setKnowledgeIdentity(message.identity);
+            return;
+          case "knowledge_changed":
+            setKnowledgeTicks((ticks) => ({ ...ticks, [message.knowledgeId]: (ticks[message.knowledgeId] ?? 0) + 1 }));
             return;
           case "groups":
             setGroups(message.groups);
@@ -513,6 +531,9 @@ export function useAgents(): AgentsConnection {
     versions,
     voice,
     fileTicks,
+    knowledge,
+    knowledgeIdentity,
+    knowledgeTicks,
     groups,
     tasks,
     boardCards,

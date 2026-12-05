@@ -24,6 +24,7 @@ import type { AgentUsage, McpServerList, SkillSummary } from "@/lib/agent/protoc
 import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
+import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 
 import { AgentAvatar } from "./agent-avatar";
 
@@ -232,6 +233,10 @@ interface Draft {
   desktop: DesktopMode;
   skills: string[];
   installedSkills: boolean;
+  /** Mounted knowledge base ids. */
+  knowledge: string[];
+  /** Those the agent may maintain (write mounts). */
+  knowledgeWrite: string[];
   thinking: ThinkingLevel | "";
   contextFiles: boolean;
   /** Primary workspace id; "" creates a new managed workspace (new agents only). */
@@ -278,6 +283,8 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     desktop: profile.desktop?.mode ?? "shared",
     skills: profile.skills ?? [],
     installedSkills: profile.installedSkills ?? true,
+    knowledge: (profile.knowledge ?? []).map((grant) => grant.id),
+    knowledgeWrite: (profile.knowledge ?? []).filter((grant) => grant.access === "write").map((grant) => grant.id),
     thinking: profile.thinking ?? "",
     contextFiles: profile.contextFiles ?? true,
     primary: profile.workspaces?.primary ?? (profile.id ? HOME_WORKSPACE_ID : ""),
@@ -304,6 +311,9 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     desktop: { mode: draft.desktop },
     skills: draft.skills.length ? draft.skills : undefined,
     installedSkills: draft.installedSkills ? undefined : false,
+    knowledge: draft.knowledge.length
+      ? draft.knowledge.map((id) => ({ id, access: draft.knowledgeWrite.includes(id) && draft.boundary !== "off" ? "write" as const : "read" as const }))
+      : undefined,
     thinking: draft.thinking || undefined,
     contextFiles: draft.contextFiles ? undefined : false,
     workspaces: draftWorkspaces(draft, base),
@@ -415,11 +425,16 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers }: {
+function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault }: {
   draft: Draft;
+  /** The default agent: it never maintains knowledge bases. */
+  isDefault?: boolean;
   onChange: (draft: Draft) => void;
   /** The skill library to choose from. */
   skills: SkillSummary[];
+  /** The knowledge bases to mount. */
+  knowledge: KnowledgeSummary[];
+  onOpenKnowledge?: () => void;
   /** How many dedicated desktops this machine allows (0: none). */
   maxDesktops: number;
   onOpenSkills?: () => void;
@@ -440,6 +455,8 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
   const toggle = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((item) => item !== name));
   // Skills selected earlier but since deleted from the library stay listed so they can be removed.
   const skillNames = [...new Set([...skills.map((skill) => skill.name), ...draft.skills])];
+  // Mounted bases since deleted stay listed so they can be unticked.
+  const knowledgeIds = [...new Set([...knowledge.map((base) => base.id), ...draft.knowledge])];
   return (
     <>
       <div className="flex items-start gap-3">
@@ -634,6 +651,58 @@ function ProfileForm({ draft, onChange, skills, maxDesktops, onOpenSkills, works
         />
       </Field>
 
+      <Field
+        label="知识库"
+        hint={
+          <>
+            agent 平时只看到知识库的名称和说明，需要时用 knowledge_load 加载，再查阅里面的概念和它们的可信度。
+            “可维护”让它用写文件和编辑工具修改知识库：它不能确认内容、不能改复核日期和计算证明，改动会记在它名下、留版本。
+            {onOpenKnowledge && (
+              <button type="button" onClick={onOpenKnowledge} className="ml-1 text-sky-300 hover:text-sky-200">
+                管理知识库
+              </button>
+            )}
+          </>
+        }
+      >
+        {knowledgeIds.length === 0 ? (
+          <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">还没有知识库。</p>
+        ) : (
+          <div className="space-y-1.5 rounded-lg border border-white/10 p-3">
+            {knowledgeIds.map((id) => {
+              const base = knowledge.find((item) => item.id === id);
+              const mounted = draft.knowledge.includes(id);
+              const writable = draft.knowledgeWrite.includes(id);
+              const cannotWrite = isDefault ? "默认 agent 只能只读挂载知识库。" : draft.boundary === "off" ? "要维护知识库，先在上面打开工作区边界。" : null;
+              return (
+                <div key={id} className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Check
+                      checked={mounted}
+                      onChange={(on) => onChange({ ...draft, knowledge: toggle(draft.knowledge, id, on), knowledgeWrite: on ? draft.knowledgeWrite : draft.knowledgeWrite.filter((item) => item !== id) })}
+                      label={base?.name ?? id}
+                      hint={base ? <span className="line-clamp-2">{base.description ?? `${base.counts.concepts} 个概念`}</span> : <span className="text-amber-300">已删除</span>}
+                    />
+                  </div>
+                  {mounted && (
+                    <label title={cannotWrite ?? "让它修改这个知识库"} className={`flex shrink-0 items-center gap-1 text-xs ${cannotWrite ? "cursor-not-allowed text-zinc-600" : "cursor-pointer text-zinc-300"}`}>
+                      <input
+                        type="checkbox"
+                        className="accent-sky-500"
+                        disabled={cannotWrite !== null}
+                        checked={writable && !cannotWrite}
+                        onChange={(e) => set("knowledgeWrite", toggle(draft.knowledgeWrite, id, e.target.checked))}
+                      />
+                      可维护
+                    </label>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Field>
+
       <Field label="MCP 服务器" hint="使用 CapySpark 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
         <Choice value={draft.mcpMode} choices={MCP_CHOICES} onChange={(value) => set("mcpMode", value)} />
         {draft.mcpMode === "pick" && (
@@ -730,6 +799,8 @@ export function AgentSettingsDialog({
   profile,
   pendingRestart,
   skills,
+  knowledge,
+  onOpenKnowledge,
   maxDesktops,
   workspaces,
   sandbox,
@@ -748,6 +819,8 @@ export function AgentSettingsDialog({
   profile: AgentProfile;
   pendingRestart: boolean;
   skills: SkillSummary[];
+  knowledge: KnowledgeSummary[];
+  onOpenKnowledge: () => void;
   maxDesktops: number;
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
@@ -809,10 +882,13 @@ export function AgentSettingsDialog({
         draft={draft}
         onChange={setDraft}
         skills={skills}
+        knowledge={knowledge}
+        onOpenKnowledge={onOpenKnowledge}
         maxDesktops={maxDesktops}
         onOpenSkills={onOpenSkills}
         workspaces={workspaces}
         legacyCwd={profile.workspaces ? undefined : profile.cwd}
+        isDefault={isDefault}
         onOpenWorkspaces={onOpenWorkspaces}
         sandbox={sandbox}
         mcpServers={mcpServers}
@@ -825,7 +901,7 @@ export function AgentSettingsDialog({
         </p>
       )}
       <p className="text-xs leading-relaxed text-zinc-500">
-        修改指令、工具、桌面、工作区、边界、技能、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
+        修改指令、工具、桌面、工作区、边界、技能、知识库、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .capydesk/trash/。</span>}
       </p>
@@ -842,6 +918,7 @@ export function AgentSettingsDialog({
 /** Pick a template, adjust it, create the agent. */
 export function CreateAgentDialog({
   skills,
+  knowledge,
   maxDesktops,
   workspaces,
   sandbox,
@@ -850,6 +927,7 @@ export function CreateAgentDialog({
   onClose,
 }: {
   skills: SkillSummary[];
+  knowledge: KnowledgeSummary[];
   maxDesktops: number;
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
@@ -910,6 +988,7 @@ export function CreateAgentDialog({
         draft={draft}
         onChange={setDraft}
         skills={skills}
+        knowledge={knowledge}
         maxDesktops={maxDesktops}
         workspaces={workspaces}
         sandbox={sandbox}
