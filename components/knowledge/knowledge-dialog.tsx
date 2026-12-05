@@ -17,12 +17,14 @@ import { CountsLine, KnowledgeBaseView } from "./knowledge-base";
  * provenance, trust and freshness. Create, import and export them, open one to
  * browse and edit it; agents mount them in their settings.
  */
-export function KnowledgeDialog({ bases, identity, ticks, request, onClose }: {
+export function KnowledgeDialog({ bases, identity, ticks, request, onClose, onAskAgent }: {
   bases: KnowledgeSummary[];
   identity: string | null;
   ticks: Record<string, number>;
   request: AgentsConnection["request"];
   onClose: () => void;
+  /** Send a prompt to an agent and show its chat. */
+  onAskAgent?: (agentId: string, text: string) => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -93,6 +95,7 @@ export function KnowledgeDialog({ bases, identity, ticks, request, onClose }: {
         request={request}
         onBack={() => setOpenId(null)}
         onClose={onClose}
+        onAskAgent={onAskAgent}
       />
     );
   }

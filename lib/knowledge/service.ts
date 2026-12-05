@@ -286,6 +286,17 @@ export class KnowledgeService {
       }
       case "kb_compute":
         return this.compute(message.knowledgeId, message.path, message.params ?? {});
+      case "kb_graph": {
+        const index = this.index(message.knowledgeId);
+        const now = this.now();
+        return {
+          nodes: index.concepts.map((concept) => ({
+            path: concept.path, title: concept.title, type: concept.type, tier: concept.tier,
+            status: concept.status.value, stale: isStale(concept, now),
+          })),
+          edges: [...index.links].flatMap(([from, targets]) => targets.filter((to) => index.byPath.has(to)).map((to) => [from, to])),
+        };
+      }
       case "kb_data_sources":
         return { sources: this.store.dataSources(), sandbox: attesterSandboxAvailable() };
       case "kb_set_data_source":

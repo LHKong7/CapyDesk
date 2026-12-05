@@ -238,6 +238,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "kb_verify":
     case "kb_set_review":
     case "kb_compute":
+    case "kb_graph":
     case "kb_data_sources":
     case "kb_set_data_source":
     case "kb_write_file":
@@ -469,6 +470,7 @@ function parseKnowledgeRequest(data: Record<string, unknown>): KnowledgeRequest 
       }
       case "delete_knowledge":
       case "export_knowledge":
+      case "kb_graph":
       case "kb_overview":
       case "kb_validate":
         return base;

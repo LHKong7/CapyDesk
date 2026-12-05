@@ -342,7 +342,8 @@ export class AgentRegistry implements AgentHub {
     else if (agent.cwd) profile.cwd = agent.cwd;
     if (skills.length) profile.skills = skills;
     else delete profile.skills;
-    const knowledge = new Map((agent.knowledge ?? []).map((grant) => [grant.id, grant]));
+    // Without a boundary its commands aren't sandboxed, so a base it maintains is only read here.
+    const knowledge = new Map((agent.knowledge ?? []).map((grant) => [grant.id, boundary === "off" ? { ...grant, access: "read" as const } : grant]));
     for (const id of group.knowledge ?? []) if (!knowledge.has(id)) knowledge.set(id, { id, access: "read" });
     if (knowledge.size) profile.knowledge = [...knowledge.values()];
     else delete profile.knowledge;
@@ -709,6 +710,7 @@ export class AgentRegistry implements AgentHub {
       case "kb_verify":
       case "kb_set_review":
       case "kb_compute":
+      case "kb_graph":
       case "kb_data_sources":
       case "kb_set_data_source":
       case "kb_write_file":

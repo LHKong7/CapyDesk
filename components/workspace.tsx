@@ -536,6 +536,12 @@ export function Workspace() {
           ticks={hub.knowledgeTicks}
           request={hub.request}
           onClose={() => setDialog(null)}
+          onAskAgent={(agentId, text) => {
+            // A busy agent gets it after its current run.
+            if (!hub.sendRaw({ type: "prompt", agentId, text, behavior: "followUp" })) return;
+            setDialog(null);
+            selectAgent(agentId);
+          }}
         />
       )}
       {dialog === "workspaces" && (

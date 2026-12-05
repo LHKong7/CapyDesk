@@ -16,6 +16,7 @@ import { memberInstanceId, normalizeGroup } from "../lib/group/group-config";
 import type { KnowledgeToolReply, KnowledgeToolRequest } from "../lib/agent/approval-shared";
 import { writeZip } from "../lib/agent/zip";
 import type { KnowledgeInfo, LaunchKnowledge } from "../lib/knowledge/knowledge-config";
+import { GRAPH_LIMIT, layoutGraph, type KnowledgeGraph } from "../components/knowledge/graph";
 import { parseMarkdown } from "../lib/knowledge/okf";
 import { checkFileTool } from "../lib/workspace/boundary";
 
@@ -83,6 +84,8 @@ test("client messages: knowledge requests are shape-checked", () => {
   ok({ type: "import_knowledge", filename: "a.zip", data: "AAAA", into: "finance", overwrite: true });
   bad({ type: "import_knowledge", filename: "a.zip", data: "AAAA", into: "../x" });
   bad({ type: "kb_list_dir", knowledgeId: "finance" });
+  ok({ type: "kb_graph", knowledgeId: "finance" });
+  bad({ type: "kb_graph" });
   assert.equal(parseClientMessage(JSON.stringify({ type: "kb_overview", knowledgeId: "finance" })), null, "a request needs its id");
 });
 
@@ -138,6 +141,35 @@ test("registry: create, write, list for every tab, mount on an agent and a group
   assert.equal(registry.get(memberInstanceId(groupId, "agent-b"))!.profile.knowledge, undefined);
   assert.deepEqual(lastList().bases, []);
   await assert.rejects(call({ type: "kb_overview", knowledgeId: "finance" }), /不存在/);
+});
+
+test("graph: concepts and the links between them, drawn the same way every time", async (t) => {
+  const { call } = setup(t);
+  await call({ type: "set_knowledge_identity", identity: "human:tester" });
+  await call({ type: "create_knowledge", name: "Finance" });
+  const save = (concept: Record<string, unknown>) => call({ type: "kb_save_concept", knowledgeId: "finance", concept, create: true });
+  await save({ path: "tables/orders.md", type: "Table", title: "Orders", body: "One row per order." });
+  await save({ path: "metrics/revenue.md", type: "Metric", title: "Revenue", body: "Sum over [orders](../tables/orders.md); see [missing](../nowhere.md)." });
+  await call({ type: "kb_set_review", knowledgeId: "finance", path: "metrics/revenue.md", staleAfter: "2020-01-01" });
+  await save({ path: "metrics/old.md", type: "Metric", title: "Old revenue", status: "deprecated", supersededBy: "/metrics/revenue.md", body: "Old." });
+  const graph = await call<KnowledgeGraph>({ type: "kb_graph", knowledgeId: "finance" });
+  const byPath = new Map(graph.nodes.map((node) => [node.path, node]));
+  assert.deepEqual([...byPath.keys()].sort(), ["metrics/old.md", "metrics/revenue.md", "tables/orders.md"]);
+  assert.equal(byPath.get("metrics/revenue.md")?.stale, true);
+  assert.equal(byPath.get("metrics/old.md")?.status, "deprecated");
+  // Links to files that aren't concepts are left out; superseded_by is a path field, so it is a link too.
+  assert.deepEqual(graph.edges.map((edge) => edge.join(" > ")).sort(), ["metrics/old.md > metrics/revenue.md", "metrics/revenue.md > tables/orders.md"]);
+
+  const first = layoutGraph(graph);
+  const again = layoutGraph({ nodes: [...graph.nodes].reverse(), edges: graph.edges });
+  for (const node of graph.nodes) {
+    const a = first.get(node.path)!;
+    assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y));
+    const b = again.get(node.path)!;
+    assert.ok(Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6, "the layout doesn't depend on the order");
+  }
+  const big = { nodes: Array.from({ length: GRAPH_LIMIT + 10 }, (_, i) => ({ path: `c${i}.md`, title: `C${i}`, type: "Metric", tier: "unverified" as const, status: "stable", stale: false })), edges: [] };
+  assert.equal(layoutGraph(big).size, GRAPH_LIMIT);
 });
 
 test("registry: uploads, files, export and import through requests", async (t) => {
@@ -264,6 +296,12 @@ test("agents that maintain a base: their changes are indexed, logged and version
   const launch = (id: string) => (registry as unknown as { launchKnowledge(p: AgentProfile): LaunchKnowledge[] }).launchKnowledge(registry.get(id)!.profile);
   assert.equal(launch("agent-a")[0].access, "write");
   assert.equal(launch("agent-b")[0].access, "read");
+  // In a group it keeps maintaining the base, unless the group takes its boundary away.
+  const member = (boundary?: "off" | "inherit") => (registry as unknown as { instanceProfile(a: AgentProfile, g: unknown): AgentProfile })
+    .instanceProfile(registry.get("agent-a")!.profile, normalizeGroup({ name: "g", members: ["agent-a"], replyMode: "host", limits: { perRound: 6, depth: 4 }, knowledge: ["finance"], ...(boundary ? { boundary } : {}) }, "0a1b2c3d")).knowledge;
+  assert.deepEqual(member(), [{ id: "finance", access: "write" }]);
+  assert.deepEqual(member("inherit"), [{ id: "finance", access: "write" }]);
+  assert.deepEqual(member("off"), [{ id: "finance", access: "read" }]);
   const root = registry.knowledge.store.root("finance");
   fs.mkdirSync(path.join(root, "metrics"), { recursive: true });
   fs.writeFileSync(path.join(root, "metrics", "revenue.md"), "---\ntype: Metric\ntitle: Revenue\n---\nSum.\n");

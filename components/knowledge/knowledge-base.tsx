@@ -12,11 +12,13 @@ import {
   FolderPlus,
   History,
   Loader2,
+  Network,
   Pencil,
   Play,
   Plus,
   Settings2,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -40,6 +42,8 @@ import { KEEP_DAYS } from "@/lib/workspace/workspace-config";
 
 import { formatWhen, StaleBadge, StatusBadge, TrustBadge } from "./badges";
 import { ConceptEditor, draftOf, newDraft } from "./concept-editor";
+import { GraphView } from "./graph";
+import { MaintainView } from "./maintain";
 
 type ListEntry = FileEntry & { concept?: { type: string; title: string; tier: TrustTier; local: boolean; status: string; current: boolean; stale: boolean } };
 type Listing = { path: string; entries: ListEntry[]; truncated: boolean } | { error: string } | "loading";
@@ -54,6 +58,8 @@ type View =
   | { kind: "history"; path: string }
   | { kind: "upload" }
   | { kind: "validate" }
+  | { kind: "graph" }
+  | { kind: "maintain" }
   | { kind: "settings" };
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
@@ -82,7 +88,7 @@ export function CountsLine({ counts }: { counts: KnowledgeCounts }) {
 }
 
 /** One knowledge base: browse its folders, read concepts with their trust signals, edit, upload, check, set up. */
-export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClose }: {
+export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClose, onAskAgent }: {
   base: KnowledgeSummary;
   identity: string | null;
   /** Changes when the base changed on the server (another tab, an upload): reload. */
@@ -90,6 +96,8 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
   request: AgentsConnection["request"];
   onBack: () => void;
   onClose: () => void;
+  /** Send a prompt to an agent and show its chat (the maintenance view's "让 agent 整理"). */
+  onAskAgent?: (agentId: string, text: string) => void;
 }) {
   const id = base.id;
   const [dir, setDir] = useState("");
@@ -144,7 +152,9 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
     { label: "新建概念", icon: <Plus className="size-3.5" />, onClick: () => setView({ kind: "new" }) },
     { label: "上传", icon: <Upload className="size-3.5" />, onClick: () => setView({ kind: "upload" }) },
     { label: "新建文件夹", icon: <FolderPlus className="size-3.5" />, onClick: () => void makeFolder() },
+    { label: "关系图", icon: <Network className="size-3.5" />, onClick: () => setView({ kind: "graph" }) },
     { label: "校验", icon: <ShieldCheck className="size-3.5" />, onClick: () => setView({ kind: "validate" }) },
+    { label: "维护", icon: <Sparkles className="size-3.5" />, onClick: () => setView({ kind: "maintain" }) },
     { label: "设置", icon: <Settings2 className="size-3.5" />, onClick: () => setView({ kind: "settings" }) },
   ];
 
@@ -275,6 +285,8 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
             {view.kind === "history" && <HistoryView knowledgeId={id} path={view.path} request={request} onDone={() => open(view.path)} />}
             {view.kind === "upload" && <UploadView knowledgeId={id} folder={dir} request={request} onOpen={open} />}
             {view.kind === "validate" && <ValidateView knowledgeId={id} request={request} onOpen={open} tick={tick} />}
+            {view.kind === "graph" && <GraphView knowledgeId={id} request={request} tick={tick} onOpen={open} />}
+            {view.kind === "maintain" && <MaintainView base={base} request={request} onAskAgent={onAskAgent} />}
             {view.kind === "settings" && <SettingsView base={base} request={request} />}
           </main>
         </div>
