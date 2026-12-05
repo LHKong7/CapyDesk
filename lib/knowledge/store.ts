@@ -27,7 +27,8 @@ import { isWithin } from "../workspace/paths";
 import { moveAcross, stamp } from "../workspace/manager";
 import { isEntryName, workspaceRelativePath } from "../workspace/workspace-config";
 import { bundleFile, walkBundle, type BundleIndex } from "./bundle";
-import { appendLog, renderIndex, replaceIndexBody, writeBundleMeta, writeConcept, type IndexEntry } from "./edit";
+import { addVerification, appendLog, renderIndex, replaceIndexBody, setStaleAfter, writeBundleMeta, writeConcept, type IndexEntry } from "./edit";
+import { KnowledgeLedger } from "./confirm";
 import {
   DEFAULT_SETTINGS,
   isKnowledgeId,
@@ -38,7 +39,7 @@ import {
   type KnowledgeInfo,
   type KnowledgeSettings,
 } from "./knowledge-config";
-import { basenameOf, bundleMetaOf, dirnameOf, isActor, isHumanActor, parseMarkdown, type BundleMeta } from "./okf";
+import { basenameOf, bundleMetaOf, conceptType, dirnameOf, isActor, isHumanActor, parseMarkdown, parseTimestamp, type BundleMeta } from "./okf";
 
 type Json = Record<string, unknown>;
 
@@ -189,6 +190,19 @@ export class KnowledgeStore {
 
   trashDir(id: string): string {
     return path.join(this.recordDir(id), "trash");
+  }
+
+  private readonly ledgers = new Map<string, KnowledgeLedger>();
+
+  /** The confirmations made in CapyDesk (`ledger.jsonl`). */
+  ledger(id: string): KnowledgeLedger {
+    this.require(id);
+    let ledger = this.ledgers.get(id);
+    if (!ledger) {
+      ledger = new KnowledgeLedger(path.join(this.recordDir(id), "ledger.jsonl"));
+      this.ledgers.set(id, ledger);
+    }
+    return ledger;
   }
 
   private load() {
@@ -423,6 +437,40 @@ export class KnowledgeStore {
       return { path: bundlePath, changed: true, moved: previous };
     }
     return { path: bundlePath, changed: result.changed };
+  }
+
+  /**
+   * Confirm a concept as the user (§5.2): add `{ by: <identity>, at: <now> }`
+   * to its `verified`. The caller records it in the ledger with the content hash.
+   */
+  verify(id: string, value: unknown, now = new Date()): { path: string; by: string; at: string } {
+    const by = this.author();
+    const bundlePath = conceptPathOf(value);
+    const file = this.file(id, bundlePath);
+    if (!fs.existsSync(file)) throw new Error("这个概念已不存在。");
+    const text = fs.readFileSync(file, "utf8");
+    if (!conceptType(parseMarkdown(text))) throw new Error("这个文件不是概念（没有 frontmatter 或 type），不能确认。");
+    const result = addVerification(text, by, now);
+    writeFileAtomic(file, result.text);
+    return { path: bundlePath, by, at: result.at };
+  }
+
+  /** Set a concept's review date (`stale_after`, §5.5), or remove it with null. */
+  setReview(id: string, value: unknown, staleAfter: unknown): { path: string; staleAfter: string | null } {
+    const bundlePath = conceptPathOf(value);
+    let date: string | null = null;
+    if (staleAfter !== null && staleAfter !== undefined && staleAfter !== "") {
+      if (typeof staleAfter !== "string" || parseTimestamp(staleAfter.trim()) === null) {
+        throw new Error("复核日期写成 2026-12-31，或带时区的时间，例如 2026-12-31T09:00:00Z。");
+      }
+      date = staleAfter.trim();
+    }
+    const file = this.file(id, bundlePath);
+    if (!fs.existsSync(file)) throw new Error("这个概念已不存在。");
+    const text = fs.readFileSync(file, "utf8");
+    if (!conceptType(parseMarkdown(text))) throw new Error("这个文件不是概念，不能设置复核日期。");
+    writeFileAtomic(file, setStaleAfter(text, date));
+    return { path: bundlePath, staleAfter: date };
   }
 
   /** Save a file from the source editor. Markdown must keep a readable frontmatter block. */

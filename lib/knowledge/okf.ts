@@ -226,9 +226,26 @@ export interface VerificationEvent {
   /** The event's `at`, or null when it doesn't parse. */
   at: number | null;
   atText: string;
+  /** A `human:` actor. */
+  declaredHuman: boolean;
+  /** It counts as a human review (a `human:` actor the reader accepts, see TrustOptions). */
   human: boolean;
   /** At or after `generated.at` (or no `generated`): it counts for the tier. */
   current: boolean;
+  /** Confirmed in CapyDesk for exactly this content (set by lib/knowledge/bundle.ts's applyTrustPolicy). */
+  confirmed?: boolean;
+}
+
+export interface TrustOptions {
+  /** Bundles of v0.2 or earlier: v0.1's `timestamp` stands in for an absent `generated`. */
+  legacy?: boolean;
+  /**
+   * Whether a `human:` verification counts as a human review. Default: every
+   * one (the specification's reading). CapyDesk can count only those confirmed
+   * in CapyDesk (docs/okf-knowledge-design.md, "确认"); the others then count
+   * as machine confirmations.
+   */
+  humanCounts?: (event: { by: string; atText: string }) => boolean;
 }
 
 export interface TrustInfo {
@@ -248,7 +265,7 @@ export interface TrustInfo {
  * parse, the event is not current (as OKF's reference implementation reads it).
  * `legacy` (bundles of v0.2 or earlier): v0.1's `timestamp` stands in for an absent `generated`.
  */
-export function trustOf(frontmatter: Record<string, unknown>, options: { legacy?: boolean } = {}): TrustInfo {
+export function trustOf(frontmatter: Record<string, unknown>, options: TrustOptions = {}): TrustInfo {
   const generated = frontmatter.generated;
   let generatedBy: string | undefined;
   let generatedAtValue: unknown;
@@ -270,7 +287,8 @@ export function trustOf(frontmatter: Record<string, unknown>, options: { legacy?
     }
     const at = parseTimestamp(entry.at);
     const current = generatedAt === undefined ? true : generatedAt !== null && at !== null && at >= generatedAt;
-    events.push({ by, at, atText, human: isHumanActor(by), current });
+    const declaredHuman = isHumanActor(by);
+    events.push({ by, at, atText, declaredHuman, human: declaredHuman && (options.humanCounts?.({ by, atText }) ?? true), current });
   }
   const current = events.filter((event) => event.current);
   const tier: TrustTier = current.length === 0 ? "unverified" : current.some((event) => event.human) ? "human-reviewed" : "machine-confirmed";

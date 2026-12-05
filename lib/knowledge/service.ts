@@ -18,6 +18,7 @@ import {
   isStale,
   readConceptDetail,
   type BundleIndex,
+  type TrustPolicy,
 } from "./bundle";
 import { linkPath, type KnowledgeSummary } from "./knowledge-config";
 import { basenameOf } from "./okf";
@@ -60,9 +61,29 @@ export class KnowledgeService {
     return this.store.has(id);
   }
 
-  /** The bundle as it is on disk now. */
+  /**
+   * Which `human:` verifications count in a base: all of them (trustDeclared),
+   * or only those confirmed in CapyDesk for the content as it is now.
+   */
+  policy(id: string): TrustPolicy {
+    const ledger = this.store.ledger(id);
+    return {
+      trustDeclared: this.store.settings(id).trustDeclared,
+      confirmed: (concept, by, at, hash) => ledger.has(concept, by, at, hash),
+    };
+  }
+
+  /** The bundle as it is on disk now, its tiers under the base's trust policy. */
   index(id: string): BundleIndex {
-    return this.indexer.index(this.store.root(id));
+    return this.indexer.index(this.store.root(id), this.policy(id));
+  }
+
+  /** Confirm a concept as the user, and record it in the ledger with the content hash. */
+  private async verify(id: string, conceptPath: string): Promise<{ path: string; by: string; at: string }> {
+    const result = this.store.verify(id, conceptPath, new Date(this.now()));
+    const concept = this.index(id).byPath.get(result.path);
+    if (concept) this.store.ledger(id).append({ concept: result.path, by: result.by, at: result.at, hash: concept.hash }, this.now());
+    return result;
   }
 
   /** Every knowledge base, for every tab (on connect and after changes). */
@@ -226,12 +247,35 @@ export class KnowledgeService {
         const id = message.knowledgeId;
         await this.ensureVersions(id);
         const result = this.store.saveConcept(id, message.concept, { previousPath: message.previousPath, leaveStub: message.leaveStub, create: message.create });
+        if (message.verify) {
+          // "保存并确认": the user wrote it and confirms it in one step.
+          const verified = await this.verify(id, result.path);
+          await this.changed(id, [result.path, ...(result.moved ? [result.moved] : [])], `${message.create ? "新建" : "修改"}并确认 ${result.path}`, [
+            `${message.create ? "**Creation**" : "**Update**"}: ${this.logLink(id, result.path)}`,
+            `**Verification**: ${this.logLink(id, result.path)} (${verified.by})`,
+          ]);
+          return { ...result, verified };
+        }
         if (!result.changed && !result.moved) return result;
         const created = message.create === true;
         const files = [result.path, ...(result.moved ? [result.moved] : [])];
         const verb = result.moved ? "**Move**" : created ? "**Creation**" : message.concept.status === "deprecated" ? "**Deprecation**" : "**Update**";
         const entry = result.moved ? `${verb}: \`${result.moved}\` → ${this.logLink(id, result.path)}` : `${verb}: ${this.logLink(id, result.path)}`;
         await this.changed(id, files, `${created ? "新建" : "修改"} ${result.path}`, [entry]);
+        return result;
+      }
+      case "kb_verify": {
+        await this.ensureVersions(message.knowledgeId);
+        const verified = await this.verify(message.knowledgeId, message.path);
+        await this.changed(message.knowledgeId, [verified.path], `确认 ${verified.path}`, [`**Verification**: ${this.logLink(message.knowledgeId, verified.path)} (${verified.by})`]);
+        return verified;
+      }
+      case "kb_set_review": {
+        await this.ensureVersions(message.knowledgeId);
+        const result = this.store.setReview(message.knowledgeId, message.path, message.staleAfter);
+        await this.changed(message.knowledgeId, [result.path], `复核日期 ${result.path}`, [
+          `**Review**: ${this.logLink(message.knowledgeId, result.path)} ${result.staleAfter ? `due ${result.staleAfter}` : "has no review date"}`,
+        ]);
         return result;
       }
       case "kb_write_file": {

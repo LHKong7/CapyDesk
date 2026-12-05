@@ -612,8 +612,15 @@ export type KnowledgeRequest =
   | { type: "kb_read_file"; requestId: string; knowledgeId: string; path: string }
   /** A file's text for the source editor: reply `{ path, text, mtime }`. */
   | { type: "kb_read_source"; requestId: string; knowledgeId: string; path: string }
-  /** The concept form: `create` refuses an existing file; `previousPath` moves it (`leaveStub`: a deprecated concept stays there). */
-  | { type: "kb_save_concept"; requestId: string; knowledgeId: string; concept: ConceptInput; previousPath?: string; leaveStub?: boolean; create?: boolean }
+  /**
+   * The concept form: `create` refuses an existing file; `previousPath` moves it (`leaveStub`: a deprecated concept
+   * stays there); `verify`: "保存并确认", the user confirms what they saved.
+   */
+  | { type: "kb_save_concept"; requestId: string; knowledgeId: string; concept: ConceptInput; previousPath?: string; leaveStub?: boolean; create?: boolean; verify?: boolean }
+  /** "确认无误": add the user's verification and record it in the ledger with the content hash. Reply `{ path, by, at }`. */
+  | { type: "kb_verify"; requestId: string; knowledgeId: string; path: string }
+  /** Set a concept's review date (`stale_after`); null removes it. */
+  | { type: "kb_set_review"; requestId: string; knowledgeId: string; path: string; staleAfter: string | null }
   | { type: "kb_write_file"; requestId: string; knowledgeId: string; path: string; text: string }
   /** One file into folder `path` (base64). Documents become Reference concepts; `asReference`: plain Markdown and text too. */
   | { type: "kb_upload"; requestId: string; knowledgeId: string; path: string; name: string; data: string; asReference?: boolean }
@@ -628,7 +635,7 @@ export type KnowledgeRequest =
 
 export const KNOWLEDGE_REQUEST_TYPES = [
   "create_knowledge", "update_knowledge", "delete_knowledge", "import_knowledge", "export_knowledge", "set_knowledge_identity",
-  "kb_overview", "kb_validate", "kb_list_dir", "kb_concept", "kb_read_file", "kb_read_source", "kb_save_concept", "kb_write_file",
+  "kb_overview", "kb_validate", "kb_list_dir", "kb_concept", "kb_read_file", "kb_read_source", "kb_save_concept", "kb_verify", "kb_set_review", "kb_write_file",
   "kb_upload", "kb_make_dir", "kb_move", "kb_delete_path", "kb_download", "kb_history", "kb_read_version", "kb_restore",
 ] as const satisfies readonly KnowledgeRequest["type"][];
 

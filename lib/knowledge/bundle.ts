@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isWithin } from "../workspace/paths";
+import { combinedHash, conceptHash, FileHashes } from "./confirm";
 import {
   ATTESTED_COMPUTATION,
   asText,
@@ -138,7 +139,14 @@ export interface ConceptSummary {
   resource?: string;
   tags: string[];
   status: StatusInfo;
+  /** The trust tier under the bundle's trust policy (see TrustPolicy). */
   tier: TrustTier;
+  /** The tier the specification reads from the file alone (every `human:` verification counts). */
+  declaredTier: TrustTier;
+  /** A current `human:` verification was confirmed in CapyDesk for exactly this content. */
+  confirmedHere: boolean;
+  /** The content hash confirmations are bound to (lib/knowledge/confirm.ts). */
+  hash: string;
   generatedBy?: string;
   generatedAt?: number | null;
   /** `stale_after` (freshness depends on the time of asking: `isStale`). */
@@ -150,12 +158,35 @@ export interface ConceptSummary {
   mtime: number;
 }
 
+/** What decides which `human:` verifications count (docs/okf-knowledge-design.md, "确认"). */
+export interface TrustPolicy {
+  /** Verifications written in the files count (the specification's reading); off: only those confirmed in CapyDesk. */
+  trustDeclared: boolean;
+  /** The ledger has this confirmation: concept, actor, time as written, content hash. */
+  confirmed(concept: string, by: string, at: string, hash: string): boolean;
+}
+
+/** Without a ledger: the specification's reading. */
+export const DECLARED_TRUST: TrustPolicy = { trustDeclared: true, confirmed: () => false };
+
+type StaticSummary = Omit<ConceptSummary, "tier" | "declaredTier" | "confirmedHere" | "hash">;
+
 interface CachedFile {
   size: number;
   mtime: number;
   legacy: boolean;
   parsed: { state: ParsedMarkdown["state"]; error?: ParsedMarkdown["error"] };
-  concept?: ConceptSummary;
+  concept?: {
+    summary: StaticSummary;
+    /** The verifications as the file states them. */
+    trust: TrustInfo;
+    /** The hash of the file's own content. */
+    hash: string;
+    /** Bundle paths the computation, executor and attester point to (Attested Computations). */
+    depends: string[];
+    /** Bundle paths its links and path fields lead to. */
+    links: string[];
+  };
   /** Lowercased text for search: id, title, description, tags, body (the start of it). */
   haystack?: { head: string; tags: string; description: string; body: string };
 }
@@ -170,19 +201,38 @@ export interface BundleIndex {
   /** Markdown files that are not concepts (no frontmatter, no type, unreadable), other than index.md and log.md. */
   notConcepts: { path: string; reason: "no-frontmatter" | "no-type" | "invalid" | "too-large"; message?: string }[];
   truncated: boolean;
+  /** The trust policy the tiers were computed with. */
+  policy: TrustPolicy;
+  /** Concept path → the bundle paths its links and path fields lead to (the bundle graph, §6.4). */
+  links: Map<string, string[]>;
 }
 
 export function isStale(concept: Pick<ConceptSummary, "staleAfter" | "staleAfterMalformed">, now: number): boolean {
   return concept.staleAfterMalformed || (concept.staleAfter !== null && now >= concept.staleAfter);
 }
 
-function summarize(bundlePath: string, parsed: ParsedMarkdown, legacy: boolean, size: number, mtime: number): ConceptSummary | undefined {
+/**
+ * A concept's verifications under a trust policy: each `human:` one is marked
+ * `confirmed` (in the ledger for this content) and counts as human only when the
+ * policy trusts the files or it is confirmed; the tier follows (§5.3).
+ */
+export function applyTrustPolicy(trust: TrustInfo, conceptPath: string, hash: string, policy: TrustPolicy): TrustInfo & { declaredTier: TrustTier; confirmedHere: boolean } {
+  const events = trust.events.map((event) => {
+    const confirmed = event.declaredHuman && policy.confirmed(conceptPath, event.by, event.atText, hash);
+    return { ...event, confirmed, human: event.declaredHuman && (policy.trustDeclared || confirmed) };
+  });
+  const current = events.filter((event) => event.current);
+  const tier: TrustTier = current.length === 0 ? "unverified" : current.some((event) => event.human) ? "human-reviewed" : "machine-confirmed";
+  return { ...trust, events, tier, declaredTier: trust.tier, confirmedHere: current.some((event) => event.confirmed) };
+}
+
+function summarize(bundlePath: string, parsed: ParsedMarkdown, legacy: boolean, size: number, mtime: number): CachedFile["concept"] {
   const type = conceptType(parsed);
   if (!type || !parsed.frontmatter) return undefined;
   const fm = parsed.frontmatter;
   const trust = trustOf(fm, { legacy });
   const freshness = freshnessOf(fm, 0);
-  return {
+  const summary: StaticSummary = {
     id: conceptId(bundlePath),
     path: bundlePath,
     type,
@@ -191,7 +241,6 @@ function summarize(bundlePath: string, parsed: ParsedMarkdown, legacy: boolean, 
     ...(asText(fm.resource) ? { resource: asText(fm.resource) } : {}),
     tags: tagsOf(fm),
     status: statusOf(fm),
-    tier: trust.tier,
     ...(trust.generatedBy ? { generatedBy: trust.generatedBy } : {}),
     ...(trust.generatedAt !== undefined ? { generatedAt: trust.generatedAt } : {}),
     staleAfter: freshness.staleAfter,
@@ -200,19 +249,43 @@ function summarize(bundlePath: string, parsed: ParsedMarkdown, legacy: boolean, 
     size,
     mtime,
   };
+  // The files a computation depends on, and the places the concept points to.
+  const target = (value: unknown) => {
+    const text = asText(value);
+    if (!text || isScopeDescriptor(text)) return null;
+    const resolved = resolveTarget(text, bundlePath);
+    return resolved.kind === "bundle" ? resolved.path : null;
+  };
+  const resourceOf = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).resource : undefined);
+  const depends = summary.computation
+    ? [target(fm.computation), target(resourceOf(fm.executor)), target(resourceOf(fm.attester))].filter((item): item is string => !!item)
+    : [];
+  const scan = scanBody(parsed.body);
+  const links = new Set<string>();
+  for (const link of scan.links) {
+    if (link.image || link.target.startsWith("#")) continue;
+    const resolved = target(link.target);
+    if (resolved !== null && resolved !== bundlePath) links.add(resolved);
+  }
+  for (const value of [fm.superseded_by, fm.resource, fm.computation, resourceOf(fm.executor), resourceOf(fm.attester), ...sourcesOf(fm).entries.map((entry) => entry.resource)]) {
+    const resolved = target(value);
+    if (resolved !== null && resolved !== bundlePath) links.add(resolved);
+  }
+  return { summary, trust, hash: conceptHash(fm, parsed.body), depends: [...new Set(depends)], links: [...links] };
 }
 
 /** Reads bundles, keeping what it parsed until a file changes. One per server. */
 export class BundleIndexer {
   private readonly cache = new Map<string, Map<string, CachedFile>>();
+  private readonly fileHashes = new FileHashes();
 
   /** Forget a bundle (deleted). */
   forget(root: string) {
     this.cache.delete(root);
   }
 
-  /** The bundle at `root` (a real path) as it is on disk now. */
-  index(root: string): BundleIndex {
+  /** The bundle at `root` (a real path) as it is on disk now; tiers under `policy`. */
+  index(root: string, policy: TrustPolicy = DECLARED_TRUST): BundleIndex {
     const walk = walkBundle(root);
     const files = new Set(walk.files);
     const dirs = new Set(walk.dirs);
@@ -221,6 +294,7 @@ export class BundleIndexer {
     const rootIndex = files.has("index.md") ? this.read(root, "index.md") : null;
     const meta = bundleMetaOf(rootIndex);
     const concepts: ConceptSummary[] = [];
+    const links = new Map<string, string[]>();
     const notConcepts: BundleIndex["notConcepts"] = [];
     for (const bundlePath of walk.files) {
       if (!isMarkdownPath(bundlePath) || isReservedPath(bundlePath)) continue;
@@ -235,14 +309,26 @@ export class BundleIndexer {
         cached = this.load(root, bundlePath, stat, meta.legacy);
       }
       next.set(bundlePath, cached);
-      if (cached.concept) concepts.push(cached.concept);
+      if (cached.concept) {
+        const { summary, trust, depends } = cached.concept;
+        const hash = combinedHash(cached.concept.hash, depends.map((file) => ({
+          path: file,
+          hash: files.has(file) ? this.fileHashes.hash(bundleFile(root, file)) : null,
+        })));
+        const applied = applyTrustPolicy(trust, bundlePath, hash, policy);
+        concepts.push({ ...summary, tier: applied.tier, declaredTier: applied.declaredTier, confirmedHere: applied.confirmedHere, hash });
+        links.set(bundlePath, cached.concept.links);
+      }
       else if (stat.size > BUNDLE_LIMITS.conceptBytes) notConcepts.push({ path: bundlePath, reason: "too-large" });
       else if (cached.parsed.state === "absent") notConcepts.push({ path: bundlePath, reason: "no-frontmatter" });
       else if (cached.parsed.state === "ok") notConcepts.push({ path: bundlePath, reason: "no-type" });
       else notConcepts.push({ path: bundlePath, reason: "invalid", message: cached.parsed.error?.message });
     }
     this.cache.set(root, next);
-    return { root, meta, concepts, byPath: new Map(concepts.map((concept) => [concept.path, concept])), files, dirs, notConcepts, truncated: walk.truncated };
+    return {
+      root, meta, concepts, byPath: new Map(concepts.map((concept) => [concept.path, concept])), files, dirs, notConcepts,
+      truncated: walk.truncated, policy, links,
+    };
   }
 
   private read(root: string, bundlePath: string): ParsedMarkdown | null {
@@ -268,9 +354,9 @@ export class BundleIndexer {
       ...(concept ? {
         concept,
         haystack: {
-          head: `${lower(concept.id)}\n${lower(concept.title)}`,
-          tags: lower(concept.tags.join("\n")),
-          description: lower(concept.description),
+          head: `${lower(concept.summary.id)}\n${lower(concept.summary.title)}`,
+          tags: lower(concept.summary.tags.join("\n")),
+          description: lower(concept.summary.description),
           body: lower(parsed.body.slice(0, BUNDLE_LIMITS.searchBody)),
         },
       } : {}),
@@ -281,6 +367,18 @@ export class BundleIndexer {
   haystack(root: string, bundlePath: string): CachedFile["haystack"] {
     return this.cache.get(root)?.get(bundlePath)?.haystack;
   }
+}
+
+/** The concepts whose links or path fields lead to `bundlePath`. */
+export function backlinksOf(index: BundleIndex, bundlePath: string): ConceptSummary[] {
+  const out: ConceptSummary[] = [];
+  for (const [from, targets] of index.links) {
+    if (targets.includes(bundlePath)) {
+      const concept = index.byPath.get(from);
+      if (concept) out.push(concept);
+    }
+  }
+  return out;
 }
 
 // ---- search -----------------------------------------------------------------
@@ -445,7 +543,12 @@ export interface ConceptDetail {
   frontmatter: Record<string, unknown>;
   body: string;
   bodyLine: number;
-  trust: TrustInfo;
+  /** Under the bundle's trust policy; `human:` events say whether they were confirmed in CapyDesk. */
+  trust: TrustInfo & { declaredTier: TrustTier; confirmedHere: boolean };
+  /** The bundle counts `human:` verifications written in the files (otherwise only those confirmed in CapyDesk). */
+  trustDeclared: boolean;
+  /** Concepts that link here or name this one in a path field. */
+  backlinks: { path: string; title: string; type: string }[];
   freshness: Freshness;
   sources: (SourceEntry & { ref?: ResolvedRef })[];
   /** Footnote labels used in the body, with the source each one names (none: no such id). */
@@ -498,7 +601,9 @@ export function readConceptDetail(index: BundleIndex, bundlePath: string, now: n
     frontmatter: fm,
     body: parsed.body,
     bodyLine: parsed.bodyLine,
-    trust: trustOf(fm, { legacy: index.meta.legacy }),
+    trust: applyTrustPolicy(trustOf(fm, { legacy: index.meta.legacy }), bundlePath, summary.hash, index.policy),
+    trustDeclared: index.policy.trustDeclared,
+    backlinks: backlinksOf(index, bundlePath).map((concept) => ({ path: concept.path, title: concept.title, type: concept.type })),
     freshness: freshnessOf(fm, now),
     sources,
     footnotes: labels.map((label) => ({ label, ...(ids.has(label) ? { source: label } : {}) })),

@@ -706,6 +706,8 @@ export class AgentRegistry implements AgentHub {
       case "kb_read_file":
       case "kb_read_source":
       case "kb_save_concept":
+      case "kb_verify":
+      case "kb_set_review":
       case "kb_write_file":
       case "kb_upload":
       case "kb_make_dir":

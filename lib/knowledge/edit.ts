@@ -244,3 +244,54 @@ export function appendLog(existing: string | null, date: string, entries: string
   }
   return `${lines.join("\n")}\n`;
 }
+
+/**
+ * Change a file's frontmatter in place: `change` edits the YAML document;
+ * the body keeps its bytes. Throws when the file has no readable frontmatter.
+ */
+export function editFrontmatter(text: string, change: (doc: Document) => void): string {
+  const parsed = parseMarkdown(text);
+  if (parsed.state !== "ok" || parsed.frontmatterText === undefined) {
+    throw new Error(parsed.state === "absent" ? "这个文件没有 frontmatter。" : `frontmatter 有错误：${parsed.error?.message ?? ""}`);
+  }
+  const doc = frontmatterDoc(parsed);
+  change(doc);
+  return `---\n${doc.toString(STRINGIFY_OPTIONS)}---\n${parsed.body}`;
+}
+
+/** Add a verification event `{ by, at }` (§5.2), keeping the earlier ones; a single mapping becomes a list. */
+export function addVerification(text: string, by: string, at: Date): { text: string; at: string } {
+  const when = at.toISOString().replace(/\.\d{3}Z$/, "Z");
+  const next = editFrontmatter(text, (doc) => {
+    const event = new YAMLMap();
+    event.set("by", quoted(by));
+    event.set("at", quoted(when));
+    event.flow = true;
+    const existing = doc.get("verified", true);
+    const seq = new YAMLSeq();
+    if (existing instanceof YAMLSeq) {
+      existing.add(event);
+      return;
+    }
+    if (existing instanceof YAMLMap) seq.add(existing);
+    seq.add(event);
+    doc.set("verified", seq);
+  });
+  return { text: next, at: when };
+}
+
+/** Set `stale_after` (an RFC 3339 date or date-time, written quoted), or remove it with null. */
+export function setStaleAfter(text: string, value: string | null): string {
+  return editFrontmatter(text, (doc) => {
+    if (value === null) doc.delete("stale_after");
+    else doc.set("stale_after", quoted(value));
+  });
+}
+
+/** Set `generated` to an author and time (and other keys, e.g. an extension key naming the agent). */
+export function setGenerated(text: string, by: string, at: Date, extra: Record<string, string> = {}): string {
+  return editFrontmatter(text, (doc) => {
+    doc.set("generated", generatedNode(by, at));
+    for (const [key, value] of Object.entries(extra)) doc.set(key, textNode(doc, value));
+  });
+}

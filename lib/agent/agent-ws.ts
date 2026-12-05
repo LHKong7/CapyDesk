@@ -235,6 +235,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "kb_read_file":
     case "kb_read_source":
     case "kb_save_concept":
+    case "kb_verify":
+    case "kb_set_review":
     case "kb_write_file":
     case "kb_upload":
     case "kb_make_dir":
@@ -470,7 +472,11 @@ function parseKnowledgeRequest(data: Record<string, unknown>): KnowledgeRequest 
       case "kb_download":
         return base && text("path");
       case "kb_save_concept":
-        return base && isConceptInput(data.concept) && text("previousPath", 4096, true) && flag("leaveStub") && flag("create");
+        return base && isConceptInput(data.concept) && text("previousPath", 4096, true) && flag("leaveStub") && flag("create") && flag("verify");
+      case "kb_verify":
+        return base && text("path");
+      case "kb_set_review":
+        return base && text("path") && (data.staleAfter === null || (typeof data.staleAfter === "string" && data.staleAfter.length <= 64));
       case "kb_write_file":
         return base && text("path") && typeof data.text === "string";
       case "kb_upload":

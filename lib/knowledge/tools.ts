@@ -110,10 +110,15 @@ function trustText(detail: ConceptDetail): string[] {
   const changed = trust.generatedAt === undefined ? "" : ` (content last changed ${day(trust.generatedAt)}${trust.generatedBy ? ` by ${trust.generatedBy}` : ""})`;
   const current = trust.events.filter((event) => event.current);
   const earlier = trust.events.filter((event) => !event.current);
+  const event = (item: (typeof trust.events)[number]) => `${item.by} on ${item.atText}${item.confirmed ? " (confirmed in CapyDesk)" : ""}`;
   const lines: string[] = [];
   if (trust.tier === "unverified") lines.push(`Trust: unverified — no verification since the last change${changed}.`);
-  else lines.push(`Trust: ${trust.tier} — verified by ${current.map((event) => `${event.by} on ${event.atText}`).join("; ")}${changed}.`);
-  if (earlier.length) lines.push(`  Earlier verifications, before the last change (they don't count): ${earlier.map((event) => `${event.by} on ${event.atText}`).join("; ")}.`);
+  else lines.push(`Trust: ${trust.tier} — verified by ${current.map(event).join("; ")}${changed}.`);
+  const unconfirmed = current.filter((item) => item.declaredHuman && !item.human);
+  if (unconfirmed.length) {
+    lines.push(`  ${unconfirmed.map((item) => item.by).join(", ")}: stated in the file but not confirmed in CapyDesk; this knowledge base counts only human reviews confirmed in CapyDesk, so they count as machine confirmations.`);
+  }
+  if (earlier.length) lines.push(`  Earlier verifications, before the last change (they don't count): ${earlier.map(event).join("; ")}.`);
   return lines;
 }
 
