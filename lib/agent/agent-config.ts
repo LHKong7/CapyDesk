@@ -5,6 +5,7 @@
  */
 import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type BoundaryMode } from "../workspace/workspace-config";
 import { normalizeBudget, type AgentBudget } from "../usage/usage-config";
+import { normalizeKnowledgeGrants, type KnowledgeGrant } from "../knowledge/knowledge-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -96,6 +97,12 @@ export interface AgentProfile {
   budget?: AgentBudget;
   /** The MCP servers (names in CapySpark's mcp.json) the agent uses; unset: every enabled one, empty: none (CapySpark only). */
   mcp?: { servers?: string[] };
+  /**
+   * Knowledge bases mounted on the agent (lib/knowledge/), loaded with its
+   * knowledge tools. Read-only: agents don't maintain knowledge bases yet,
+   * and the default agent (no workspace boundary) never will.
+   */
+  knowledge?: KnowledgeGrant[];
   createdAt?: number;
 }
 
@@ -286,6 +293,16 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     }
   }
 
+  if (input.knowledge !== undefined && input.knowledge !== null) {
+    const knowledge = normalizeKnowledgeGrants(input.knowledge);
+    if (knowledge.some((grant) => grant.access === "write")) {
+      throw new Error(id === DEFAULT_AGENT_ID
+        ? "默认 agent 只能只读挂载知识库。"
+        : "让 agent 维护知识库的功能还没有开放，目前只能只读挂载。");
+    }
+    if (knowledge.length) profile.knowledge = knowledge;
+  }
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
@@ -295,7 +312,7 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
-    p.limits ?? null, p.mcp ?? null,
+    p.limits ?? null, p.mcp ?? null, p.knowledge ?? [],
   ]);
   return launch(before) !== launch(after);
 }

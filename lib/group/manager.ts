@@ -237,6 +237,7 @@ export class GroupManager {
       extraWorkspaces: profile.extraWorkspaces,
       memberWorkspaces: profile.memberWorkspaces,
       skills: profile.skills,
+      knowledge: profile.knowledge,
       boundary: profile.boundary,
     }));
   }
@@ -343,6 +344,21 @@ export class GroupManager {
       const next = after ? skills.map((name) => (name === before ? after : name)) : skills.filter((name) => name !== before);
       state.profile = { ...state.profile, skills: next.length ? [...new Set(next)] : undefined };
       if (!state.profile.skills) delete state.profile.skills;
+      this.store.save(state.profile);
+      changed.push(state.profile);
+    }
+    if (changed.length) this.host.changed();
+    return changed;
+  }
+
+  /** A knowledge base was deleted: no group mounts it any more. */
+  removeKnowledge(id: string): GroupProfile[] {
+    const changed: GroupProfile[] = [];
+    for (const state of this.states.values()) {
+      if (!state.profile.knowledge?.includes(id)) continue;
+      const knowledge = state.profile.knowledge.filter((item) => item !== id);
+      state.profile = { ...state.profile, knowledge: knowledge.length ? knowledge : undefined };
+      if (!state.profile.knowledge) delete state.profile.knowledge;
       this.store.save(state.profile);
       changed.push(state.profile);
     }

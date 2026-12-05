@@ -18,6 +18,7 @@ import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
+import type { ConceptInput, KnowledgeSettings, KnowledgeSummary } from "../knowledge/knowledge-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -308,6 +309,7 @@ export type ClientMessage =
   | TaskRequest
   | BoardRequest
   | WorkspaceRequest
+  | KnowledgeRequest
   | GroupClientMessage
   | ProviderClientMessage
   | McpClientMessage
@@ -583,6 +585,53 @@ export const WORKSPACE_REQUEST_TYPES = [
   "file_history", "read_version", "restore_file", "undo_run", "undo_check",
 ] as const satisfies readonly WorkspaceRequest["type"][];
 
+/**
+ * Knowledge base requests (lib/knowledge/service.ts); each gets a `reply`
+ * with the same requestId. Paths are bundle paths ("" is the root).
+ */
+export type KnowledgeRequest =
+  | { type: "create_knowledge"; requestId: string; name: string; description?: string; license?: string; id?: string }
+  | { type: "update_knowledge"; requestId: string; knowledgeId: string; name?: string; description?: string; license?: string; settings?: Partial<KnowledgeSettings> }
+  /** Moves the base to the trash and takes it off every agent and group. */
+  | { type: "delete_knowledge"; requestId: string; knowledgeId: string }
+  /** An OKF bundle as a .zip (base64): a new knowledge base, or merged `into` one. Reply `{ info, written }`. */
+  | { type: "import_knowledge"; requestId: string; filename: string; data: string; into?: string; name?: string; overwrite?: boolean; trustDeclared?: boolean }
+  /** The whole bundle as a .zip: reply `{ name, mimeType, size, data }` (base64). */
+  | { type: "export_knowledge"; requestId: string; knowledgeId: string }
+  /** The user's OKF identity (`human:<id>`), which what they write is recorded under. */
+  | { type: "set_knowledge_identity"; requestId: string; identity: string }
+  /** Reply `{ info, counts, types, notConcepts, truncated }`. */
+  | { type: "kb_overview"; requestId: string; knowledgeId: string }
+  /** Reply a ValidationReport (lib/knowledge/validate.ts). */
+  | { type: "kb_validate"; requestId: string; knowledgeId: string }
+  /** A folder: its entries, concepts with their type, title, trust tier and status. */
+  | { type: "kb_list_dir"; requestId: string; knowledgeId: string; path: string }
+  /** One concept in detail (lib/knowledge/bundle.ts ConceptDetail), with its validation findings. */
+  | { type: "kb_concept"; requestId: string; knowledgeId: string; path: string }
+  /** A file's preview (text, image, document, PDF), as the file panel shows files. */
+  | { type: "kb_read_file"; requestId: string; knowledgeId: string; path: string }
+  /** A file's text for the source editor: reply `{ path, text, mtime }`. */
+  | { type: "kb_read_source"; requestId: string; knowledgeId: string; path: string }
+  /** The concept form: `create` refuses an existing file; `previousPath` moves it (`leaveStub`: a deprecated concept stays there). */
+  | { type: "kb_save_concept"; requestId: string; knowledgeId: string; concept: ConceptInput; previousPath?: string; leaveStub?: boolean; create?: boolean }
+  | { type: "kb_write_file"; requestId: string; knowledgeId: string; path: string; text: string }
+  /** One file into folder `path` (base64). Documents become Reference concepts; `asReference`: plain Markdown and text too. */
+  | { type: "kb_upload"; requestId: string; knowledgeId: string; path: string; name: string; data: string; asReference?: boolean }
+  | { type: "kb_make_dir"; requestId: string; knowledgeId: string; path: string; name: string }
+  | { type: "kb_move"; requestId: string; knowledgeId: string; from: string; to: string }
+  | { type: "kb_delete_path"; requestId: string; knowledgeId: string; path: string }
+  | { type: "kb_download"; requestId: string; knowledgeId: string; path: string }
+  /** Versions of the base (no path) or of one file, newest first. */
+  | { type: "kb_history"; requestId: string; knowledgeId: string; path?: string }
+  | { type: "kb_read_version"; requestId: string; knowledgeId: string; path: string; commit: string }
+  | { type: "kb_restore"; requestId: string; knowledgeId: string; path: string; commit: string };
+
+export const KNOWLEDGE_REQUEST_TYPES = [
+  "create_knowledge", "update_knowledge", "delete_knowledge", "import_knowledge", "export_knowledge", "set_knowledge_identity",
+  "kb_overview", "kb_validate", "kb_list_dir", "kb_concept", "kb_read_file", "kb_read_source", "kb_save_concept", "kb_write_file",
+  "kb_upload", "kb_make_dir", "kb_move", "kb_delete_path", "kb_download", "kb_history", "kb_read_version", "kb_restore",
+] as const satisfies readonly KnowledgeRequest["type"][];
+
 // --- server -> browser -------------------------------------------------------
 
 /** Messages about one agent; `agentId` says which (added by the agent registry). */
@@ -611,6 +660,10 @@ export type ServerMessage =
   | { type: "voice"; settings: VoiceSettings }
   /** Files changed in a workspace (by an agent or in a file panel), so open file panels refresh. */
   | { type: "files_changed"; workspaceId: string; paths: string[] }
+  /** Every knowledge base, sent on connect and whenever one changes; `identity`: the user's OKF identity (null: not set). */
+  | { type: "knowledge"; bases: KnowledgeSummary[]; identity: string | null; versions: boolean }
+  /** Files changed in a knowledge base, so open knowledge pages refresh. */
+  | { type: "knowledge_changed"; knowledgeId: string; paths: string[] }
   /** Every group's summary, sent on connect and whenever one changes. */
   | { type: "groups"; groups: GroupSummary[] }
   /** Every scheduled task's summary, sent on connect and whenever one changes. */

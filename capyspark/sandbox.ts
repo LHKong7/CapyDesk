@@ -19,6 +19,13 @@ function skillFolders(config: CapySparkConfig) {
   return dirs.filter((dir) => fs.existsSync(dir)).map((dir) => ({ name: "技能", path: realpathDeep(dir) }));
 }
 
+/** The mounted knowledge bases: readable, never writable through the boundary or in the sandbox (agents only read them). */
+function knowledgeFolders(config: CapySparkConfig) {
+  return (config.knowledge ?? [])
+    .filter((base) => fs.existsSync(base.path))
+    .map((base) => ({ name: `知识库「${base.name}」`, path: realpathDeep(base.path) }));
+}
+
 export function boundaryRules(config: CapySparkConfig): BoundaryRules {
   return {
     mode: config.boundary.mode,
@@ -26,7 +33,7 @@ export function boundaryRules(config: CapySparkConfig): BoundaryRules {
     workspaces: config.workspaces.map((workspace) => ({ name: workspace.name, path: realpathDeep(workspace.path), access: workspace.access })),
     stateDir: realpathDeep(config.paths.stateDir),
     home: os.homedir(),
-    readOnly: skillFolders(config),
+    readOnly: [...skillFolders(config), ...knowledgeFolders(config)],
     // Its tmp (long outputs are saved there), which lies in the state directory.
     scratch: [{ name: "临时目录", path: realpathDeep(config.paths.tmp) }],
   };

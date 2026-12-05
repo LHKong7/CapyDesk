@@ -169,14 +169,18 @@ export function writeConcept(input: ConceptInput, existing: string | null, gener
   return { text, changed };
 }
 
-/** The bundle-root index.md with its metadata set (§8.1); the body is kept, a missing frontmatter added. */
+/**
+ * The bundle-root index.md with its metadata set (§8.1); the body is kept, a
+ * missing frontmatter added. `okfVersion`: declare this version (otherwise a
+ * bundle that declares none keeps declaring none, so its older fallbacks still apply).
+ */
 export function writeBundleMeta(existing: string | null, meta: { title?: string; description?: string; license?: string | null; okfVersion?: boolean }): string {
   const parsed = existing === null ? null : parseMarkdown(existing);
   if (parsed && parsed.state !== "ok" && parsed.state !== "absent") {
     throw new Error(`根目录 index.md 的 frontmatter 有错误（${parsed.error?.message ?? ""}），请先修正。`);
   }
   const doc = frontmatterDoc(parsed);
-  if (meta.okfVersion || !doc.has("okf_version")) doc.set("okf_version", quoted(OKF_VERSION));
+  if (meta.okfVersion) doc.set("okf_version", quoted(OKF_VERSION));
   if (meta.title !== undefined) setOrDelete(doc, "title", clean(meta.title) && textNode(doc, clean(meta.title)!));
   if (meta.description !== undefined) setOrDelete(doc, "description", clean(meta.description) && textNode(doc, clean(meta.description)!.replace(/\s+/g, " ")));
   if (meta.license !== undefined) setOrDelete(doc, "license", clean(meta.license ?? undefined) && textNode(doc, clean(meta.license ?? undefined)!));

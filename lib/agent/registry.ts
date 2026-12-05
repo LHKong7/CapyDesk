@@ -105,6 +105,8 @@ import { buildRunReport, urlProjector } from "../report/build";
 import { renderReportHtml, renderReportMarkdown } from "../report/render";
 import type { RunReportData, RunSelector } from "../report/report-config";
 import { ShareStore } from "../report/shares";
+import { KnowledgeService } from "../knowledge/service";
+import type { KnowledgeSummary, LaunchKnowledge } from "../knowledge/knowledge-config";
 import { findSession, listSessions } from "./session-list";
 import { TaskManager, type RunOutcome } from "../tasks/manager";
 import { TaskStore } from "../tasks/store";
@@ -200,6 +202,8 @@ export class AgentRegistry implements AgentHub {
   readonly shares: ShareStore;
   /** Scheduled tasks and their triggers (lib/tasks/). */
   readonly tasks: TaskManager;
+  /** Knowledge bases (OKF bundles) agents mount and read (lib/knowledge/). */
+  readonly knowledge: KnowledgeService;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -229,6 +233,12 @@ export class AgentRegistry implements AgentHub {
     });
     this.activity = new WorkspaceActivity((id) => this.workspaces.recordDir(id));
     this.versions = new WorkspaceVersions((id) => this.workspaces.recordDir(id), this.log);
+    this.knowledge = new KnowledgeService({
+      stateDir: this.stateDir,
+      log: this.log,
+      usedBy: (id) => this.knowledgeUsers(id),
+      broadcast: (message) => this.broadcast(message),
+    });
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
     this.usage = new UsageLedger(this.stateDir, this.log);
@@ -279,6 +289,7 @@ export class AgentRegistry implements AgentHub {
       agentBudget: () => this.budgetCheck(base),
       prepareDesktop: (current) => this.prepareDesktop(current, member || task ? base : current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
+      launchKnowledge: (current) => this.launchKnowledge(current),
       ...(member
         ? {
             paths: memberPaths(this.stateDir, member.group.id, member.group.agentId),
@@ -329,6 +340,10 @@ export class AgentRegistry implements AgentHub {
     else if (agent.cwd) profile.cwd = agent.cwd;
     if (skills.length) profile.skills = skills;
     else delete profile.skills;
+    const knowledge = new Map((agent.knowledge ?? []).map((grant) => [grant.id, grant]));
+    for (const id of group.knowledge ?? []) if (!knowledge.has(id)) knowledge.set(id, { id, access: "read" });
+    if (knowledge.size) profile.knowledge = [...knowledge.values()];
+    else delete profile.knowledge;
     return profile;
   }
 
@@ -404,6 +419,9 @@ export class AgentRegistry implements AgentHub {
         for (const grant of group.extraWorkspaces ?? []) {
           if (!this.workspaces.has(grant.id)) throw new Error("所选的工作区已不存在。");
         }
+        for (const id of group.knowledge ?? []) {
+          if (!this.knowledge.has(id)) throw new Error("所选的知识库已不存在。");
+        }
         let next = group;
         if (!group.workspace) {
           const workspace = this.workspaces.create({ name: `${group.name} 群工作区` });
@@ -476,6 +494,20 @@ export class AgentRegistry implements AgentHub {
     return next;
   }
 
+  /** The knowledge bases an agent's process starts with: those it mounts that exist, read-only. */
+  private launchKnowledge(profile: AgentProfile): LaunchKnowledge[] {
+    const bases: LaunchKnowledge[] = [];
+    for (const grant of profile.knowledge ?? []) {
+      if (!this.knowledge.has(grant.id)) continue;
+      try {
+        bases.push({ id: grant.id, name: this.knowledge.store.info(grant.id).name, path: this.knowledge.store.root(grant.id), access: "read" });
+      } catch (error) {
+        this.log(`knowledge base ${grant.id} of ${profile.id} is not available: ${(error as Error).message}`);
+      }
+    }
+    return bases;
+  }
+
   /** The workspaces an agent's process starts with: its own, or the home workspace. */
   private launchWorkspaces(profile: AgentProfile): LaunchWorkspace[] {
     if (!profile.workspaces) return profile.cwd ? [] : this.workspaces.launch(HOME_WORKSPACE_ID);
@@ -496,6 +528,7 @@ export class AgentRegistry implements AgentHub {
     client.send(this.roster());
     client.send(this.skillList());
     client.send(this.workspaceList());
+    client.send(this.knowledge.list());
     client.send({ type: "groups", groups: this.groups.summaries() });
     client.send({ type: "tasks", tasks: this.tasks.summaries() });
     client.send({ type: "board_cards", cards: this.tasks.boardCards() });
@@ -652,6 +685,39 @@ export class AgentRegistry implements AgentHub {
         const { requestId } = message;
         try {
           const data = await this.workspaceRequest(message);
+          client?.send({ type: "reply", requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "create_knowledge":
+      case "update_knowledge":
+      case "delete_knowledge":
+      case "import_knowledge":
+      case "export_knowledge":
+      case "set_knowledge_identity":
+      case "kb_overview":
+      case "kb_validate":
+      case "kb_list_dir":
+      case "kb_concept":
+      case "kb_read_file":
+      case "kb_read_source":
+      case "kb_save_concept":
+      case "kb_write_file":
+      case "kb_upload":
+      case "kb_make_dir":
+      case "kb_move":
+      case "kb_delete_path":
+      case "kb_download":
+      case "kb_history":
+      case "kb_read_version":
+      case "kb_restore": {
+        const { requestId } = message;
+        try {
+          const data = message.type === "delete_knowledge"
+            ? await this.deleteKnowledge(message.knowledgeId)
+            : await this.knowledge.request(message);
           client?.send({ type: "reply", requestId, data });
         } catch (error) {
           client?.send({ type: "reply", requestId, error: (error as Error).message });
@@ -882,6 +948,7 @@ export class AgentRegistry implements AgentHub {
     this.scheduleRoster();
     if (profile.skills?.length) this.broadcastSkills();
     this.broadcastWorkspaces();
+    if (profile.knowledge?.length) this.knowledge.broadcastList();
     return profile;
   }
 
@@ -931,6 +998,7 @@ export class AgentRegistry implements AgentHub {
     }
     this.broadcastSkills();
     this.broadcastWorkspaces();
+    this.knowledge.broadcastList();
   }
 
   /** Delete an agent; `deleteWorkspace`: also the workspace created for it, unless something else uses it. */
@@ -974,6 +1042,7 @@ export class AgentRegistry implements AgentHub {
     this.scheduleRoster();
     this.broadcastSkills();
     this.broadcastWorkspaces();
+    this.knowledge.broadcastList();
   }
 
   private async groupRequest(
@@ -996,6 +1065,7 @@ export class AgentRegistry implements AgentHub {
           let id: string;
           do id = randomBytes(4).toString("hex"); while (this.groups.get(id));
           const profile = await this.groups.create(group, id);
+          if (profile.knowledge?.length) this.knowledge.broadcastList();
           return { groupId: profile.id, ...(created.length ? { agentIds: created } : {}) };
         } catch (error) {
           for (const id of created) await this.delete(id, { deleteWorkspace: true }).catch(() => {});
@@ -1004,10 +1074,12 @@ export class AgentRegistry implements AgentHub {
       }
       case "update_group":
         await this.groups.update(message.groupId, message.group);
+        this.knowledge.broadcastList();
         return { groupId: message.groupId };
       case "delete_group":
         await this.groups.delete(message.groupId, { deleteWorkspace: message.deleteWorkspace === true });
         this.broadcastWorkspaces();
+        this.knowledge.broadcastList();
         return {};
       case "group_new_topic":
         await this.groups.newTopic(message.groupId);
@@ -1199,6 +1271,40 @@ export class AgentRegistry implements AgentHub {
         return { version };
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Knowledge bases
+  // -------------------------------------------------------------------------
+
+  /** Agents and groups that mount a knowledge base. */
+  private knowledgeUsers(id: string): KnowledgeSummary["usedBy"] {
+    const users: KnowledgeSummary["usedBy"] = [];
+    for (const bridge of this.agentBridges()) {
+      const grant = bridge.profile.knowledge?.find((item) => item.id === id);
+      if (grant) users.push({ kind: "agent", id: bridge.id, name: bridge.profile.name, access: grant.access });
+    }
+    for (const group of this.groups?.groups() ?? []) {
+      if (group.knowledge?.includes(id)) users.push({ kind: "group", id: group.id, name: group.name, access: "read" });
+    }
+    return users;
+  }
+
+  /** Delete a knowledge base: take it off every agent and group (restarting them), then move it to the trash. */
+  private async deleteKnowledge(id: string) {
+    if (!this.knowledge.has(id)) throw new Error("这个知识库已不存在。");
+    for (const bridge of this.agentBridges()) {
+      const knowledge = bridge.profile.knowledge ?? [];
+      if (!knowledge.some((grant) => grant.id === id)) continue;
+      const rest = knowledge.filter((grant) => grant.id !== id);
+      const profile = { ...bridge.profile, knowledge: rest.length ? rest : undefined };
+      if (!profile.knowledge) delete profile.knowledge;
+      saveProfile(this.stateDir, profile);
+      await bridge.updateProfile(profile);
+      await this.refreshInstancesOf(bridge.id);
+    }
+    for (const group of this.groups.removeKnowledge(id)) await this.syncInstances(group, []);
+    return this.knowledge.delete(id);
   }
 
   // -------------------------------------------------------------------------

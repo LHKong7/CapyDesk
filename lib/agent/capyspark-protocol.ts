@@ -11,6 +11,7 @@ import type { ImageContent, Usage } from "@earendil-works/pi-ai";
 import type { DesktopMode, ThinkingLevel, ToolSelection } from "./agent-config";
 import type { ServerReply, ServerRequest } from "./approval-shared";
 import type { BoundaryMode, LaunchWorkspace } from "../workspace/workspace-config";
+import type { LaunchKnowledge } from "../knowledge/knowledge-config";
 
 export const CAPYSPARK_PROTOCOL = 1;
 
@@ -114,6 +115,8 @@ export interface CapySparkConfig {
   contextFiles: boolean;
   /** MCP servers to use (names in mcp.json); undefined: every enabled one. */
   mcp: { servers?: string[] };
+  /** Knowledge bases mounted on the agent (its own and its group's), read with the knowledge tools. */
+  knowledge?: LaunchKnowledge[];
   limits: { maxTurnsPerRun?: number };
   /** An agent test's process (lib/agent/agent-test.ts): it also offers the scripted model SELF_TEST_MODEL. */
   selfTest?: boolean;

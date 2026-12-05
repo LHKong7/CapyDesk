@@ -116,7 +116,7 @@ test("bundle metadata: set in the root index.md; a missing frontmatter is added;
   const fresh = writeBundleMeta(null, { title: "Finance", description: "Use it for revenue questions.", okfVersion: true });
   assert.equal(fresh, "---\nokf_version: \"0.3\"\ntitle: Finance\ndescription: Use it for revenue questions.\n---\n");
   const legacy = writeBundleMeta("# Index\n\n* [a](a.md)\n", { title: "Old" });
-  assert.equal(legacy, "---\nokf_version: \"0.3\"\ntitle: Old\n---\n# Index\n\n* [a](a.md)\n");
+  assert.equal(legacy, "---\ntitle: Old\n---\n# Index\n\n* [a](a.md)\n", "a bundle that declares no version keeps declaring none");
   const renamed = writeBundleMeta(fresh, { title: "Finance 2", description: "" });
   assert.equal(renamed, "---\nokf_version: \"0.3\"\ntitle: Finance 2\n---\n");
 });

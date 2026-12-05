@@ -4,6 +4,7 @@
  * See docs/agent-team-design.md.
  */
 import { isAgentId, isSkillName } from "../agent/agent-config";
+import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
 import {
   BOUNDARY_MODES,
   isWorkspaceId,
@@ -61,6 +62,8 @@ export interface GroupProfile {
   memberWorkspaces?: boolean;
   /** Skills from the library every member loads in this group, on top of its own. */
   skills?: string[];
+  /** Knowledge bases every member can read in this group, on top of its own (ids). */
+  knowledge?: string[];
   /**
    * The members' boundary mode in this group. Unset: at least `confirm` (each
    * agent's own mode if stricter), since group messages can carry text
@@ -162,6 +165,7 @@ export interface GroupSummary {
   extraWorkspaces?: WorkspaceGrant[];
   memberWorkspaces?: boolean;
   skills?: string[];
+  knowledge?: string[];
   boundary?: GroupBoundary;
 }
 
@@ -265,6 +269,13 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     }
   }
 
+  let knowledge: string[] = [];
+  if (input.knowledge !== undefined && input.knowledge !== null) {
+    if (!Array.isArray(input.knowledge) || input.knowledge.length > KNOWLEDGE_LIMITS.mounts) throw new Error("群知识库无效。");
+    knowledge = [...new Set(input.knowledge)];
+    if (!knowledge.every(isKnowledgeId)) throw new Error("群知识库无效。");
+  }
+
   if (input.boundary !== undefined && input.boundary !== null && input.boundary !== ""
     && input.boundary !== "inherit" && !BOUNDARY_MODES.includes(input.boundary as BoundaryMode)) {
     throw new Error("边界模式无效。");
@@ -291,6 +302,7 @@ export function normalizeGroup(input: unknown, id: string): GroupProfile {
     ...(extraWorkspaces.length ? { extraWorkspaces } : {}),
     ...(input.memberWorkspaces === true ? { memberWorkspaces: true } : {}),
     ...(skills.length ? { skills } : {}),
+    ...(knowledge.length ? { knowledge } : {}),
     ...(input.boundary ? { boundary: input.boundary as GroupBoundary } : {}),
     ...(Number.isInteger(input.topicSince) && (input.topicSince as number) > 0 ? { topicSince: input.topicSince as number } : {}),
     createdAt: typeof input.createdAt === "number" && Number.isFinite(input.createdAt) ? input.createdAt : Date.now(),

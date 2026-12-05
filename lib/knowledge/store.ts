@@ -587,6 +587,11 @@ export class KnowledgeStore {
     const staging = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-kb-"));
     try {
       for (const entry of files) this.writeEntry(staging, entry);
+      // A name given on import is the base's name: the root index.md's title.
+      if (name !== meta.title) {
+        const file = path.join(staging, "index.md");
+        writeFileAtomic(file, writeBundleMeta(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null, { title: name }));
+      }
       fs.mkdirSync(this.recordDir(id), { recursive: true, mode: 0o700 });
       moveAcross(staging, path.join(this.recordDir(id), "files"));
     } catch (error) {

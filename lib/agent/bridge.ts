@@ -69,6 +69,7 @@ import {
 import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
 import { findSession, listSessions, searchSessions, setSessionTitle, type SessionInfo, type SessionMatch } from "./session-list";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
+import type { LaunchKnowledge } from "../knowledge/knowledge-config";
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { AdmitCancelled } from "../system/memory";
@@ -107,6 +108,8 @@ interface BridgeOptions {
    * or the home directory.
    */
   launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
+  /** The knowledge bases mounted on the agent (those that exist), for its knowledge tools. */
+  launchKnowledge?: (profile: AgentProfile) => LaunchKnowledge[];
   /** File locations; default from the profile id (a member instance passes its own, see memberPaths). */
   paths?: AgentPaths;
   /** For a member instance: the group it works in and the agent it is. */
@@ -186,6 +189,7 @@ export class AgentBridge {
   private readonly onRunEnded?: () => void;
   private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
+  private readonly launchKnowledge?: (profile: AgentProfile) => LaunchKnowledge[];
   private readonly onSettled?: BridgeOptions["onSettled"];
   private readonly onRunStarted?: () => void;
   private readonly onCredentialsSaved?: () => void | Promise<void>;
@@ -258,6 +262,7 @@ export class AgentBridge {
     this.prepareDesktop = options.prepareDesktop
       ?? ((profile) => (desktopMode(profile) === "none" ? Promise.resolve(null) : startDesktop({ stateDir: this.stateDir })));
     this.launchWorkspaces = options.launchWorkspaces;
+    this.launchKnowledge = options.launchKnowledge;
     this.meta = {
       profile: this._profile,
       status: "stopped",
@@ -597,6 +602,7 @@ export class AgentBridge {
           skillsDir: skillsDir(stateDir),
           cwd,
           workspaces: workspaces ?? [],
+          knowledge: this.launchKnowledge?.(profile) ?? [],
           sandbox: boundary !== "off" && sandboxAvailable(),
           display,
           group: this._group,

@@ -13,6 +13,7 @@ import path from "node:path";
 
 import type { CapySparkConfig } from "./capyspark-protocol";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
+import type { LaunchKnowledge } from "../knowledge/knowledge-config";
 import { isTaskId, taskInstanceId } from "../tasks/task-config";
 
 import {
@@ -185,6 +186,8 @@ export interface CapySparkLaunch {
   /** The working directory (the primary workspace). */
   cwd: string;
   workspaces: LaunchWorkspace[];
+  /** The mounted knowledge bases that exist. */
+  knowledge?: LaunchKnowledge[];
   /** Shell commands can run in bubblewrap here. */
   sandbox: boolean;
   /** The X display number, when the agent has a desktop. */
@@ -240,6 +243,7 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     skills: { dirs: skills.map((name) => path.join(launch.skillsDir, name)), installed: profile.installedSkills !== false },
     contextFiles: profile.contextFiles !== false,
     mcp: profile.mcp?.servers ? { servers: profile.mcp.servers } : {},
+    ...(launch.knowledge?.length ? { knowledge: launch.knowledge } : {}),
     limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
     ...(launch.selfTest ? { selfTest: true } : {}),
   };

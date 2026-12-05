@@ -328,8 +328,8 @@ class Checker {
   }
 }
 
-/** Check the bundle at `root` (a real path). */
-export function validateBundle(root: string, now = Date.now()): ValidationReport {
+/** Check the bundle at `root` (a real path); `only`: just these files (bundle paths), against the whole bundle. */
+export function validateBundle(root: string, now = Date.now(), options: { only?: Set<string> } = {}): ValidationReport {
   const walk = walkBundle(root);
   const read = (bundlePath: string) => {
     try {
@@ -341,10 +341,10 @@ export function validateBundle(root: string, now = Date.now()): ValidationReport
   const rootText = walk.files.includes("index.md") ? read("index.md") : null;
   const meta = bundleMetaOf(rootText === null ? null : parseMarkdown(rootText));
   const checker = new Checker(walk.files, walk.dirs, meta.legacy, now);
-  if (rootText === null) checker.add(".", undefined, "warning", "W125", "在根目录加一个 index.md，写上 okf_version: \"0.3\"（§8.1）");
+  if (rootText === null && !options.only) checker.add(".", undefined, "warning", "W125", "在根目录加一个 index.md，写上 okf_version: \"0.3\"（§8.1）");
   let filesChecked = 0;
   for (const bundlePath of walk.files) {
-    if (!bundlePath.toLowerCase().endsWith(".md")) continue;
+    if (!bundlePath.toLowerCase().endsWith(".md") || (options.only && !options.only.has(bundlePath))) continue;
     const text = read(bundlePath);
     if (text === null) continue;
     filesChecked += 1;
