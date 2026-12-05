@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, BookOpen, CalendarClock, ChevronDown, FolderTree, Kanban, LogOut, Plus, Users } from "lucide-react";
+import { BarChart3, BookOpen, Library, CalendarClock, ChevronDown, FolderTree, Kanban, LogOut, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { AgentSummary } from "@/lib/agent/protocol";
@@ -16,6 +16,7 @@ export function AgentSwitcher({
   onSelect,
   onCreate,
   onOpenSkills,
+  onOpenKnowledge,
   onOpenWorkspaces,
   onOpenUsage,
   onOpenTasks,
@@ -31,6 +32,7 @@ export function AgentSwitcher({
   onSelect: (id: string) => void;
   onCreate: () => void;
   onOpenSkills: () => void;
+  onOpenKnowledge: () => void;
   onOpenWorkspaces: () => void;
   onOpenUsage?: () => void;
   onOpenTasks?: () => void;
@@ -166,6 +168,17 @@ export function AgentSwitcher({
             className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
           >
             <BookOpen className="size-4" /> 技能库
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenKnowledge();
+              setOpen(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+          >
+            <Library className="size-4" /> 知识库
           </button>
           <button
             type="button"

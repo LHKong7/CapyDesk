@@ -24,6 +24,7 @@ import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
+import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
@@ -46,7 +47,7 @@ export function Workspace() {
   const { state } = agent;
   const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | "board" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | "board" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** The run report shown, if any. */
@@ -188,6 +189,7 @@ export function Workspace() {
       onSelect={selectAgent}
       onCreate={() => setDialog("create")}
       onOpenSkills={() => setDialog("skills")}
+      onOpenKnowledge={() => setDialog("knowledge")}
       onOpenWorkspaces={() => setDialog("workspaces")}
       onOpenUsage={() => setDialog("usage")}
       onOpenTasks={() => setDialog("tasks")}
@@ -313,6 +315,7 @@ export function Workspace() {
           onSelect={selectAgent}
           onCreate={() => setDialog("create")}
           onOpenSkills={() => setDialog("skills")}
+          onOpenKnowledge={() => setDialog("knowledge")}
           onOpenWorkspaces={() => setDialog("workspaces")}
           onOpenUsage={() => setDialog("usage")}
           onOpenTasks={() => setDialog("tasks")}
@@ -377,12 +380,14 @@ export function Workspace() {
           profile={profile}
           pendingRestart={Boolean(summary?.pendingRestart)}
           skills={hub.skills}
+          knowledge={hub.knowledge}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
           workspaces={hub.workspaces}
           sandbox={hub.sandbox}
           usage={summary?.usage}
           spent={spent}
           onOpenSkills={() => setDialog("skills")}
+          onOpenKnowledge={() => setDialog("knowledge")}
           onOpenWorkspaces={() => setDialog("workspaces")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
@@ -464,6 +469,7 @@ export function Workspace() {
       {dialog === "create" && (
         <CreateAgentDialog
           skills={hub.skills}
+          knowledge={hub.knowledge}
           maxDesktops={hub.resources?.maxDesktops ?? 0}
           workspaces={hub.workspaces}
           sandbox={hub.sandbox}
@@ -485,6 +491,7 @@ export function Workspace() {
           agents={own}
           workspaces={hub.workspaces}
           skills={hub.skills}
+          knowledge={hub.knowledge}
           sandbox={hub.sandbox}
           onSave={async (group, newMembers) => {
             const { groupId } = await hub.request<{ groupId: string }>({ type: "create_group", group, ...(newMembers.length ? { newMembers } : {}) });
@@ -501,6 +508,7 @@ export function Workspace() {
           agents={own}
           workspaces={hub.workspaces}
           skills={hub.skills}
+          knowledge={hub.knowledge}
           sandbox={hub.sandbox}
           canDeleteWorkspace={Boolean(groupSummary.workspaceCreated && hub.workspaces.find((item) => item.id === groupSummary.workspace)?.usedBy
             .every((user) => user.kind === "group" && user.id === groupSummary.id))}
@@ -520,6 +528,15 @@ export function Workspace() {
       )}
       {dialog === "skills" && (
         <SkillLibraryDialog skills={hub.skills} agents={own} request={hub.request} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "knowledge" && (
+        <KnowledgeDialog
+          bases={hub.knowledge}
+          identity={hub.knowledgeIdentity}
+          ticks={hub.knowledgeTicks}
+          request={hub.request}
+          onClose={() => setDialog(null)}
+        />
       )}
       {dialog === "workspaces" && (
         <WorkspacesDialog workspaces={hub.workspaces} request={hub.request} showSnapshots={hub.versions} onClose={() => setDialog(null)} />
@@ -613,6 +630,7 @@ function groupInputOf(group: GroupSummary): GroupInput {
     ...(group.extraWorkspaces ? { extraWorkspaces: group.extraWorkspaces } : {}),
     ...(group.memberWorkspaces ? { memberWorkspaces: true } : {}),
     ...(group.skills ? { skills: group.skills } : {}),
+    ...(group.knowledge ? { knowledge: group.knowledge } : {}),
   };
 }
 

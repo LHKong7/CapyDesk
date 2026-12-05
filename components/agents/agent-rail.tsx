@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, BarChart3, BookOpen, CalendarClock, FolderTree, Kanban, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
+import { AppWindow, BarChart3, BookOpen, Library, CalendarClock, FolderTree, Kanban, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
@@ -37,6 +37,7 @@ export function AgentRail({
   onSelect,
   onCreate,
   onOpenSkills,
+  onOpenKnowledge,
   onOpenWorkspaces,
   onOpenUsage,
   onOpenTasks,
@@ -56,6 +57,7 @@ export function AgentRail({
   onSelect: (id: string) => void;
   onCreate: () => void;
   onOpenSkills: () => void;
+  onOpenKnowledge: () => void;
   onOpenWorkspaces: () => void;
   onOpenUsage: () => void;
   onOpenTasks: () => void;
@@ -184,6 +186,13 @@ export function AgentRail({
         className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
       >
         <BookOpen className="size-4" /> 技能库
+      </button>
+      <button
+        type="button"
+        onClick={onOpenKnowledge}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <Library className="size-4" /> 知识库
       </button>
       <button
         type="button"

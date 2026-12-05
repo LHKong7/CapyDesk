@@ -10,6 +10,7 @@ import { GROUP_LIMITS, nameKey, type GroupBoundary, type GroupInput, type GroupR
 import { GROUP_TEMPLATES, isNewMemberId, newMemberId, type GroupTemplate } from "@/lib/group/templates";
 import type { AgentSummary, SkillSummary } from "@/lib/agent/protocol";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
+import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 
 const REPLY_MODES: { value: GroupReplyMode; label: string; description: string }[] = [
   { value: "host", label: "由主持人回答", description: "主持人可以再 @ 别的成员分工" },
@@ -35,11 +36,12 @@ export function defaultGroupInput(): GroupInput {
 }
 
 /** Shared content: the group workspace and others, the members' own workspaces, group skills. */
-function SharedFields({ draft, set, workspaces, skills, creating, sandbox }: {
+function SharedFields({ draft, set, workspaces, skills, knowledge, creating, sandbox }: {
   draft: GroupInput;
   set: (patch: Partial<GroupInput>) => void;
   workspaces: WorkspaceSummary[];
   skills: SkillSummary[];
+  knowledge: KnowledgeSummary[];
   creating?: boolean;
   sandbox: boolean;
 }) {
@@ -48,6 +50,11 @@ function SharedFields({ draft, set, workspaces, skills, creating, sandbox }: {
     set({ skills: next.length ? next : undefined });
   };
   const names = [...new Set([...skills.map((skill) => skill.name), ...(draft.skills ?? [])])];
+  const toggleKnowledge = (id: string, on: boolean) => {
+    const next = on ? [...(draft.knowledge ?? []), id] : (draft.knowledge ?? []).filter((item) => item !== id);
+    set({ knowledge: next.length ? next : undefined });
+  };
+  const knowledgeIds = [...new Set([...knowledge.map((base) => base.id), ...(draft.knowledge ?? [])])];
   return (
     <>
       <Field label="群工作区" hint="所有成员在群里的工作目录，大家读写同一批文件；里面的 NOTES.md 记录结论、分工和待办。其他工作区可以设为只读。">
@@ -84,6 +91,26 @@ function SharedFields({ draft, set, workspaces, skills, creating, sandbox }: {
           {BOUNDARY_CHOICES.map((choice) => <option key={choice.value} value={choice.value}>全部{choice.label}</option>)}
         </select>
       </Field>
+      <Field label="群知识库" hint="成员在这个群里都能查阅的知识库（只读，在它自己挂载的之外）。">
+        {knowledgeIds.length === 0 ? (
+          <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">还没有知识库。</p>
+        ) : (
+          <div className="space-y-1.5 rounded-lg border border-white/10 p-3">
+            {knowledgeIds.map((id) => {
+              const base = knowledge.find((item) => item.id === id);
+              return (
+                <label key={id} className="flex cursor-pointer items-start gap-2">
+                  <input type="checkbox" className="mt-0.5 accent-sky-500" checked={draft.knowledge?.includes(id) ?? false} onChange={(e) => toggleKnowledge(id, e.target.checked)} />
+                  <span className="min-w-0">
+                    <span className="block text-zinc-200">{base?.name ?? id}</span>
+                    <span className="block text-xs text-zinc-500">{base ? <span className="line-clamp-2">{base.description ?? `${base.counts.concepts} 个概念`}</span> : <span className="text-amber-300">已删除</span>}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </Field>
       <Field label="群技能" hint="成员在这个群里额外加载的技能（在它自己的技能之外），只在群里生效。">
         {names.length === 0 ? (
           <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-500">技能库还是空的。</p>
@@ -114,6 +141,7 @@ export function GroupSettingsDialog({
   agents,
   workspaces,
   skills,
+  knowledge = [],
   sandbox = true,
   creating,
   onSave,
@@ -128,6 +156,8 @@ export function GroupSettingsDialog({
   agents: AgentSummary[];
   workspaces: WorkspaceSummary[];
   skills: SkillSummary[];
+  /** Knowledge bases the members can read in the group. */
+  knowledge?: KnowledgeSummary[];
   /** bubblewrap works on the server. */
   sandbox?: boolean;
   creating?: boolean;
@@ -325,7 +355,7 @@ export function GroupSettingsDialog({
         )}
         {needsHost && <p className="text-xs text-amber-300">请选择主持人：没有 @ 任何人的消息由它回答，也由它给其他成员分工。</p>}
       </Field>
-      <SharedFields draft={draft} set={set} workspaces={workspaces} skills={skills} creating={creating} sandbox={sandbox} />
+      <SharedFields draft={draft} set={set} workspaces={workspaces} skills={skills} knowledge={knowledge} creating={creating} sandbox={sandbox} />
       {extra?.(draft, set)}
       <Field label="上限" hint="一条消息最多引发多少次成员回复，成员之间 @ 的链条最长几层。达到上限后不再触发，回复群里即可继续。">
         <div className="flex flex-wrap gap-3">
