@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
+import {
+  BundleIndexer,
+  bundleCounts,
+  isStale,
+  listBundleDir,
+  readConceptDetail,
+  resolveRef,
+  searchBundle,
+  type SearchOptions,
+} from "../lib/knowledge/bundle";
 import {
   asList,
   bundleMetaOf,
@@ -22,6 +33,7 @@ import {
   tagsOf,
   trustOf,
 } from "../lib/knowledge/okf";
+import { validateBundle, type ValidationReport } from "../lib/knowledge/validate";
 
 const FIXTURES = path.join(__dirname, "fixtures", "okf");
 const read = (bundle: string, file: string) => fs.readFileSync(path.join(FIXTURES, bundle, file), "utf8");
@@ -340,4 +352,251 @@ test("the sample bundles parse", () => {
   const { fm } = concept(read("acme_retail", "metrics/revenue.md"));
   assert.equal(trustOf(fm).tier, "human-reviewed");
   assert.equal(trustOf(fm).events[0].by, "human:jsmith@acme");
+});
+
+// ---- bundles on disk --------------------------------------------------------
+
+function tempBundle(t: TestContext, files: Record<string, string>): string {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-okf-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), text);
+  }
+  return root;
+}
+
+const fixture = (bundle: string) => fs.realpathSync(path.join(FIXTURES, bundle));
+
+test("bundle: concepts, folders, files and what is not a concept", (t) => {
+  const root = tempBundle(t, {
+    "index.md": "---\nokf_version: \"0.3\"\ntitle: T\n---\n# Index\n",
+    "README.md": "# Readme\n",
+    "notype.md": "---\ntitle: x\n---\n",
+    "broken.md": "---\ntype: [\n---\n",
+    "a/one.md": "---\ntype: Metric\n---\n",
+    "a/log.md": "# log\n",
+    "a/img.png": "png",
+    ".hidden/secret.md": "---\ntype: Metric\n---\n",
+    "a/.dot.md": "---\ntype: Metric\n---\n",
+  });
+  fs.symlinkSync("/etc/hostname", path.join(root, "a", "outside.md"));
+  fs.symlinkSync(path.join(root, "a", "one.md"), path.join(root, "inside.md"));
+  const index = new BundleIndexer().index(root);
+  assert.deepEqual(index.concepts.map((concept) => concept.path), ["a/one.md", "inside.md"]);
+  assert.deepEqual([...index.dirs], ["a"]);
+  assert.ok(index.files.has("a/img.png") && !index.files.has("a/outside.md") && !index.files.has(".hidden/secret.md"));
+  assert.deepEqual(index.notConcepts.map((item) => [item.path, item.reason]), [["README.md", "no-frontmatter"], ["broken.md", "invalid"], ["notype.md", "no-type"]]);
+  assert.equal(index.meta.okfVersion, "0.3");
+  assert.equal(index.byPath.get("a/one.md")?.title, "one", "the title falls back to the file name");
+});
+
+test("bundle: a changed file is read again, an unchanged one is not", (t) => {
+  const root = tempBundle(t, { "m.md": "---\ntype: Metric\ntitle: First\n---\n" });
+  const indexer = new BundleIndexer();
+  assert.equal(indexer.index(root).byPath.get("m.md")?.title, "First");
+  fs.writeFileSync(path.join(root, "m.md"), "---\ntype: Metric\ntitle: Second one\n---\n");
+  assert.equal(indexer.index(root).byPath.get("m.md")?.title, "Second one");
+  fs.rmSync(path.join(root, "m.md"));
+  assert.equal(indexer.index(root).concepts.length, 0);
+});
+
+test("bundle: the Appendix A table (trust, freshness, attestable) from the index and details", () => {
+  const indexer = new BundleIndexer();
+  const index = indexer.index(fixture("appendix_a"));
+  const now = at("2026-07-01T00:00:00Z");
+  const row = (bundlePath: string) => {
+    const detail = readConceptDetail(index, bundlePath, now)!;
+    const attestable = !!detail.computation && detail.computation.location !== "missing" && !!detail.computation.runtime && detail.computation.attester?.kind === "file";
+    return [detail.summary.tier, !isStale(detail.summary, now), attestable];
+  };
+  assert.deepEqual(row("metrics/income-statement.md"), ["human-reviewed", true, false]);
+  assert.deepEqual(row("computations/revenue.md"), ["human-reviewed", true, true]);
+  assert.deepEqual(row("computations/profit.md"), ["machine-confirmed", false, true]);
+  assert.deepEqual(bundleCounts(index, now), { concepts: 5, files: 8, unverified: 2, stale: 1, deprecated: 0, draft: 0, computations: 2 });
+});
+
+test("bundle: a concept's sources, footnotes, links, replacement and computation", () => {
+  const index = new BundleIndexer().index(fixture("acme_retail"));
+  const now = at("2026-12-01T00:00:00Z");
+  const legacy = readConceptDetail(index, "metrics/gross-margin-legacy.md", now)!;
+  assert.equal(legacy.summary.status.value, "deprecated");
+  assert.deepEqual(legacy.supersededBy && legacy.supersededBy.kind === "concept" && [legacy.supersededBy.path, legacy.supersededBy.title], ["metrics/gross-margin.md", "Gross Margin"]);
+
+  const margin = readConceptDetail(index, "computations/gross-margin-period.md", now)!;
+  assert.deepEqual(margin.sources.map((source) => source.ref?.kind), ["concept", "concept"]);
+  assert.deepEqual(margin.footnotes, [{ label: "margin-standard", source: "margin-standard" }]);
+  assert.deepEqual(margin.links.map((link) => [link.target, link.ref.kind]), [["./revenue-ytd.md", "concept"]]);
+  assert.equal(margin.computation?.runtime, "bigquery");
+  assert.equal(margin.computation?.location, "inline");
+  assert.match(margin.computation?.code ?? "", /^WITH recognized_orders AS/);
+  assert.deepEqual(margin.computation?.parameters.map((parameter) => parameter.name), ["period_start", "period_end"]);
+  assert.deepEqual(margin.computation?.receipt, ["job_id", "executed_sql", "result"]);
+  assert.equal(margin.computation?.attester?.kind, "file");
+  assert.equal(margin.computation?.executor?.kind, "concept");
+
+  const missing = resolveRef(index, "nowhere.md", "metrics/revenue.md");
+  assert.deepEqual(missing, { kind: "missing", path: "metrics/nowhere.md" });
+  assert.deepEqual(resolveRef(index, "https://x.example", "metrics/revenue.md"), { kind: "url", url: "https://x.example" });
+  assert.deepEqual(resolveRef(index, "../../x.md", "metrics/revenue.md"), { kind: "outside" });
+  assert.deepEqual(resolveRef(index, "/metrics/", "metrics/revenue.md"), { kind: "dir", path: "metrics" });
+});
+
+test("bundle: v0.2 path fields fall back to the bundle root; v0.3 ones don't", (t) => {
+  const files = (version: string) => ({
+    "index.md": `---\nokf_version: "${version}"\n---\n`,
+    "metrics/m.md": "---\ntype: Metric\nstatus: deprecated\nsuperseded_by: metrics/n.md\n---\n",
+    "metrics/n.md": "---\ntype: Metric\n---\n",
+  });
+  const old = new BundleIndexer().index(tempBundle(t, files("0.2")));
+  assert.deepEqual(readConceptDetail(old, "metrics/m.md", 0)?.supersededBy, { kind: "concept", path: "metrics/n.md", title: "n", status: statusOf({}), tier: "unverified", fallback: true });
+  const current = new BundleIndexer().index(tempBundle(t, files("0.3")));
+  assert.deepEqual(readConceptDetail(current, "metrics/m.md", 0)?.supersededBy, { kind: "missing", path: "metrics/metrics/n.md" });
+});
+
+test("search: every word must match; ID and title rank first; filters and folders", () => {
+  const indexer = new BundleIndexer();
+  const index = indexer.index(fixture("acme_retail"));
+  const now = at("2026-12-01T00:00:00Z");
+  const ids = (options: Partial<SearchOptions>) => searchBundle(indexer, index, { now, ...options }).results.map((concept) => concept.id);
+  assert.deepEqual(ids({ query: "gross margin" }).slice(0, 2).sort(), ["computations/gross-margin-period", "metrics/gross-margin"]);
+  assert.equal(ids({ query: "margin legacy" })[0], "metrics/gross-margin-legacy", "a match in the ID and title ranks first");
+  assert.deepEqual(ids({ query: "fx_daily_rates" }).sort(), ["computations/gross-margin-period", "computations/revenue-ytd", "policies/revenue-recognition", "tables/orders"], "the body is searched");
+  assert.deepEqual(ids({ query: "nothing-like-this" }), []);
+  assert.deepEqual(ids({ filter: "deprecated" }), ["metrics/gross-margin-legacy"]);
+  assert.deepEqual(ids({ filter: "computations" }), ["computations/gross-margin-period", "computations/revenue-ytd"]);
+  assert.deepEqual(ids({ type: "attested computation" }), ["computations/gross-margin-period", "computations/revenue-ytd"], "types compare without case");
+  assert.deepEqual(ids({ dir: "metrics", tag: "deprecated" }), ["metrics/gross-margin-legacy"]);
+  assert.ok(ids({ filter: "current" }).every((id) => id !== "metrics/gross-margin-legacy"));
+  assert.equal(ids({ filter: "stale", now: at("2027-01-01T00:00:00Z") }).length, 7, "seven concepts are due for review on 2026-12-31");
+  const page = searchBundle(indexer, index, { now, limit: 2, offset: 1 });
+  assert.equal(page.total, index.concepts.length);
+  assert.equal(page.results.length, 2);
+});
+
+test("listing: a folder's index.md, subfolders with their counts, concepts and files", () => {
+  const index = new BundleIndexer().index(fixture("acme_retail"));
+  const root = listBundleDir(index, "")!;
+  assert.match(root.index ?? "", /^# Subdirectories/);
+  assert.ok(!(root.index ?? "").includes("okf_version"), "the root index's frontmatter is left out");
+  assert.deepEqual(root.entries.filter((entry) => entry.kind === "dir").map((entry) => entry.kind === "dir" && [entry.name, entry.concepts]), [
+    ["attesters", 0], ["computations", 2], ["metrics", 3], ["policies", 2], ["skills", 1], ["tables", 1],
+  ]);
+  const attesters = listBundleDir(index, "/attesters/")!;
+  assert.deepEqual(attesters.entries.map((entry) => entry.kind === "file" ? entry.name : entry.kind), ["sql_equality.py"]);
+  assert.equal(listBundleDir(index, "nope"), null);
+});
+
+// ---- validation -------------------------------------------------------------
+
+const codes = (report: ValidationReport) => report.findings.map((finding) => `${finding.path}:${finding.line ?? ""} ${finding.code}`);
+
+test("validation: the sample bundles conform; Appendix A's profit is stale", () => {
+  const now = at("2026-12-01T00:00:00Z");
+  for (const bundle of ["acme_retail", "crypto_bitcoin"]) {
+    const report = validateBundle(fixture(bundle), now);
+    assert.deepEqual(codes(report), [], bundle);
+    assert.equal(report.okfVersion, "0.3");
+  }
+  const appendix = validateBundle(fixture("appendix_a"), now);
+  assert.deepEqual(codes(appendix), ["computations/profit.md:1 I201"]);
+  assert.equal(appendix.filesChecked, 6);
+});
+
+test("validation: errors and warnings with OKF's codes", (t) => {
+  const root = tempBundle(t, {
+    "index.md": "---\nokf_version: 0.3\nlicense: Some License!\n---\n",
+    "sub/index.md": "---\ntitle: x\n---\n",
+    "log.md": "# Log\n\n## 2026-01-01\n* a\n\n## 2026-02-01\n* b\n\n## Yesterday\n",
+    "dup.md": "---\ntype: X\ntype: Y\n---\n",
+    "bad.md": "---\ntype: [\n---\n",
+    "readme.md": "# Hello\n",
+    "notype.md": "---\ntitle: X\n---\n",
+    "c.md": [
+      "---",
+      "type: Metric",
+      "title: 12",
+      "tags: sales, orders",
+      "status: retired",
+      "superseded_by: gone.md",
+      "generated: { by: someone, at: \"2026-06-20\" }",
+      "verified:",
+      "  - { by: \"human:a\", at: \"2026-06-01T00:00:00Z\" }",
+      "  - { by: \"human:b\" }",
+      "stale_after: soon",
+      "resource: /missing.md",
+      "owner: me",
+      "x-acme-owner: me",
+      "sources:",
+      "  - { id: s1, resource: \"https://x.example\", usage_count: 5 }",
+      "  - { id: s1, resource: /nowhere.md, author: nobody, last_modified: yesterday }",
+      "  - { title: no resource }",
+      "  - { resource: \"all queries in project x\", usage_window: { from: \"2026-01-01\" } }",
+      "---",
+      "",
+      "Text[^s1] and[^s9] and [a link](nope.md) and [ok](/index.md) and [anchor](#x).",
+      "",
+      "[^s9]: Undefined",
+    ].join("\n"),
+    "comp.md": "---\ntype: Attested Computation\nparameters:\n  - { name: year }\nexecutor: { resource: /run.md }\nattester: /a.py\ncomputation: /q.sql\n---\n\n# Computation\n\n```sql\nSELECT 1\n```\n",
+    "comp2.md": "---\ntype: Attested Computation\nruntime: sqlite\n---\n\n# Computation\n```sql\nSELECT 1\n```\n```sql\nSELECT 2\n```\n",
+    "comp3.md": "---\ntype: Attested Computation\nruntime: sqlite\nattester: { resource: /a.py }\n---\n\n# Computation\nNo code.\n",
+  });
+  const report = validateBundle(root, at("2026-12-01T00:00:00Z"));
+  assert.deepEqual(codes(report).sort(), [
+    "bad.md:2 E002",
+    // c.md: stale_after, sources[1].last_modified, sources[3].usage_window
+    ...Array(3).fill("c.md:1 W101"),
+    // generated.by and sources[1].author are not actors
+    ...Array(2).fill("c.md:1 W103"),
+    "c.md:1 W104",
+    "c.md:1 W105",
+    "c.md:1 W106",
+    "c.md:1 W107",
+    "c.md:1 W109",
+    "c.md:1 W110",
+    // superseded_by, resource, sources[1].resource
+    ...Array(3).fill("c.md:1 W116"),
+    "c.md:1 W117",
+    "c.md:1 W122",
+    "c.md:1 W123",
+    "c.md:1 I203",
+    "c.md:1 I204",
+    "c.md:22 W108",
+    "c.md:22 W115",
+    "comp.md:1 W111",
+    "comp.md:1 W112",
+    "comp.md:1 W113",
+    // attester isn't a mapping; executor has no receipt
+    ...Array(2).fill("comp.md:1 W114"),
+    // executor.resource and computation don't exist
+    ...Array(2).fill("comp.md:1 W116"),
+    "comp2.md:1 I205",
+    "comp2.md:1 W126",
+    "comp3.md:1 W112",
+    "comp3.md:1 W116",
+    "dup.md:3 E007",
+    "index.md:1 W116",
+    "index.md:1 W117",
+    "log.md:6 W118",
+    "log.md:9 E005",
+    "notype.md:1 W120",
+    "readme.md:1 W120",
+    "sub/index.md:1 E004",
+  ].sort());
+  assert.equal(report.errors, 4);
+  assert.ok(report.findings.every((finding) => /（§[\d.、§]+）/.test(finding.message)), "every message cites its section");
+});
+
+test("validation: a bundle without a root index, and v0.2 fallbacks", (t) => {
+  const none = validateBundle(tempBundle(t, { "m.md": "---\ntype: Metric\n---\n" }));
+  assert.deepEqual(codes(none), [".: W125"]);
+  const old = validateBundle(tempBundle(t, {
+    "index.md": "---\nokf_version: \"0.2\"\n---\n",
+    "metrics/m.md": "---\ntype: Metric\nstatus: deprecated\nsuperseded_by: metrics/n.md\n---\n",
+    "metrics/n.md": "---\ntype: Metric\n---\n",
+  }));
+  assert.deepEqual(codes(old), ["metrics/m.md:1 W119"]);
+  const noVersion = validateBundle(tempBundle(t, { "index.md": "# Index\n" }));
+  assert.deepEqual(codes(noVersion), ["index.md:1 W125"]);
 });
