@@ -1,6 +1,6 @@
 # 设计说明：OKF 知识库（方案）
 
-状态：方案，尚未实现。格式依据 Open Knowledge Format v0.3（[规范](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)，下文的 §编号都指它）。
+状态：第 1 阶段已实现（知识库模块、上传和编辑、只读挂载、三个读取工具、知识库页面）；第 2 至 4 阶段尚未实现。和方案的出入见文末“第 1 阶段的实现”。格式依据 Open Knowledge Format v0.3（[规范](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)，下文的 §编号都指它）。
 
 知识库是 CapyDesk 里一个独立的模块，和技能库、工作区并列。用户在知识库页面里创建知识库，新建、编辑概念，上传文件和文档。用户像挂载技能一样把知识库挂给 agent。agent 的系统提示词里列出挂载的库，任务相关时它用内置工具 `knowledge_load` 加载一个库，再用 `knowledge_search`、`knowledge_read` 查阅，用 `knowledge_compute` 得到可以核对的数字。磁盘上的内容就是规范格式的 OKF bundle，可以导出给别的工具用，也可以导入别人的 bundle。
 
@@ -306,3 +306,13 @@ CapyDesk 只往概念文件里写这些字段：`generated`、`verified`、`stal
 3. `knowledge_compute` 是否只运行人工确认过的计算？规范只要求报告信任等级，没有禁止运行；对 agent 维护的库，可以加一个开关。
 4. 上传的 Office、PDF 文档，是只生成一个参考概念（上面的做法），还是同时让 agent 拆成多个概念？后者放在第 4 阶段的“让 agent 整理”。
 5. 有访问码、多人使用时，要不要每人一个确认人身份？这需要先有用户账号。
+
+## 第 1 阶段的实现
+
+- **代码**：`lib/knowledge/`（`okf.ts` 规范规则，`bundle.ts` 索引、搜索、概念详情，`validate.ts` 校验，`edit.ts` 写文件，`store.ts` 存储，`service.ts` 页面请求，`tools.ts` 工具的回答）、`capyspark/modules/knowledge.ts`、`components/knowledge/`。
+- **挂载一律只读**：`profile.knowledge` 的 `access` 只接受 `read`。默认 agent 写 `write` 会被拒绝（“默认 agent 只能只读挂载知识库”），其他 agent 也暂时只能只读，等第 4 阶段的写入守卫做好再放开。沙箱里知识库总是只读挂载，边界把它当作只读文件夹。
+- **“我的 OKF 身份”提前到第 1 阶段**：用户在界面上写的内容要记在 `human:<id>` 下（规范要求人写的内容用 `human:`），所以第一次编辑前要先设置；“确认无误”和确认账本仍是第 2 阶段。
+- **`trustDeclared`** 已经保存在 `knowledge.json` 里（新建的库关、导入的库开），但第 2 阶段之前不影响信任等级：现在一律按规范从文件计算。
+- **计算证明**：能读（运行环境、参数、计算、校验代码都会显示），不运行；`knowledge_load` 的使用规则要求 agent 不要自己另算这类数字。`sqlite` 适配器放在第 3 阶段。
+- **导入时填的名称**会写进根 `index.md` 的 `title`；没有声明 `okf_version` 的旧知识库改名时不会被加上版本号，以免改变旧版本的路径解析规则。
+- **测试**：`scripts/test-agent-knowledge.ts`、`test-agent-knowledge-store.ts`、`test-agent-knowledge-registry.ts`（`test:agents`），`scripts/test-capyspark-knowledge.ts`（`test:capyspark`），以及 `scripts/test-agent-test.ts` 里一个挂载了知识库的真实 agent 测试。夹具在 `scripts/fixtures/okf/`。
