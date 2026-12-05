@@ -1,6 +1,6 @@
 # 设计说明：OKF 知识库（方案）
 
-状态：第 1 至 3 阶段已实现（知识库模块、上传和编辑、只读挂载、读取工具、知识库页面；确认和确认账本；sqlite 计算证明）；第 4 阶段尚未实现。和方案的出入见文末“实现情况”。格式依据 Open Knowledge Format v0.3（[规范](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)，下文的 §编号都指它）。
+状态：全部四个阶段已实现（知识库模块、上传和编辑、挂载、读取工具、知识库页面；确认和确认账本；sqlite 计算证明；agent 维护、写入守卫、“让 agent 整理”、定期复核和关系图）。远程数据源还没有做（见“待决定的问题”）。和方案的出入见文末“实现情况”。格式依据 Open Knowledge Format v0.3（[规范](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)，下文的 §编号都指它）。
 
 知识库是 CapyDesk 里一个独立的模块，和技能库、工作区并列。用户在知识库页面里创建知识库，新建、编辑概念，上传文件和文档。用户像挂载技能一样把知识库挂给 agent。agent 的系统提示词里列出挂载的库，任务相关时它用内置工具 `knowledge_load` 加载一个库，再用 `knowledge_search`、`knowledge_read` 查阅，用 `knowledge_compute` 得到可以核对的数字。磁盘上的内容就是规范格式的 OKF bundle，可以导出给别的工具用，也可以导入别人的 bundle。
 
@@ -302,7 +302,7 @@ CapyDesk 只往概念文件里写这些字段：`generated`、`verified`、`stal
 ## 待决定的问题
 
 1. 第一个远程数据源是哪个（BigQuery、Postgres、MySQL、DuckDB 文件……）？这决定第 3 阶段的适配器和凭据设置。
-2. 默认 agent（边界为 `off`）能不能以 `write` 挂载知识库？上面的建议是不能，只读。
+2. ~~默认 agent（边界为 `off`）能不能以 `write` 挂载知识库？~~ 已定：不能，只读；其他 agent 要先打开工作区边界。
 3. `knowledge_compute` 是否只运行人工确认过的计算？规范只要求报告信任等级，没有禁止运行；对 agent 维护的库，可以加一个开关。
 4. 上传的 Office、PDF 文档，是只生成一个参考概念（上面的做法），还是同时让 agent 拆成多个概念？后者放在第 4 阶段的“让 agent 整理”。
 5. 有访问码、多人使用时，要不要每人一个确认人身份？这需要先有用户账号。
@@ -312,7 +312,7 @@ CapyDesk 只往概念文件里写这些字段：`generated`、`verified`、`stal
 ### 第 1 阶段
 
 - **代码**：`lib/knowledge/`（`okf.ts` 规范规则，`bundle.ts` 索引、搜索、概念详情，`validate.ts` 校验，`edit.ts` 写文件，`store.ts` 存储，`service.ts` 页面请求，`tools.ts` 工具的回答）、`capyspark/modules/knowledge.ts`、`components/knowledge/`。
-- **挂载一律只读**：`profile.knowledge` 的 `access` 只接受 `read`。默认 agent 写 `write` 会被拒绝（“默认 agent 只能只读挂载知识库”），其他 agent 也暂时只能只读，等第 4 阶段的写入守卫做好再放开。沙箱里知识库总是只读挂载，边界把它当作只读文件夹。
+- **挂载一律只读**：`profile.knowledge` 的 `access` 只接受 `read`。默认 agent 写 `write` 会被拒绝（“默认 agent 只能只读挂载知识库”），其他 agent 也暂时只能只读，等第 4 阶段的写入守卫做好再放开（第 4 阶段已放开，见下）。沙箱里知识库总是只读挂载，边界把它当作只读文件夹。
 - **“我的 OKF 身份”提前到第 1 阶段**：用户在界面上写的内容要记在 `human:<id>` 下（规范要求人写的内容用 `human:`），所以第一次编辑前要先设置；“确认无误”和确认账本仍是第 2 阶段。
 - **`trustDeclared`** 保存在 `knowledge.json` 里（新建的库关、导入的库开）。
 - **计算证明**：能读（运行环境、参数、计算、校验代码都会显示），不运行；`knowledge_load` 的使用规则要求 agent 不要自己另算这类数字。`sqlite` 适配器放在第 3 阶段。
@@ -337,3 +337,16 @@ CapyDesk 只往概念文件里写这些字段：`generated`、`verified`、`stal
 - **没有 attester 的计算**按规范给出值，但标明“未证明”；校验失败不给值。
 - **executor**：CapyDesk 自己就是运行方，概念表单不写 `executor`（规范里是可选字段）；库里已有的 `executor.resource` 只作参考。
 - **测试**：`scripts/test-agent-knowledge-compute.ts`（包括真的在 bubblewrap 里运行校验代码，检查看不到状态目录、主目录和网络；没有 bubblewrap 或 python3 时这一项跳过）。
+
+### 第 4 阶段
+
+- **代码**：`capyspark/modules/knowledge.ts` 的写入守卫（`guardMarkdown`）和盖章，`capyspark/sandbox.ts` 的 `knowledgeFolders`，`lib/knowledge/tools.ts` 的维护规则（`WRITING_RULES`），registry 的 `kb_changed`，service 的 `agentChanged` 和 `kb_graph`；界面是 agent 设置里的“可维护”、知识库页面的“维护”（`components/knowledge/maintain.tsx`）和“关系图”（`components/knowledge/graph.tsx`）。
+- **`write` 挂载**：只给打开了工作区边界（`confirm` 或 `strict`）的 agent，默认 agent 永远只读（`normalizeProfile` 报错并说明原因）。设置页上“可维护”在这两种情况下是灰的，并说明原因；关掉边界保存时，挂载自动退回只读。群组成员仍然只读挂载群的知识库。
+- **文件工具能写，命令不能**：可维护的库对 file 工具是可写的文件夹；沙箱里它先可写挂载、再只读挂载一次，后者生效，所以 bash 看到的仍是只读。
+- **守卫**比方案多两条：覆盖或编辑一个文件之前，这个 agent 必须读过它当前的内容（`read` 或 `knowledge_read`），和工作区的“别人改过要先重读”一致；`create_document`、`edit_document`、`edit_spreadsheet` 落在库里时也受检查（只能写资产，不能借它们改概念）。
+- **盖章**：内容有变化时把 `generated` 写成 `capydesk/<模型 id>`，加 `x-capydesk-agent: <agent 名>`；纯格式修改也盖章（安全的方向）。写后校验的结果附在工具结果后面。
+- **版本**：服务器收到 `kb_changed`（只接受这个 agent 可写的库）后重新生成目录、写日志、留一个版本，作者是这个 agent。每次写入是一个版本，在概念的版本历史里查看和恢复；没有做“整轮撤销”。
+- **“让 agent 整理”**：在知识库页面的“维护”里选一个可维护这个库的 agent，提示词已经写好（找出草稿状态的参考资料、拆成结构化的概念、来源指回参考资料、不确认也不写计算证明、最后列出需要人确认的内容），可以改；发送后打开这个 agent 的对话。agent 正忙时，这条消息排在当前这一轮之后。
+- **定期复核**：同一页上选一个挂载了这个库的 agent 和每周的时间，建一个定时任务（新会话，需要批准的操作跳过）：列出已过期、未确认和已废弃的概念，说明原因和最该先处理的几项，不修改知识库。结果在任务的运行报告里，任务可以在“定时任务”里修改或立即运行。
+- **关系图**：`kb_graph` 返回概念和它们之间的链接（正文链接和路径字段，只算指向概念的），页面用一个简单的力导向布局画出来（起始位置由路径决定，同一个库每次画得一样；最多画 400 个概念）。颜色是信任等级，红圈是已过期，虚线是草稿或已废弃，被链接越多的画得越大；可以按类型筛选（保留和它直接相连的概念），悬停高亮相邻的概念，点击打开概念。
+- **测试**：`scripts/test-capyspark-knowledge.ts`（守卫的每条规则、盖章、沙箱挂载），`scripts/test-agent-knowledge-registry.ts`（`write` 挂载的规则、`kb_changed` 的索引、日志和版本、关系图和布局）。

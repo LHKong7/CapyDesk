@@ -158,7 +158,7 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 - **上下文文件**：工作目录的 `AGENTS.md` / `CLAUDE.md`，以及 CapySpark 目录的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`。
 - **MCP**：`mcp.json` 里的 stdio 和 HTTP 服务器，支持 OAuth 登录；工具可以直接提供、通过 `tool_search` 延迟加载或隐藏；可以按 agent 选用哪些服务器；stdio 服务器在沙箱里运行。
 
-- **知识库**（OKF 格式，`docs/okf-knowledge-design.md`）：在知识库页面新建、上传（Word、PowerPoint、Excel、PDF 转成参考资料）、编辑、校验；在 agent 或群组设置里只读挂载。系统提示词只列出名称和说明，agent 用 `knowledge_load` 加载，`knowledge_search` 查找，`knowledge_read` 阅读；信任等级、状态、是否过期由服务器算好。`knowledge_compute` 运行计算证明（sqlite），服务器校验结果，工具卡片显示数值和“已证明/未证明”。
+- **知识库**（OKF 格式，`docs/okf-knowledge-design.md`）：在知识库页面新建、上传（Word、PowerPoint、Excel、PDF 转成参考资料）、编辑、校验；在 agent 或群组设置里挂载：一般只读，打开了工作区边界的 agent 可以“可维护”，用写文件和编辑工具改它（不能确认内容、改复核日期或计算证明，改动记在它名下、留版本；命令里仍然只读）。系统提示词只列出名称和说明，agent 用 `knowledge_load` 加载，`knowledge_search` 查找，`knowledge_read` 阅读；信任等级、状态、是否过期由服务器算好。`knowledge_compute` 运行计算证明（sqlite），服务器校验结果，工具卡片显示数值和“已证明/未证明”。知识库页面的“维护”可以让可维护的 agent 整理上传的资料，或建一个每周复核的定时任务；“关系图”画出概念之间的链接。
 
 ### 8. 多个 agent 一起工作
 

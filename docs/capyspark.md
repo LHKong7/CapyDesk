@@ -474,7 +474,7 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 | Module | Does |
 |---|---|
 | `documents` | The document tools (below); first, so `read`/`write` on an Office file are turned to them before anyone is asked about the call |
-| `knowledge` | The knowledge tools (`knowledge_load`, `knowledge_search`, `knowledge_read`, `knowledge_compute`) and the `capydesk_knowledge` section listing the mounted knowledge bases; only for agents with one mounted. The server answers them (`kb_*` server requests) |
+| `knowledge` | The knowledge tools (`knowledge_load`, `knowledge_search`, `knowledge_read`, `knowledge_compute`) and the `capydesk_knowledge` section listing the mounted knowledge bases; only for agents with one mounted. The server answers them (`kb_*` server requests). For a base mounted `write`, a guard on file tools writing there (no verifications, human authorship, review dates or computations; read before overwrite), the authorship stamp and OKF check after the write, and `kb_changed` |
 | `browser` | The browser tools and the `capydesk_browser` section; before `permission`, so it refuses URLs and names the element a ref points at before anyone is asked |
 | `permission` | The permission pipeline above |
 | `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff; the document tools too) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
