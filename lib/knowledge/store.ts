@@ -29,7 +29,7 @@ import { isEntryName, workspaceRelativePath } from "../workspace/workspace-confi
 import { bundleFile, walkBundle, type BundleIndex } from "./bundle";
 import { addVerification, appendLog, renderIndex, replaceIndexBody, setStaleAfter, writeBundleMeta, writeConcept, type IndexEntry } from "./edit";
 import { KnowledgeLedger } from "./confirm";
-import type { DataSource } from "./compute";
+import { BUILTIN_ATTESTER_PATH, BUILTIN_SQL_ATTESTER, type DataSource } from "./compute";
 import {
   DEFAULT_SETTINGS,
   isKnowledgeId,
@@ -464,6 +464,14 @@ export class KnowledgeStore {
     if (!previous && options.create && fs.existsSync(target)) throw new Error(`${bundlePath} 已经存在。`);
     const existing = fs.existsSync(sourceFile) ? fs.readFileSync(sourceFile, "utf8") : null;
     if (previous && existing === null) throw new Error("要修改的概念已不存在。");
+    if (input.computation) {
+      if (!input.computation.runtime?.trim()) throw new Error("请选择计算的运行环境（runtime）。");
+      // CapyDesk's attester goes into the bundle, so the computation stays checkable by other OKF tools too.
+      if (input.computation.attester === "builtin") {
+        const attester = this.file(id, BUILTIN_ATTESTER_PATH);
+        if (!fs.existsSync(attester)) writeFileAtomic(attester, BUILTIN_SQL_ATTESTER);
+      }
+    }
     const now = new Date();
     const result = writeConcept({ ...input, path: bundlePath }, existing, { by: author, at: now });
     writeFileAtomic(target, result.text);

@@ -108,7 +108,18 @@ export interface ConceptInput {
   status?: "draft" | "stable" | "deprecated";
   supersededBy?: string;
   sources?: SourceInput[];
+  /** For an Attested Computation: how it runs (the code itself is the body's Computation section). */
+  computation?: ComputationInput;
   body: string;
+}
+
+export interface ComputationInput {
+  runtime: string;
+  /** `x-capydesk-database`: a file in the bundle (`/data/x.db`) or `source:<name>`. */
+  database?: string;
+  parameters: { name: string; type: string; required: boolean }[];
+  /** "builtin": CapyDesk's attester (its file is added to the bundle); "keep": leave `attester` as it is. */
+  attester: "builtin" | "keep";
 }
 
 export interface SourceInput {

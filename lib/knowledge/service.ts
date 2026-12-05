@@ -24,6 +24,7 @@ import { linkPath, type KnowledgeSummary } from "./knowledge-config";
 import { basenameOf } from "./okf";
 import { bundlePathOf, KnowledgeStore } from "./store";
 import { validateBundle } from "./validate";
+import { computeConcept, attesterSandboxAvailable, type ComputeOutcome } from "./compute";
 
 export interface KnowledgeServiceOptions {
   stateDir: string;
@@ -76,6 +77,11 @@ export class KnowledgeService {
   /** The bundle as it is on disk now, its tiers under the base's trust policy. */
   index(id: string): BundleIndex {
     return this.indexer.index(this.store.root(id), this.policy(id));
+  }
+
+  /** Run an Attested Computation of a base with these parameter values, and attest the run. */
+  compute(id: string, concept: string, params: Record<string, unknown>): Promise<ComputeOutcome> {
+    return computeConcept({ index: this.index(id), dataSources: this.store.dataSources(), stateDir: this.store.realState, now: this.now() }, concept, params);
   }
 
   /** Confirm a concept as the user, and record it in the ledger with the content hash. */
@@ -278,6 +284,12 @@ export class KnowledgeService {
         ]);
         return result;
       }
+      case "kb_compute":
+        return this.compute(message.knowledgeId, message.path, message.params ?? {});
+      case "kb_data_sources":
+        return { sources: this.store.dataSources(), sandbox: attesterSandboxAvailable() };
+      case "kb_set_data_source":
+        return { sources: this.store.setDataSource(message.name, message.path) };
       case "kb_write_file": {
         await this.ensureVersions(message.knowledgeId);
         const result = this.store.writeSource(message.knowledgeId, message.path, message.text);

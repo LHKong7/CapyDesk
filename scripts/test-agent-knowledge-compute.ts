@@ -18,6 +18,13 @@ import {
   type ComputeContext,
 } from "../lib/knowledge/compute";
 import { KnowledgeStore } from "../lib/knowledge/store";
+import type { KnowledgeToolReply } from "../lib/agent/approval-shared";
+import type { AgentClient } from "../lib/agent/bridge";
+import { saveProfile } from "../lib/agent/profile-store";
+import type { ServerMessage } from "../lib/agent/protocol";
+import { AgentRegistry } from "../lib/agent/registry";
+import { parseMarkdown } from "../lib/knowledge/okf";
+import { validateBundle } from "../lib/knowledge/validate";
 
 // node:sqlite (Node 22) has no type declarations in this project's @types/node.
 interface Sqlite {
@@ -228,4 +235,63 @@ test("compute: without the sandbox a bundle's own attester can't attest", async 
 test("the sandbox check", () => {
   const bwrap = spawnSync("bwrap", ["--version"]).status === 0;
   if (!bwrap) assert.equal(sandbox, false);
+});
+
+test("the concept form writes a computation; agents run it with knowledge_compute; the page runs it too", async (t) => {
+  const dir = temp(t);
+  saveProfile(dir, { id: "agent-a", name: "分析师", desktop: { mode: "none" }, createdAt: 1 });
+  const registry = new AgentRegistry({ stateDir: dir, homePath: dir, workspaceRoots: [dir], limits: { total: 2 * 1024 ** 3, maxRunningAgents: 3, maxDesktops: 0 } });
+  t.after(() => registry.shutdown());
+  const messages: ServerMessage[] = [];
+  const client: AgentClient = { send: (message) => { messages.push(message); } };
+  registry.addClient(client);
+  let next = 0;
+  const call = async <T = unknown>(message: Record<string, unknown>): Promise<T> => {
+    const requestId = `r${next++}`;
+    await registry.handle({ ...message, requestId } as never, client);
+    const reply = messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
+    if (reply.error) throw new Error(reply.error);
+    return reply.data as T;
+  };
+  await call({ type: "set_knowledge_identity", identity: "human:tester" });
+  await call({ type: "create_knowledge", name: "Finance" });
+  salesDb(path.join(registry.knowledge.store.root("finance"), "data", "sales.db"));
+  await call({
+    type: "kb_save_concept", knowledgeId: "finance", create: true, verify: true,
+    concept: {
+      path: "computations/revenue.md", type: "Attested Computation", title: "Revenue for a year",
+      computation: { runtime: "sqlite", database: "/data/sales.db", parameters: [{ name: "year", type: "integer", required: true }], attester: "builtin" },
+      body: "# Computation\n\n```sql\nSELECT SUM(amount) AS revenue FROM orders WHERE status = 'delivered' AND year = :year\n```\n",
+    },
+  });
+  const root = registry.knowledge.store.root("finance");
+  const fm = parseMarkdown(fs.readFileSync(path.join(root, "computations", "revenue.md"), "utf8")).frontmatter!;
+  assert.equal(fm.runtime, "sqlite");
+  assert.deepEqual(fm.parameters, [{ name: "year", type: "integer", required: true }]);
+  assert.equal(fm["x-capydesk-database"], "/data/sales.db");
+  assert.deepEqual(fm.attester, { resource: `/${BUILTIN_ATTESTER_PATH}` });
+  assert.equal(fs.readFileSync(path.join(root, BUILTIN_ATTESTER_PATH), "utf8"), BUILTIN_SQL_ATTESTER, "CapyDesk's attester is put in the bundle");
+  assert.deepEqual(validateBundle(root).findings.filter((finding) => finding.path.startsWith("computations/revenue")), []);
+
+  // From the page.
+  const outcome = await call<{ value: number; attested: boolean }>({ type: "kb_compute", knowledgeId: "finance", path: "computations/revenue.md", params: { year: 2025 } });
+  assert.deepEqual([outcome.value, outcome.attested], [150.5, true]);
+
+  // An agent with it mounted.
+  await registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "分析师", desktop: { mode: "none" }, knowledge: [{ id: "finance", access: "read" }] } }, undefined);
+  const ask = (request: unknown) => (registry as unknown as { serverRequest(id: string, r: unknown): Promise<KnowledgeToolReply & { details?: Record<string, unknown> }> }).serverRequest("agent-a", request);
+  const reply = await ask({ op: "kb_compute", kb: "finance", concept: "computations/revenue", params: { year: 2025 } });
+  assert.ok(reply.ok, reply.ok ? "" : reply.error);
+  assert.match(reply.text, /^Computation computations\/revenue \("Revenue for a year"\) in "Finance" — runtime sqlite, parameters year=2025\./);
+  assert.match(reply.text, /Value: 150\.5 — ATTESTED: CapyDesk's attester confirmed .*\(run run-[0-9a-f]{12}, \/data\/sales\.db, /);
+  assert.match(reply.text, /Definition: human-reviewed \(confirmed in CapyDesk\) · stable\./);
+  assert.match(reply.text, /\| revenue \|\n\| --- \|\n\| 150\.5 \|/);
+  assert.deepEqual([reply.details?.value, reply.details?.attested], [150.5, true]);
+  const bad = await ask({ op: "kb_compute", kb: "finance", concept: "computations/revenue", params: { year: "last year" } });
+  assert.equal(bad.ok, false);
+  assert.match((bad as { error: string }).error, /must be an integer/);
+  assert.match(((await ask({ op: "kb_load", kb: "finance" })) as { text: string }).text, /Get such a value only with knowledge_compute/);
+
+  // The agent can't change the computation's file: phase 4's write guard; here the base is read-only for it anyway.
+  assert.equal(registry.get("agent-a")!.profile.knowledge?.[0].access, "read");
 });

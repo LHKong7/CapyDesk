@@ -114,6 +114,12 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
     }
     case "knowledge_read":
       return { label: "阅读知识", summary: `${str(args.kb, 30)} / ${str(args.concept, 60)}` };
+    case "knowledge_compute": {
+      const params = args.params && typeof args.params === "object"
+        ? Object.entries(args.params as Record<string, unknown>).map(([name, value]) => `${name}=${typeof value === "string" ? value : JSON.stringify(value)}`).join("，")
+        : "";
+      return { label: "运行计算", summary: `${str(args.kb, 30)} / ${str(args.concept, 50)}${params ? `（${str(params, 60)}）` : ""}` };
+    }
     default:
       return { label: name, summary: str(args, 60) };
   }

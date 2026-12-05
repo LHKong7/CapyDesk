@@ -1,6 +1,6 @@
 # 设计说明：OKF 知识库（方案）
 
-状态：第 1、2 阶段已实现（知识库模块、上传和编辑、只读挂载、三个读取工具、知识库页面；确认和确认账本）；第 3、4 阶段尚未实现。和方案的出入见文末“实现情况”。格式依据 Open Knowledge Format v0.3（[规范](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)，下文的 §编号都指它）。
+状态：第 1 至 3 阶段已实现（知识库模块、上传和编辑、只读挂载、读取工具、知识库页面；确认和确认账本；sqlite 计算证明）；第 4 阶段尚未实现。和方案的出入见文末“实现情况”。格式依据 Open Knowledge Format v0.3（[规范](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)，下文的 §编号都指它）。
 
 知识库是 CapyDesk 里一个独立的模块，和技能库、工作区并列。用户在知识库页面里创建知识库，新建、编辑概念，上传文件和文档。用户像挂载技能一样把知识库挂给 agent。agent 的系统提示词里列出挂载的库，任务相关时它用内置工具 `knowledge_load` 加载一个库，再用 `knowledge_search`、`knowledge_read` 查阅，用 `knowledge_compute` 得到可以核对的数字。磁盘上的内容就是规范格式的 OKF bundle，可以导出给别的工具用，也可以导入别人的 bundle。
 
@@ -327,3 +327,13 @@ CapyDesk 只往概念文件里写这些字段：`generated`、`verified`、`stal
 - **界面**：概念页的“确认无误”（已确认时为“再次确认”）、“复核日期”，编辑器的“保存并确认”，信任徽章区分“人工确认 · 本机”和“人工确认 · 文件声明”，设置里的“文件里写的人工确认也算数”。概念页还列出“被引用”（链接到它或在路径字段里指向它的概念）。
 - **agent** 读到的信任说明会注明哪些人工确认是在 CapyDesk 里确认的，哪些只是文件里写的、按机器确认算。
 - **测试**：`scripts/test-agent-knowledge-confirm.ts`。
+
+### 第 3 阶段
+
+- **代码**：`lib/knowledge/compute.ts`（参数检查、sqlite 运行、回执、CapyDesk 的校验代码和它的 Python 版本、沙箱里的校验），store 的数据源，`knowledge_compute` 工具（`approval: review`），工具卡片上的数值和“已证明/未证明”，概念页的“运行”，概念表单的计算证明一节，知识库列表的“数据源”。
+- **sqlite 在子进程里运行**：Node 的 `node:sqlite` 是同步的，直接在服务器里跑会卡住所有人，所以每次运行起一个子进程（干净的环境，30 秒上限，最多返回 200 行），只读打开（`readOnly` 加 `PRAGMA query_only`）。
+- **数据库的写法**用扩展字段 `x-capydesk-database`：知识库里的文件（`/data/x.db`），或 `source:名称`。数据源只支持 sqlite 文件，保存在 `<stateDir>/knowledge/sources.json`。
+- **校验代码的两条路**：CapyDesk 自己的校验代码按字节识别，在服务器里用同样的逻辑检查（所以没有 bubblewrap 的机器也能证明）；其他校验代码是知识库自带的代码，只在 bubblewrap 里用 `python3 -I` 运行，没有网络，主目录和状态目录被隐藏，通过一个小的启动脚本按它接受的参数调用 `attest`（OKF 仓库示例的 `attest(*, sanctioned_sql, receipt, claimed_value)` 可以直接用）。
+- **没有 attester 的计算**按规范给出值，但标明“未证明”；校验失败不给值。
+- **executor**：CapyDesk 自己就是运行方，概念表单不写 `executor`（规范里是可选字段）；库里已有的 `executor.resource` 只作参考。
+- **测试**：`scripts/test-agent-knowledge-compute.ts`（包括真的在 bubblewrap 里运行校验代码，检查看不到状态目录、主目录和网络；没有 bubblewrap 或 python3 时这一项跳过）。

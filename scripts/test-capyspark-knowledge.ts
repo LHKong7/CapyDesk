@@ -47,12 +47,13 @@ test("the module: no knowledge bases, no tools; tools only for agents whose sele
   assert.equal(knowledgeModule(context([]).context), null);
   const finance = base(t, "---\ntitle: Finance\n---\n");
   const full = knowledgeModule(context([finance]).context)!;
-  assert.deepEqual(full.tools!().map((tool) => tool.name), ["knowledge_load", "knowledge_search", "knowledge_read"]);
-  assert.ok(full.tools!().every((tool) => tool.approval === "never" && tool.access === "read"));
+  assert.deepEqual(full.tools!().map((tool) => tool.name), ["knowledge_load", "knowledge_search", "knowledge_read", "knowledge_compute"]);
+  assert.ok(full.tools!().every((tool) => tool.access === "read"));
+  assert.deepEqual(full.tools!().map((tool) => tool.approval), ["never", "never", "never", "review"], "running a computation is reviewed");
   assert.match(String((await full.promptSections!())["capydesk_knowledge"]), /<title>Finance<\/title>/);
 
   for (const preset of ["readonly", "terminal"] as const) {
-    assert.deepEqual(selectTools(full.tools!(), { preset }).map((tool) => tool.name), ["knowledge_load", "knowledge_search", "knowledge_read"], preset);
+    assert.deepEqual(selectTools(full.tools!(), { preset }).map((tool) => tool.name), ["knowledge_load", "knowledge_search", "knowledge_read", "knowledge_compute"], preset);
   }
   const without = knowledgeModule(context([finance], { custom: ["read", "bash"] }).context)!;
   assert.equal((await without.promptSections!())["capydesk_knowledge"], null, "not listed for an agent that can't load them");
@@ -65,16 +66,18 @@ test("the tools ask the server and return its text; errors fail the call", async
   const { requests, context: ctx } = context([finance], undefined, (request) => (request.op === "kb_read" && request.concept === "missing"
     ? { ok: false, error: "No concept \"missing\" in this knowledge base." }
     : { ok: true, text: `answer to ${request.op}`, details: { kb: "finance" } }));
-  const [load, search, read] = knowledgeModule(ctx)!.tools!();
+  const [load, search, read, compute] = knowledgeModule(ctx)!.tools!();
   assert.deepEqual(await run(load, { kb: "finance" }), { content: [{ type: "text", text: "answer to kb_load" }], details: { kb: "finance" } });
   await run(search, { kb: "finance", query: "revenue", dir: "" });
   await run(read, { kb: "finance", concept: "metrics/revenue", offset: 10 });
   await assert.rejects(run(read, { kb: "finance", concept: "missing" }), /No concept "missing"/);
+  await run(compute, { kb: "finance", concept: "computations/revenue", params: { year: 2025 } });
   assert.deepEqual(requests.slice(0, 3), [
     { op: "kb_load", kb: "finance" },
     { op: "kb_search", kb: "finance", query: "revenue" },
     { op: "kb_read", kb: "finance", concept: "metrics/revenue", offset: 10 },
   ]);
+  assert.deepEqual(requests.at(-1), { op: "kb_compute", kb: "finance", concept: "computations/revenue", params: { year: 2025 } });
 
   const { context: silent } = context([finance]);
   await assert.rejects(run(knowledgeModule(silent)!.tools!()[0], { kb: "finance" }), /did not answer/);
@@ -85,4 +88,5 @@ test("tool cards: Chinese labels and summaries", () => {
   assert.deepEqual(describeTool("knowledge_search", { kb: "finance", query: "revenue", filter: "stale" }), { label: "搜索知识库", summary: "finance：“revenue”，stale" });
   assert.deepEqual(describeTool("knowledge_search", { kb: "finance", dir: "metrics" }), { label: "浏览知识库", summary: "finance / metrics" });
   assert.deepEqual(describeTool("knowledge_read", { kb: "finance", concept: "metrics/revenue" }), { label: "阅读知识", summary: "finance / metrics/revenue" });
+  assert.deepEqual(describeTool("knowledge_compute", { kb: "finance", concept: "computations/revenue", params: { year: 2025 } }), { label: "运行计算", summary: "finance / computations/revenue（year=2025）" });
 });

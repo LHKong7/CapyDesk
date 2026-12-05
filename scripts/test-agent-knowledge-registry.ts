@@ -215,7 +215,7 @@ test("knowledge tools: load, search and read the mounted bases, with signals com
   assert.match(loaded, /Concepts: 9 \(/);
   assert.match(loaded, /## Contents\n# Subdirectories/);
   assert.match(loaded, /## How to use it\n- Find concepts with knowledge_search/);
-  assert.match(loaded, /never compute such a value another way/);
+  assert.match(loaded, /Get such a value only with knowledge_compute/);
   assert.match(await text("agent-a", { op: "kb_load", kb: "Acme Retail" }), /^# Knowledge base/, "a base can be named by its name too");
 
   const found = await text("agent-a", { op: "kb_search", query: "gross margin" });
@@ -242,7 +242,7 @@ test("knowledge tools: load, search and read the mounted bases, with signals com
 
   const computation = await text("agent-a", { op: "kb_read", kb: id, concept: "computations/revenue-ytd", limit: 5 });
   assert.match(computation, /Attested Computation: runtime bigquery; parameters year: integer \(required\); computation in the Computation section below; attester file attesters\/sql_equality\.py\./);
-  assert.match(computation, /Not runnable here/);
+  assert.match(computation, /Get its value with knowledge_compute \(parameter values only\)/);
   assert.match(computation, /\[Lines 1–5 of \d+\. Continue with offset 6\.\]/);
 
   assert.match((await ask("agent-a", { op: "kb_read", kb: id, concept: "attesters/sql_equality.py" }) as { error: string }).error, /not a concept/);

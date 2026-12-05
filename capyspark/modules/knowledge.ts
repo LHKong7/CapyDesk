@@ -133,7 +133,29 @@ export function knowledgeModule(context: ModuleContext): CapySparkModule | null 
     execute: (_id, args, ctx) => ask(clean({ op: "kb_read" as const, ...args }), ctx.signal),
   };
 
-  const tools = [loadTool, searchTool, readTool];
+  const computeTool: ToolDef<{ kb: string; concept: string; params?: Record<string, unknown> }> = {
+    name: "knowledge_compute",
+    label: "knowledge_compute",
+    description:
+      "Get a value defined by an Attested Computation of a knowledge base: the server runs the sanctioned computation with your parameter "
+      + "values and has its attester check the run. You give only parameter values (see the concept's parameters with knowledge_read); you "
+      + "can't change the computation. The result says whether the value is attested; when the attestation fails, no value is given.",
+    promptSnippet: "Run a knowledge base's Attested Computation with parameter values; the server attests the result",
+    parameters: {
+      type: "object",
+      required: ["kb", "concept"],
+      properties: {
+        kb: kbParameter,
+        concept: { type: "string", description: "The Attested Computation's ID, e.g. computations/revenue" },
+        params: { type: "object", description: "Parameter values by name, e.g. {\"year\": 2025}", additionalProperties: true },
+      },
+    },
+    access: "read",
+    approval: "review",
+    execute: (_id, args, ctx) => ask(clean({ op: "kb_compute" as const, kb: args.kb, concept: args.concept, params: args.params }), ctx.signal),
+  };
+
+  const tools = [loadTool, searchTool, readTool, computeTool];
   return {
     name: "knowledge",
     tools: () => tools,

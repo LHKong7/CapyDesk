@@ -51,6 +51,7 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 | | 其他桌面操作 | 点击、输入、按键、滚动、拖动、打开应用**只列出不执行**，它们会真的操作桌面 |
 | | browser_navigate、browser_snapshot、browser_click、browser_type、browser_press、browser_select、browser_scroll、browser_screenshot、browser_tabs | agent 有的每个浏览器工具都真的执行：在测试副本自己的浏览器里打开测试服务的一个本机网页（127.0.0.1），读到口令和元素编号，点按钮后文字变化，输入、按键、选择后的值正确，能滚动、截图、列出标签页。输入只送到这个网页，不碰桌面的鼠标键盘 |
 | | knowledge_load、knowledge_search、knowledge_read | 在第一个挂载的知识库上真的调用：加载它、列出根目录、读第一个概念（结果里要有信任等级） |
+| | knowledge_compute | 只列出不运行（会真的查询计算指向的数据库） |
 | | MCP 工具 | 列出数量，不调用（可能有副作用） |
 | 模型实测（可选） | 切换到 agent 的模型 | 新会话里换成 agent 自己的模型 |
 | | 模型回复 / 调用工具 / 完成任务 | 让模型在工作目录创建一个含随机口令的文件、读回并只回复口令；核对文件和回答。只读 agent 改为读一个文件、没有文件工具的只回复口令 |
@@ -157,7 +158,7 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 - **上下文文件**：工作目录的 `AGENTS.md` / `CLAUDE.md`，以及 CapySpark 目录的 `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`。
 - **MCP**：`mcp.json` 里的 stdio 和 HTTP 服务器，支持 OAuth 登录；工具可以直接提供、通过 `tool_search` 延迟加载或隐藏；可以按 agent 选用哪些服务器；stdio 服务器在沙箱里运行。
 
-- **知识库**（OKF 格式，`docs/okf-knowledge-design.md`）：在知识库页面新建、上传（Word、PowerPoint、Excel、PDF 转成参考资料）、编辑、校验；在 agent 或群组设置里只读挂载。系统提示词只列出名称和说明，agent 用 `knowledge_load` 加载，`knowledge_search` 查找，`knowledge_read` 阅读；信任等级、状态、是否过期由服务器算好。计算证明目前只能读，不运行。
+- **知识库**（OKF 格式，`docs/okf-knowledge-design.md`）：在知识库页面新建、上传（Word、PowerPoint、Excel、PDF 转成参考资料）、编辑、校验；在 agent 或群组设置里只读挂载。系统提示词只列出名称和说明，agent 用 `knowledge_load` 加载，`knowledge_search` 查找，`knowledge_read` 阅读；信任等级、状态、是否过期由服务器算好。`knowledge_compute` 运行计算证明（sqlite），服务器校验结果，工具卡片显示数值和“已证明/未证明”。
 
 ### 8. 多个 agent 一起工作
 

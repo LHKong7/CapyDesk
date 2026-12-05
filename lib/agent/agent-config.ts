@@ -52,9 +52,10 @@ export const BROWSER_TOOLS = [
 export const BROWSER_READ_TOOLS = ["browser_navigate", "browser_snapshot", "browser_scroll", "browser_screenshot", "browser_tabs"] as const;
 /**
  * CapySpark's knowledge tools (capyspark/modules/knowledge.ts): the knowledge
- * bases mounted on the agent; only agents with one mounted have them. All only read.
+ * bases mounted on the agent; only agents with one mounted have them. They only read
+ * (knowledge_compute runs a sanctioned, read-only query, and asks for approval).
  */
-export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge_read"] as const;
+export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge_read", "knowledge_compute"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",

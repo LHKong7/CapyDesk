@@ -237,6 +237,9 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "kb_save_concept":
     case "kb_verify":
     case "kb_set_review":
+    case "kb_compute":
+    case "kb_data_sources":
+    case "kb_set_data_source":
     case "kb_write_file":
     case "kb_upload":
     case "kb_make_dir":
@@ -434,7 +437,17 @@ function isConceptInput(value: unknown): boolean {
       && typeof source.resource === "string" && source.resource.length <= 4096 && optionalText(source.id, 200) && optionalText(source.title, 1000)
       && optionalText(source.author, 200) && optionalText(source.lastModified, 100)
       && (source.usageCount === undefined || (typeof source.usageCount === "number" && Number.isFinite(source.usageCount))))))
+    && (value.computation === undefined || isComputationInput(value.computation))
     && typeof value.body === "string";
+}
+
+function isComputationInput(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return typeof value.runtime === "string" && value.runtime.length <= 64 && optionalText(value.database, 4096)
+    && (value.attester === "builtin" || value.attester === "keep")
+    && Array.isArray(value.parameters) && value.parameters.length <= 64
+    && value.parameters.every((parameter) => isObject(parameter) && typeof parameter.name === "string" && parameter.name.length <= 100
+      && typeof parameter.type === "string" && parameter.type.length <= 64 && typeof parameter.required === "boolean");
 }
 
 function parseKnowledgeRequest(data: Record<string, unknown>): KnowledgeRequest | null {
@@ -475,6 +488,13 @@ function parseKnowledgeRequest(data: Record<string, unknown>): KnowledgeRequest 
         return base && isConceptInput(data.concept) && text("previousPath", 4096, true) && flag("leaveStub") && flag("create") && flag("verify");
       case "kb_verify":
         return base && text("path");
+      case "kb_compute":
+        return base && text("path") && (data.params === undefined || (isObject(data.params) && Object.keys(data.params).length <= 64
+          && Object.values(data.params).every((value) => value === null || ["string", "number", "boolean"].includes(typeof value))));
+      case "kb_data_sources":
+        return true;
+      case "kb_set_data_source":
+        return text("name", 64) && (data.path === null || text("path", 4096));
       case "kb_set_review":
         return base && text("path") && (data.staleAfter === null || (typeof data.staleAfter === "string" && data.staleAfter.length <= 64));
       case "kb_write_file":

@@ -79,7 +79,7 @@ export interface AgentTestHost {
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
   /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
   knowledge?: {
-    answer: (mounts: LaunchKnowledge[], request: KnowledgeToolRequest) => KnowledgeToolReply;
+    answer: (mounts: LaunchKnowledge[], request: KnowledgeToolRequest) => Promise<KnowledgeToolReply>;
     check: (id: string) => { concepts: number; errors: number; warnings: number; firstConcept?: string } | null;
   };
 }
@@ -788,6 +788,9 @@ export class AgentTest {
     if (has("knowledge_search")) {
       await this.scripted("tool:knowledge_search", "knowledge_search · 浏览知识库", [{ tool: "knowledge_search", args: { kb: base.id } }], ([end]) =>
         !end.isError && textOf(end.content).includes(base.name) ? pass("列出了知识库的根目录。") : fail(shorten(textOf(end.content), 200)));
+    }
+    if (has("knowledge_compute")) {
+      this.add("tool:knowledge_compute", "tools", "knowledge_compute · 运行计算", skip("只列出不运行：它会真的查询计算证明指向的数据库。"));
     }
     const first = this.host.knowledge?.check(base.id)?.firstConcept;
     if (has("knowledge_read")) {

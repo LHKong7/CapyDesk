@@ -1,7 +1,7 @@
 "use client";
 
-import { Download, FolderOpen, Library, Loader2, Plus, Trash2, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { Database, Download, FolderOpen, Library, Loader2, Plus, Trash2, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button, Field, inputClass, Modal } from "@/components/agents/agent-settings";
 import { toBase64 } from "@/components/chat/attachments";
@@ -33,6 +33,7 @@ export function KnowledgeDialog({ bases, identity, ticks, request, onClose }: {
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [editIdentity, setEditIdentity] = useState(false);
+  const [showSources, setShowSources] = useState(false);
   const zipInput = useRef<HTMLInputElement>(null);
 
   const run = async (task: () => Promise<void>) => {
@@ -119,6 +120,9 @@ export function KnowledgeDialog({ bases, identity, ticks, request, onClose }: {
           <Button disabled={busy} onClick={() => setCreating(true)}>
             <Plus className="size-3.5" /> 新建
           </Button>
+          <Button disabled={busy} onClick={() => setShowSources(!showSources)}>
+            <Database className="size-3.5" /> 数据源
+          </Button>
           <span className="ml-auto" />
           {busy && <Loader2 className="size-4 animate-spin text-zinc-400" />}
           <Button onClick={onClose}>关闭</Button>
@@ -141,6 +145,7 @@ export function KnowledgeDialog({ bases, identity, ticks, request, onClose }: {
       </div>
       {error && <p className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">{error}</p>}
       {notice && <p className="rounded-md border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">{notice}</p>}
+      {showSources && <DataSources request={request} />}
       {creating && (
         <div className="space-y-3 rounded-lg border border-sky-500/30 p-3">
           <Field label="名称">
@@ -200,5 +205,63 @@ export function KnowledgeDialog({ bases, identity, ticks, request, onClose }: {
         </ul>
       )}
     </Modal>
+  );
+}
+
+/** Databases computations name as `source:<name>` (sqlite files on this server). */
+function DataSources({ request }: { request: AgentsConnection["request"] }) {
+  const [sources, setSources] = useState<{ name: string; path: string }[] | null>(null);
+  const [sandbox, setSandbox] = useState(true);
+  const [name, setName] = useState("");
+  const [file, setFile] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    request<{ sources: { name: string; path: string }[]; sandbox: boolean }>({ type: "kb_data_sources" })
+      .then((result) => {
+        setSources(result.sources);
+        setSandbox(result.sandbox);
+      })
+      .catch((err: Error) => setError(err.message));
+  }, [request]);
+  const save = async (target: string, value: string | null) => {
+    setError(null);
+    try {
+      const result = await request<{ sources: { name: string; path: string }[] }>({ type: "kb_set_data_source", name: target, path: value });
+      setSources(result.sources);
+      if (value) {
+        setName("");
+        setFile("");
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return (
+    <div className="space-y-2 rounded-lg border border-white/10 p-3 text-xs">
+      <div className="font-medium text-zinc-300">数据源</div>
+      <p className="text-zinc-500">
+        计算证明用 <code>source:名称</code> 指向这里的 sqlite 数据库（服务器上的文件，只读打开）；也可以把数据库文件直接放进知识库，用 <code>/data/x.db</code> 指向它。
+        {!sandbox && " 这台服务器没有 bubblewrap 或 python3：知识库自带的校验代码不会运行，用 CapyDesk 校验代码的计算不受影响。"}
+      </p>
+      {sources === null ? <Loader2 className="size-4 animate-spin text-zinc-500" /> : sources.length === 0 ? <p className="text-zinc-500">还没有数据源。</p> : (
+        <ul className="space-y-1">
+          {sources.map((source) => (
+            <li key={source.name} className="flex items-center gap-2">
+              <code className="text-zinc-200">source:{source.name}</code>
+              <span className="min-w-0 flex-1 truncate font-mono text-zinc-500">{source.path}</span>
+              <button type="button" aria-label={`删除数据源 ${source.name}`} onClick={() => void save(source.name, null)} className="rounded p-1 text-zinc-400 hover:bg-red-500/10 hover:text-red-200">
+                <Trash2 className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap gap-1.5">
+        <input className={`${inputClass} w-32 font-mono text-xs`} placeholder="名称" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className={`${inputClass} min-w-48 flex-1 font-mono text-xs`} placeholder="/srv/data/sales.sqlite" value={file} onChange={(e) => setFile(e.target.value)} />
+        <Button disabled={!name.trim() || !file.trim()} onClick={() => void save(name.trim(), file.trim())}>添加</Button>
+      </div>
+      {error && <p className="text-red-300">{error}</p>}
+    </div>
   );
 }

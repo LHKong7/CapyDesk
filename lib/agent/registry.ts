@@ -708,6 +708,9 @@ export class AgentRegistry implements AgentHub {
       case "kb_save_concept":
       case "kb_verify":
       case "kb_set_review":
+      case "kb_compute":
+      case "kb_data_sources":
+      case "kb_set_data_source":
       case "kb_write_file":
       case "kb_upload":
       case "kb_make_dir":
@@ -1530,7 +1533,8 @@ export class AgentRegistry implements AgentHub {
         return this.activityRequest(agentId, request);
       case "kb_load":
       case "kb_search":
-      case "kb_read": {
+      case "kb_read":
+      case "kb_compute": {
         // Only the knowledge bases mounted on this agent (or instance) are read.
         const bridge = this.bridges.get(agentId);
         if (!bridge) return { ok: false, error: "unknown agent" };

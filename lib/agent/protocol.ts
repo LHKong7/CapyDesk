@@ -621,6 +621,12 @@ export type KnowledgeRequest =
   | { type: "kb_verify"; requestId: string; knowledgeId: string; path: string }
   /** Set a concept's review date (`stale_after`); null removes it. */
   | { type: "kb_set_review"; requestId: string; knowledgeId: string; path: string; staleAfter: string | null }
+  /** Run an Attested Computation (the user, from its page): reply a ComputeOutcome (lib/knowledge/compute.ts). */
+  | { type: "kb_compute"; requestId: string; knowledgeId: string; path: string; params?: Record<string, unknown> }
+  /** Data sources computations can name as `source:<name>`: reply `{ sources, sandbox }`. */
+  | { type: "kb_data_sources"; requestId: string }
+  /** Add or replace a data source (an absolute path to a sqlite file), or remove it (`path` null). */
+  | { type: "kb_set_data_source"; requestId: string; name: string; path: string | null }
   | { type: "kb_write_file"; requestId: string; knowledgeId: string; path: string; text: string }
   /** One file into folder `path` (base64). Documents become Reference concepts; `asReference`: plain Markdown and text too. */
   | { type: "kb_upload"; requestId: string; knowledgeId: string; path: string; name: string; data: string; asReference?: boolean }
@@ -635,7 +641,7 @@ export type KnowledgeRequest =
 
 export const KNOWLEDGE_REQUEST_TYPES = [
   "create_knowledge", "update_knowledge", "delete_knowledge", "import_knowledge", "export_knowledge", "set_knowledge_identity",
-  "kb_overview", "kb_validate", "kb_list_dir", "kb_concept", "kb_read_file", "kb_read_source", "kb_save_concept", "kb_verify", "kb_set_review", "kb_write_file",
+  "kb_overview", "kb_validate", "kb_list_dir", "kb_concept", "kb_read_file", "kb_read_source", "kb_save_concept", "kb_verify", "kb_set_review", "kb_compute", "kb_data_sources", "kb_set_data_source", "kb_write_file",
   "kb_upload", "kb_make_dir", "kb_move", "kb_delete_path", "kb_download", "kb_history", "kb_read_version", "kb_restore",
 ] as const satisfies readonly KnowledgeRequest["type"][];
 

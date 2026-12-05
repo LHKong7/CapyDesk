@@ -19,8 +19,20 @@ interface Draft {
   status: "stable" | "draft" | "deprecated";
   supersededBy: string;
   sources: { id: string; resource: string; title: string; author: string; lastModified: string; usageCount?: number }[];
+  /** For an Attested Computation. */
+  runtime: string;
+  database: string;
+  parameters: { name: string; type: string; required: boolean }[];
+  /** Use CapyDesk's attester; otherwise keep the file's `attester`. */
+  builtinAttester: boolean;
+  /** The file's `attester.resource`, shown when it isn't CapyDesk's. */
+  attesterFile: string;
   body: string;
 }
+
+const ATTESTED = "Attested Computation";
+const BUILTIN_ATTESTER = "/references/attesters/capydesk-sql.py";
+const COMPUTATION_TEMPLATE = "\n\n# Computation\n\n```sql\nSELECT SUM(amount) AS total\nFROM orders\nWHERE year = :year\n```\n";
 
 const text = (value: unknown) => (typeof value === "string" ? value : typeof value === "number" ? String(value) : "");
 
@@ -39,7 +51,16 @@ export function draftOf(detail: ConceptDetail): Draft {
       ...(typeof source.usage_count === "number" ? { usageCount: source.usage_count } : {}),
     }));
   const status = fm.status === "draft" || fm.status === "deprecated" ? fm.status : "stable";
+  const parameters = (Array.isArray(fm.parameters) ? fm.parameters : [])
+    .filter((parameter): parameter is Record<string, unknown> => typeof parameter === "object" && parameter !== null)
+    .map((parameter) => ({ name: text(parameter.name), type: text(parameter.type) || "string", required: parameter.required === true }));
+  const attesterFile = typeof fm.attester === "object" && fm.attester !== null ? text((fm.attester as Record<string, unknown>).resource) : "";
   return {
+    runtime: text(fm.runtime),
+    database: text(fm["x-capydesk-database"]),
+    parameters,
+    builtinAttester: !attesterFile || attesterFile === BUILTIN_ATTESTER,
+    attesterFile,
     path: detail.summary.path,
     type: detail.summary.type,
     title: text(fm.title),
@@ -64,6 +85,11 @@ export function newDraft(folder: string): Draft {
     status: "stable",
     supersededBy: "",
     sources: [],
+    runtime: "sqlite",
+    database: "",
+    parameters: [],
+    builtinAttester: true,
+    attesterFile: "",
     body: "",
   };
 }
@@ -89,6 +115,14 @@ function inputOf(draft: Draft): ConceptInput {
     status: draft.status,
     ...(draft.status === "deprecated" && draft.supersededBy.trim() ? { supersededBy: draft.supersededBy.trim() } : {}),
     sources,
+    ...(draft.type.trim() === ATTESTED ? {
+      computation: {
+        runtime: draft.runtime.trim(),
+        ...(draft.database.trim() ? { database: draft.database.trim() } : {}),
+        parameters: draft.parameters.filter((parameter) => parameter.name.trim()),
+        attester: draft.builtinAttester ? "builtin" as const : "keep" as const,
+      },
+    } : {}),
     body: draft.body,
   };
 }
@@ -146,7 +180,9 @@ export function ConceptEditor({ knowledgeId, initial, editing, types, identity, 
   const setSource = (index: number, patch: Partial<Draft["sources"][number]>) =>
     set({ sources: draft.sources.map((source, i) => (i === index ? { ...source, ...patch } : source)) });
   const moved = editing !== undefined && draft.path.trim().replace(/^\/+/, "") !== editing;
-  const typeChoices = [...new Set([...types, ...COMMON_TYPES])];
+  const typeChoices = [...new Set([...types, ...COMMON_TYPES, ATTESTED])];
+  const setParameter = (index: number, patch: Partial<Draft["parameters"][number]>) =>
+    set({ parameters: draft.parameters.map((parameter, i) => (i === index ? { ...parameter, ...patch } : parameter)) });
 
   const save = async (verify = false) => {
     setBusy(true);
@@ -236,6 +272,57 @@ export function ConceptEditor({ knowledgeId, initial, editing, types, identity, 
           </Button>
         </div>
       </Field>
+      {draft.type.trim() === ATTESTED && (
+        <div className="space-y-3 rounded-lg border border-violet-400/20 bg-violet-400/5 p-3">
+          <div className="text-xs font-medium text-violet-200">计算证明</div>
+          <p className="text-xs leading-relaxed text-zinc-400">
+            规定一个数字必须怎样算。计算本身写在正文的 <code># Computation</code> 一节的代码块里；agent 只能填下面声明的参数，由服务器运行并校验。
+            agent 不能修改这里的任何一项。
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="运行环境（runtime）">
+              <select className={inputClass} value={draft.runtime} onChange={(e) => set({ runtime: e.target.value })}>
+                <option value="sqlite">sqlite</option>
+                {draft.runtime && draft.runtime !== "sqlite" && <option value={draft.runtime}>{draft.runtime}（CapyDesk 不能运行）</option>}
+              </select>
+            </Field>
+            <Field label="数据库" hint="知识库里的文件（例如 /data/sales.db），或 source:名称（在知识库列表的“数据源”里设置）。">
+              <input className={`${inputClass} font-mono text-xs`} value={draft.database} onChange={(e) => set({ database: e.target.value })} placeholder="/data/sales.db" />
+            </Field>
+          </div>
+          <Field label="参数" hint="SQL 里用 :名称 引用，例如 WHERE year = :year。">
+            <div className="space-y-1.5">
+              {draft.parameters.map((parameter, index) => (
+                <div key={index} className="flex flex-wrap items-center gap-1.5">
+                  <input className={`${inputClass} w-36 font-mono text-xs`} placeholder="名称" value={parameter.name} onChange={(e) => setParameter(index, { name: e.target.value })} />
+                  <select className={`${inputClass} w-32 text-xs`} value={parameter.type} onChange={(e) => setParameter(index, { type: e.target.value })}>
+                    {["string", "integer", "number", "boolean", "date", "timestamp"].map((type) => <option key={type} value={type}>{type}</option>)}
+                  </select>
+                  <label className="flex items-center gap-1 text-xs text-zinc-300">
+                    <input type="checkbox" className="accent-sky-500" checked={parameter.required} onChange={(e) => setParameter(index, { required: e.target.checked })} /> 必填
+                  </label>
+                  <button type="button" aria-label="删除这个参数" onClick={() => set({ parameters: draft.parameters.filter((_, i) => i !== index) })} className="rounded p-1.5 text-zinc-400 hover:bg-red-500/10 hover:text-red-200">
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+              ))}
+              <Button onClick={() => set({ parameters: [...draft.parameters, { name: "", type: "integer", required: true }] })}>
+                <Plus className="size-3.5" /> 添加参数
+              </Button>
+            </div>
+          </Field>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-300">
+            <input type="checkbox" className="mt-0.5 accent-sky-500" checked={draft.builtinAttester} onChange={(e) => set({ builtinAttester: e.target.checked })} />
+            <span>
+              用 CapyDesk 的校验代码（推荐）：核对运行的就是这里规定的 SQL、参数一致、值取自结果。会放进知识库的 <code>{BUILTIN_ATTESTER}</code>。
+              {!draft.builtinAttester && draft.attesterFile && <span className="block text-zinc-500">现在用的是 {draft.attesterFile}：库里自带的代码只在沙箱里运行。</span>}
+            </span>
+          </label>
+          {!/^#{1,6}\s+computation\s*$/im.test(draft.body) && (
+            <Button onClick={() => set({ body: `${draft.body.replace(/\s+$/, "")}${COMPUTATION_TEMPLATE}` })}>在正文里加上 Computation 一节</Button>
+          )}
+        </div>
+      )}
       <Field label="正文（Markdown）" hint="链接其他概念用相对路径，例如 [订单表](../tables/orders.md)；常用的小节有 # Schema、# Examples。">
         <textarea className={`${inputClass} min-h-72 font-mono text-xs leading-relaxed`} value={draft.body} onChange={(e) => set({ body: e.target.value })} />
       </Field>

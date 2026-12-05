@@ -13,6 +13,7 @@ import {
   History,
   Loader2,
   Pencil,
+  Play,
   Plus,
   Settings2,
   ShieldCheck,
@@ -32,6 +33,7 @@ import type { ConceptDetail, ResolvedRef } from "@/lib/knowledge/bundle";
 import { KNOWLEDGE_LIMITS, type KnowledgeCounts, type KnowledgeInfo, type KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import { conceptId, resolveTarget, type TrustTier } from "@/lib/knowledge/okf";
 import type { Finding, ValidationReport } from "@/lib/knowledge/validate";
+import type { ComputeOutcome } from "@/lib/knowledge/compute";
 import type { FileContent, FileEntry } from "@/lib/workspace/files";
 import type { VersionInfo } from "@/lib/workspace/versions";
 import { KEEP_DAYS } from "@/lib/workspace/workspace-config";
@@ -354,7 +356,79 @@ function OpenView({ knowledgeId, path, request, onOpen, onEdit, onSource, onHist
       </div>
     );
   }
-  return <ConceptView detail={state.concept} actions={actions} onOpen={onOpen} />;
+  return (
+    <ConceptView
+      detail={state.concept}
+      actions={actions}
+      onOpen={onOpen}
+      runner={state.concept.computation ? <ComputeRunner knowledgeId={knowledgeId} detail={state.concept} request={request} /> : undefined}
+    />
+  );
+}
+
+/** Run an Attested Computation from its page, as an agent would: parameter values only. */
+function ComputeRunner({ knowledgeId, detail, request }: { knowledgeId: string; detail: Detail; request: AgentsConnection["request"] }) {
+  const parameters = detail.computation?.parameters ?? [];
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<ComputeOutcome | { error: string } | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setOutcome(null);
+    try {
+      const params = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim() !== ""));
+      setOutcome(await request<ComputeOutcome>({ type: "kb_compute", knowledgeId, path: detail.summary.path, params }));
+    } catch (err) {
+      setOutcome({ error: (err as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-2 border-t border-violet-400/20 pt-2">
+      <div className="flex flex-wrap items-end gap-2">
+        {parameters.map((parameter) => (
+          <label key={parameter.name} className="space-y-0.5">
+            <span className="block text-[11px] text-zinc-400">{parameter.name}（{parameter.type}{parameter.required ? "，必填" : ""}）</span>
+            <input
+              className={`${inputClass} w-40 py-1 font-mono text-xs`}
+              type={parameter.type === "date" ? "date" : "text"}
+              value={values[parameter.name] ?? ""}
+              onChange={(e) => setValues({ ...values, [parameter.name]: e.target.value })}
+            />
+          </label>
+        ))}
+        <Button primary disabled={busy} onClick={() => void run()}>{busy ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />} 运行</Button>
+      </div>
+      {outcome && ("concept" in outcome ? <ComputeResult outcome={outcome} /> : <p className="text-xs text-red-300">{outcome.error}</p>)}
+    </div>
+  );
+}
+
+function ComputeResult({ outcome }: { outcome: ComputeOutcome }) {
+  return (
+    <div className="space-y-1.5 text-xs">
+      {outcome.error ? (
+        <p className="text-red-300">{outcome.error}</p>
+      ) : (
+        <p className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-base text-zinc-100">{JSON.stringify(outcome.value)}</span>
+          {outcome.attested
+            ? <span className="rounded border border-emerald-400/30 bg-emerald-400/10 px-1.5 py-px text-emerald-200">已证明（{outcome.verdict?.attester === "builtin" ? "CapyDesk 的校验代码" : `沙箱里的 ${outcome.verdict?.file}`}）</span>
+            : <span className="rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-px text-amber-200">未证明：{outcome.notAttested}</span>}
+        </p>
+      )}
+      {outcome.receipt && <p className="text-zinc-500">运行 {outcome.receipt.run_id} · {outcome.receipt.database} · {formatWhen(outcome.receipt.ran_at)} · {outcome.receipt.row_count} 行</p>}
+      {outcome.columns && outcome.columns.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="text-left font-mono text-[11px]">
+            <thead><tr>{outcome.columns.map((column) => <th key={column} className="border-b border-white/10 px-2 py-1 text-zinc-400">{column}</th>)}</tr></thead>
+            <tbody>{(outcome.rows ?? []).map((row, index) => <tr key={index}>{row.map((cell, i) => <td key={i} className="px-2 py-0.5 text-zinc-300">{cell === null ? "" : String(cell)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function refLabel(ref: ResolvedRef | undefined, onOpen: (path: string) => void): ReactNode {
@@ -393,7 +467,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** A concept: its type, trust tier, status, freshness, sources, links and computation, then its text. */
-function ConceptView({ detail, actions, onOpen }: { detail: Detail; actions: ReactNode; onOpen: (path: string) => void }) {
+function ConceptView({ detail, actions, onOpen, runner }: { detail: Detail; actions: ReactNode; onOpen: (path: string) => void; runner?: ReactNode }) {
   const { summary, trust, freshness } = detail;
   const current = trust.events.filter((event) => event.current);
   const earlier = trust.events.filter((event) => !event.current);
@@ -487,7 +561,8 @@ function ConceptView({ detail, actions, onOpen }: { detail: Detail; actions: Rea
           <Row label="参数">{detail.computation.parameters.length ? detail.computation.parameters.map((parameter) => `${parameter.name}: ${parameter.type}${parameter.required ? "（必填）" : ""}`).join("、") : "无"}</Row>
           <Row label="计算">{detail.computation.location === "file" ? refLabel(detail.computation.file, onOpen) : detail.computation.location === "inline" ? "正文 Computation 一节的代码块" : <span className="text-amber-300">没有，无法证明</span>}</Row>
           <Row label="校验代码">{detail.computation.attester ? refLabel(detail.computation.attester, onOpen) : <span className="text-amber-300">没有，结果不能显示为“已证明”</span>}</Row>
-          <p className="text-zinc-500">agent 目前只能读它，不会运行；运行和证明计算会在后续版本提供。</p>
+          {detail.computation.runtime !== "sqlite" && <p className="text-amber-200">CapyDesk 只能运行 sqlite 的计算；这个计算 agent 只能读，不能运行。</p>}
+          {runner}
         </section>
       )}
       {detail.findings.length > 0 && <FindingList findings={detail.findings} />}

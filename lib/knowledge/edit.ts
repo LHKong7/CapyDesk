@@ -17,6 +17,8 @@ import type { ConceptInput, SourceInput } from "./knowledge-config";
 import { asList, asText, isRecord, OKF_VERSION, parseMarkdown, type ParsedMarkdown } from "./okf";
 
 const PARSE_OPTIONS = { version: "1.2", schema: "core" } as const;
+/** Where the concept form puts CapyDesk's attester (lib/knowledge/compute.ts BUILTIN_ATTESTER_PATH). */
+const BUILTIN_ATTESTER = "references/attesters/capydesk-sql.py";
 const STRINGIFY_OPTIONS = { lineWidth: 0, minContentWidth: 0 } as const;
 
 function quoted(value: string): Scalar {
@@ -81,7 +83,7 @@ const clean = (value: string | undefined) => {
 /** The form's values in a comparable shape, from the form or from a file's frontmatter. */
 function formValues(input: {
   type?: unknown; title?: unknown; description?: unknown; resource?: unknown; tags?: unknown;
-  status?: unknown; supersededBy?: unknown; sources?: unknown; body: string;
+  status?: unknown; supersededBy?: unknown; sources?: unknown; body: string; computation?: unknown;
 }) {
   return JSON.stringify({
     type: asText(input.type)?.trim() ?? "",
@@ -96,6 +98,7 @@ function formValues(input: {
       asText(source.usage_count ?? source.usageCount) ?? "", asText(source.last_modified ?? source.lastModified) ?? "",
     ]),
     body: input.body.replace(/\s+$/g, "").replace(/^\n+/, ""),
+    computation: input.computation ?? null,
   });
 }
 
@@ -118,14 +121,33 @@ export function writeConcept(input: ConceptInput, existing: string | null, gener
   }
   const before = parsed?.frontmatter ?? null;
   const status = input.status ?? "stable";
+  const computationOf = (fm: Record<string, unknown> | null, form?: ConceptInput["computation"]) => {
+    if (form) {
+      return {
+        runtime: form.runtime.trim(),
+        database: form.database?.trim() || "",
+        parameters: form.parameters.filter((parameter) => parameter.name.trim()).map((parameter) => [parameter.name.trim(), parameter.type.trim(), parameter.required]),
+        attester: form.attester === "builtin" ? `/${BUILTIN_ATTESTER}` : asText(isRecord(fm?.attester) ? fm?.attester.resource : undefined) ?? "",
+      };
+    }
+    if (!fm || fm.runtime === undefined) return null;
+    return {
+      runtime: asText(fm.runtime) ?? "",
+      database: asText(fm["x-capydesk-database"]) ?? "",
+      parameters: asList(fm.parameters).filter(isRecord).map((parameter) => [asText(parameter.name) ?? "", asText(parameter.type) ?? "", parameter.required === true]),
+      attester: asText(isRecord(fm.attester) ? fm.attester.resource : undefined) ?? "",
+    };
+  };
   const after = {
     type: input.type, title: input.title, description: input.description, resource: input.resource, tags: input.tags,
     status, supersededBy: status === "deprecated" ? input.supersededBy : undefined, sources: input.sources?.map((source) => ({ ...source })), body: input.body,
+    computation: input.computation ? computationOf(before, input.computation) : computationOf(before),
   };
   const previous = before ? {
     ...before,
     supersededBy: before.status === "deprecated" ? before.superseded_by : undefined,
     body: parsed!.body,
+    computation: computationOf(before),
   } : null;
   const changed = previous === null || formValues(after) !== formValues(previous);
 
@@ -154,11 +176,40 @@ export function writeConcept(input: ConceptInput, existing: string | null, gener
       doc.delete("sources");
     }
   }
+  if (input.computation) {
+    const computation = input.computation;
+    doc.set("runtime", textNode(doc, computation.runtime.trim()));
+    const parameters = computation.parameters.filter((parameter) => parameter.name.trim());
+    if (parameters.length) {
+      const seq = new YAMLSeq();
+      for (const parameter of parameters) {
+        const map = new YAMLMap();
+        map.set("name", textNode(doc, parameter.name.trim()));
+        map.set("type", textNode(doc, parameter.type.trim()));
+        map.set("required", parameter.required);
+        map.flow = true;
+        seq.add(map);
+      }
+      doc.set("parameters", seq);
+    } else {
+      doc.delete("parameters");
+    }
+    setOrDelete(doc, "x-capydesk-database", clean(computation.database) && textNode(doc, clean(computation.database)!));
+    if (computation.attester === "builtin") {
+      const map = new YAMLMap();
+      map.set("resource", `/${BUILTIN_ATTESTER}`);
+      map.flow = true;
+      doc.set("attester", map);
+    }
+  }
   if (order) {
     // A new file: the usual order.
     const map = doc.contents as YAMLMap;
     const rank = (key: unknown) => {
-      const index = ["type", "title", "description", "resource", "tags", "status", "superseded_by", "generated", "verified", "stale_after", "sources"].indexOf(String((key as Scalar)?.value ?? key));
+      const index = [
+        "type", "title", "description", "resource", "tags", "status", "superseded_by", "runtime", "parameters", "x-capydesk-database", "attester",
+        "generated", "verified", "stale_after", "sources",
+      ].indexOf(String((key as Scalar)?.value ?? key));
       return index < 0 ? 99 : index;
     };
     map.items.sort((a, b) => rank(a.key) - rank(b.key));
