@@ -7,15 +7,43 @@
  *
  * The server answers the tools (`server` requests, lib/knowledge/tools.ts):
  * trust tiers, status and freshness are computed there, by code, and it only
- * reads the knowledge bases mounted on this agent. They are read-only here:
- * the boundary and the sandbox treat them as read-only folders.
+ * reads the knowledge bases mounted on this agent.
+ *
+ * A base mounted `write` is writable for the file tools (shell commands still
+ * see it read-only), through the write guard here (docs/okf-knowledge-design.md,
+ * "agent 写入"): before a write or edit lands in it, the change is refused when
+ * it adds, changes or removes verifications, names a human as the author,
+ * changes an existing concept's review date, writes or changes an Attested
+ * Computation or a file one depends on, puts frontmatter in index.md (below
+ * the root) or log.md, or changes the root index.md's frontmatter; a file must
+ * have been read before it is overwritten. After it lands, a change of content
+ * makes the agent the author (`generated`), the file is checked (OKF's codes),
+ * and the server indexes, logs and versions it (`kb_changed`).
  */
 import fs from "node:fs";
 import path from "node:path";
 
 import type { KnowledgeToolReply, KnowledgeToolRequest } from "../../lib/agent/approval-shared";
+import { BundleIndexer } from "../../lib/knowledge/bundle";
+import { canonicalJson, conceptHash } from "../../lib/knowledge/confirm";
+import { setGenerated } from "../../lib/knowledge/edit";
 import type { LaunchKnowledge } from "../../lib/knowledge/knowledge-config";
-import { parseMarkdown } from "../../lib/knowledge/okf";
+import {
+  ATTESTED_COMPUTATION,
+  asText,
+  basenameOf,
+  conceptType,
+  dirnameOf,
+  isHumanActor,
+  isRecord,
+  locateComputation,
+  parseMarkdown,
+  scanBody,
+  type ParsedMarkdown,
+} from "../../lib/knowledge/okf";
+import { validateBundle } from "../../lib/knowledge/validate";
+import { isWithin, realpathDeep, resolveToolPath } from "../../lib/workspace/paths";
+import { applyEditsToNormalizedContent, normalizeToLF, splitBom, type EditInput } from "../tools/edit-diff";
 import { selectTools } from "../tools/select";
 import type { ToolDef, ToolResult } from "../tools/types";
 import type { CapySparkModule, ModuleContext } from "./types";
@@ -45,7 +73,7 @@ export function knowledgeGuide(bases: LaunchKnowledge[]): string | null {
   ];
   for (const base of bases) {
     const meta = mountedMeta(base);
-    lines.push(`  <knowledge id="${escapeXml(base.id)}" access="read">`);
+    lines.push(`  <knowledge id="${escapeXml(base.id)}" access="${base.access === "write" ? "write" : "read"}">`);
     lines.push(`    <title>${escapeXml(meta.title)}</title>`);
     if (meta.description) lines.push(`    <description>${escapeXml(meta.description)}</description>`);
     lines.push("  </knowledge>");
@@ -56,6 +84,74 @@ export function knowledgeGuide(bases: LaunchKnowledge[]): string | null {
 
 const clean = <T extends Record<string, unknown>>(record: T): T =>
   Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined && value !== "")) as T;
+
+/** Tools that write files; the guard looks at those landing in a knowledge base. */
+const WRITING_TOOLS = new Set(["write", "edit", "create_document", "edit_document", "edit_spreadsheet"]);
+/** The parts of an Attested Computation only people set (besides its code). */
+const COMPUTATION_FIELDS = ["runtime", "parameters", "computation", "executor", "attester", "x-capydesk-database"];
+
+const same = (a: unknown, b: unknown) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
+
+/** The content a concept's authorship follows: everything but `generated` and who it names. */
+function contentOf(parsed: ParsedMarkdown): string {
+  const fm = { ...(parsed.frontmatter ?? {}) };
+  delete fm.generated;
+  delete fm["x-capydesk-agent"];
+  return conceptHash(fm, parsed.body);
+}
+
+function computationCode(parsed: ParsedMarkdown): string | null {
+  const location = locateComputation(parsed.frontmatter ?? {}, scanBody(parsed.body));
+  return location.kind === "inline" ? location.code : null;
+}
+
+/**
+ * Why an agent may not make this change to a Markdown file of a knowledge
+ * base (`before` null: a new file), or null when it may.
+ */
+export function guardMarkdown(bundlePath: string, before: string | null, after: string): string | null {
+  const name = basenameOf(bundlePath).toLowerCase();
+  const parsedBefore = before === null ? null : parseMarkdown(before);
+  const parsed = parseMarkdown(after);
+  if (name === "log.md" || (name === "index.md" && dirnameOf(bundlePath) !== "")) {
+    return parsed.state === "absent" ? null : `${bundlePath} has no frontmatter in OKF (§8, §9); write it without one.`;
+  }
+  if (name === "index.md") {
+    if (parsedBefore?.state === "ok" && (parsed.state !== "ok" || !same(parsedBefore.frontmatter, parsed.frontmatter))) {
+      return "Don't change the root index.md's frontmatter: the knowledge base's name, description and version are set in CapyDesk.";
+    }
+    return null;
+  }
+  if (parsed.state === "invalid" || parsed.state === "duplicate") return `The frontmatter would not parse (${parsed.error?.message}); fix it before writing.`;
+  const after_ = parsed.state === "ok" ? parsed.frontmatter : null;
+  const before_ = parsedBefore?.state === "ok" ? parsedBefore.frontmatter : null;
+  if (!after_) return before_ && conceptType(parsedBefore!) ? "Keep the concept's frontmatter; don't remove it." : null;
+  if (!same(before_?.verified, after_.verified)) {
+    return "Verifications (verified) are made by people in CapyDesk (确认无误); don't add, change or remove them.";
+  }
+  const author = asText(isRecord(after_.generated) ? after_.generated.by : undefined);
+  if (author && isHumanActor(author) && !same(before_?.generated, after_.generated)) {
+    return "generated.by can't name a person (human:): CapyDesk records you as the author.";
+  }
+  if (before_ && parsedBefore && conceptType(parsedBefore) && !same(before_.stale_after, after_.stale_after)) {
+    return "Review dates (stale_after) of existing concepts are set by people; leave it as it is.";
+  }
+  const was = before_?.type === ATTESTED_COMPUTATION;
+  const is = after_.type === ATTESTED_COMPUTATION;
+  if (is && !was) {
+    return "Attested Computations are written by people: the computation must come from a sanctioned source. Describe the metric without one, and tell the user.";
+  }
+  if (was && !is) return "Don't change an Attested Computation's type.";
+  if (was) {
+    for (const key of COMPUTATION_FIELDS) {
+      if (!same(before_?.[key], after_[key])) return `An Attested Computation's ${key} is set by people; you may change its description and text, not how it is computed.`;
+    }
+    if (computationCode(parsedBefore!) !== computationCode(parsed)) {
+      return "An Attested Computation's code (its Computation section) is set by people; you may change its description and text, not how it is computed.";
+    }
+  }
+  return null;
+}
 
 export function knowledgeModule(context: ModuleContext): CapySparkModule | null {
   const bases = context.config.knowledge ?? [];
@@ -156,8 +252,125 @@ export function knowledgeModule(context: ModuleContext): CapySparkModule | null 
   };
 
   const tools = [loadTool, searchTool, readTool, computeTool];
+
+  // ---- the write guard -----------------------------------------------------
+  const mounts = bases.map((base) => {
+    let root = base.path;
+    try {
+      root = fs.realpathSync(base.path);
+    } catch {
+      /* not there: nothing lands in it */
+    }
+    return { base, root };
+  });
+  const indexer = new BundleIndexer();
+  /** Files of knowledge bases this agent read, with their modification time then. */
+  const reads = new Map<string, number>();
+  /** Writes let through, waiting for their result: the file's text before. */
+  const pending = new Map<string, { mount: (typeof mounts)[number]; file: string; bundlePath: string; before: string | null }>();
+
+  const locate = (file: string) => {
+    for (const mount of mounts) {
+      if (isWithin(mount.root, file)) return { mount, bundlePath: path.relative(mount.root, file).split(path.sep).join("/") };
+    }
+    return null;
+  };
+  const target = (value: unknown) => (typeof value === "string" && value ? realpathDeep(resolveToolPath(value, context.config.cwd)) : null);
+  const mtime = (file: string) => {
+    try {
+      return fs.statSync(file).mtimeMs;
+    } catch {
+      return null;
+    }
+  };
+
+  function check(tool: string, args: Record<string, unknown>, mount: (typeof mounts)[number], file: string, bundlePath: string): { reason: string } | { before: string | null } | null {
+    // Files an Attested Computation depends on are its computation: people set them.
+    const index = indexer.index(mount.root);
+    const owner = index.concepts.find((concept) => concept.depends.includes(bundlePath));
+    if (owner) return { reason: `${bundlePath} is part of the Attested Computation ${owner.id}; only people change it.` };
+    const exists = fs.existsSync(file);
+    const before = exists && bundlePath.toLowerCase().endsWith(".md") ? fs.readFileSync(file, "utf8") : null;
+    if (tool === "write" && exists && reads.get(file) !== mtime(file)) {
+      return { reason: `Read ${bundlePath} first (read or knowledge_read): ${reads.has(file) ? "it changed since you read it" : "you haven't read it"}, and writing would overwrite it whole.` };
+    }
+    if (!bundlePath.toLowerCase().endsWith(".md")) return { before: null };
+    let after: string;
+    if (tool === "write") {
+      if (typeof args.content !== "string") return null;
+      after = args.content;
+    } else if (tool === "edit") {
+      if (before === null || !Array.isArray(args.edits)) return null;
+      try {
+        after = applyEditsToNormalizedContent(normalizeToLF(splitBom(before).text), args.edits as EditInput[], bundlePath).newContent;
+      } catch {
+        return null; // the edit tool reports why it doesn't apply
+      }
+    } else {
+      return { before };
+    }
+    const reason = guardMarkdown(bundlePath, before, after);
+    return reason ? { reason } : { before };
+  }
+
+  async function landed(entry: NonNullable<ReturnType<typeof pending.get>>): Promise<string[]> {
+    const notes: string[] = [];
+    const { mount, file, bundlePath } = entry;
+    if (bundlePath.toLowerCase().endsWith(".md") && fs.existsSync(file)) {
+      let text = fs.readFileSync(file, "utf8");
+      const parsed = parseMarkdown(text);
+      const previous = entry.before === null ? null : parseMarkdown(entry.before);
+      if (conceptType(parsed) && (!previous || previous.state !== "ok" || contentOf(previous) !== contentOf(parsed))) {
+        text = setGenerated(text, `capydesk/${context.config.model?.id ?? "agent"}`, new Date(), { "x-capydesk-agent": context.config.agent.name });
+        fs.writeFileSync(file, text);
+        notes.push("CapyDesk recorded you as the author of this change (generated); earlier verifications no longer count until a person confirms it again.");
+      }
+      const findings = validateBundle(mount.root, Date.now(), { only: new Set([bundlePath]) }).findings.filter((finding) => finding.level !== "info");
+      if (findings.length) notes.push(`OKF check of ${bundlePath}:\n${findings.map((finding) => `- ${finding.level} ${finding.code}${finding.line ? ` (line ${finding.line})` : ""}: ${finding.message}`).join("\n")}`);
+    }
+    const now = mtime(file);
+    if (now !== null) reads.set(file, now);
+    await context.host.server({ op: "kb_changed", kb: mount.base.id, paths: [bundlePath] }, { ok: true, text: "" }).catch(() => {});
+    return notes;
+  }
+
   return {
     name: "knowledge",
+    onSessionStart() {
+      pending.clear();
+    },
+    async beforeToolCall(call) {
+      if (!WRITING_TOOLS.has(call.tool.name)) return undefined;
+      const file = target(call.args.path);
+      const found = file ? locate(file) : null;
+      // Not a knowledge base, or one it only reads (the boundary refuses the write).
+      if (!file || !found || found.mount.base.access !== "write") return undefined;
+      const verdict = check(call.tool.name, call.args, found.mount, file, found.bundlePath);
+      if (verdict && "reason" in verdict) return { block: true, reason: verdict.reason };
+      pending.set(call.toolCall.id, { mount: found.mount, file, bundlePath: found.bundlePath, before: verdict?.before ?? null });
+      return undefined;
+    },
+    async afterToolCall(call, result, isError) {
+      // Reads of knowledge base files: what "read it first" checks.
+      if (!isError && (call.tool.name === "read" || call.tool.name === "knowledge_read")) {
+        let file: string | null = null;
+        if (call.tool.name === "read") file = target(call.args.path);
+        else {
+          const details = result.details as { kb?: string; concept?: string } | undefined;
+          const mount = mounts.find((item) => item.base.id === details?.kb);
+          if (mount && details?.concept) file = path.join(mount.root, ...`${details.concept}.md`.split("/"));
+        }
+        const time = file && locate(file) ? mtime(file) : null;
+        if (file && time !== null) reads.set(file, time);
+        return undefined;
+      }
+      const entry = pending.get(call.toolCall.id);
+      if (!entry) return undefined;
+      pending.delete(call.toolCall.id);
+      if (isError) return undefined;
+      const notes = await landed(entry);
+      return notes.length ? { content: [...result.content, { type: "text" as const, text: notes.join("\n\n") }] } : undefined;
+    },
     tools: () => tools,
     // Listed only for an agent that has the tool to load them.
     promptSections: () => ({

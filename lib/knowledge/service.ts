@@ -130,7 +130,7 @@ export class KnowledgeService {
    * The user changed files: regenerate index.md files and add to log.md (when
    * the base does that), keep a version, tell the tabs.
    */
-  private async changed(id: string, paths: string[], label: string, log: string[] = []): Promise<string[]> {
+  private async changed(id: string, paths: string[], label: string, log: string[] = [], by: { author: string; kind: "user" | "run" } = { author: USER, kind: "user" }): Promise<string[]> {
     const settings = this.store.settings(id);
     const all = new Set(paths);
     if (settings.autoIndex) {
@@ -147,7 +147,7 @@ export class KnowledgeService {
     const files = [...all];
     const scope = this.versionScope(id);
     if (scope) {
-      await this.versions.snapshot(scope, files, { author: USER, message: label, kind: "user" })
+      await this.versions.snapshot(scope, files, { author: by.author, message: label, kind: by.kind })
         .catch((error) => this.log(`could not record a version of knowledge base ${id}: ${error.message}`));
     }
     this.broadcast({ type: "knowledge_changed", knowledgeId: id, paths: files });
@@ -347,6 +347,24 @@ export class KnowledgeService {
         return { version };
       }
     }
+  }
+
+  /**
+   * An agent changed files of a base it maintains (its write guard let them
+   * through): regenerate index.md files, log it and keep a version under the agent's name.
+   */
+  async agentChanged(id: string, paths: string[], author: string): Promise<string[]> {
+    const files = paths.map((value) => {
+      try {
+        return bundlePathOf(value);
+      } catch {
+        return null;
+      }
+    }).filter((file): file is string => !!file);
+    if (!files.length) return [];
+    const index = this.index(id);
+    const log = files.map((file) => (index.byPath.has(file) ? `**Update**: ${this.logLink(id, file)} (${author})` : `**Update**: \`${file}\` (${author})`));
+    return this.changed(id, files, `${author} 修改了 ${files.join("、")}`, log, { author, kind: "run" });
   }
 
   /** Delete a base (the registry has already taken it off every agent and group). */

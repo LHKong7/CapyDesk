@@ -154,6 +154,8 @@ export interface ConceptSummary {
   staleAfterMalformed: boolean;
   /** An Attested Computation. */
   computation: boolean;
+  /** For an Attested Computation: the files its computation, executor and attester point to (bundle paths). */
+  depends: string[];
   size: number;
   mtime: number;
 }
@@ -169,7 +171,7 @@ export interface TrustPolicy {
 /** Without a ledger: the specification's reading. */
 export const DECLARED_TRUST: TrustPolicy = { trustDeclared: true, confirmed: () => false };
 
-type StaticSummary = Omit<ConceptSummary, "tier" | "declaredTier" | "confirmedHere" | "hash">;
+type StaticSummary = Omit<ConceptSummary, "tier" | "declaredTier" | "confirmedHere" | "hash" | "depends">;
 
 interface CachedFile {
   size: number;
@@ -316,7 +318,7 @@ export class BundleIndexer {
           hash: files.has(file) ? this.fileHashes.hash(bundleFile(root, file)) : null,
         })));
         const applied = applyTrustPolicy(trust, bundlePath, hash, policy);
-        concepts.push({ ...summary, tier: applied.tier, declaredTier: applied.declaredTier, confirmedHere: applied.confirmedHere, hash });
+        concepts.push({ ...summary, tier: applied.tier, declaredTier: applied.declaredTier, confirmedHere: applied.confirmedHere, hash, depends });
         links.set(bundlePath, cached.concept.links);
       }
       else if (stat.size > BUNDLE_LIMITS.conceptBytes) notConcepts.push({ path: bundlePath, reason: "too-large" });

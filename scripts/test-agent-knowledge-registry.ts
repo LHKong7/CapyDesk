@@ -48,11 +48,13 @@ function setup(t: TestContext) {
   return { dir, registry, client, messages, call, lastList };
 }
 
-test("profiles: knowledge bases mount read-only; the default agent can never maintain one", () => {
+test("profiles: knowledge bases mount read-only, or writable with a boundary; never writable for the default agent", () => {
   const profile = normalizeProfile({ name: "a", knowledge: [{ id: "finance" }, { id: "ops", access: "read" }, { id: "finance" }] }, "agent-a");
   assert.deepEqual(profile.knowledge, [{ id: "finance", access: "read" }, { id: "ops", access: "read" }]);
   assert.throws(() => normalizeProfile({ name: "默认", knowledge: [{ id: "finance", access: "write" }] }, "main"), /默认 agent 只能只读挂载知识库/);
-  assert.throws(() => normalizeProfile({ name: "a", boundary: "confirm", knowledge: [{ id: "finance", access: "write" }] }, "agent-a"), /只能只读挂载/);
+  assert.throws(() => normalizeProfile({ name: "默认", boundary: "confirm", knowledge: [{ id: "finance", access: "write" }] }, "main"), /默认 agent 只能只读挂载知识库/);
+  assert.throws(() => normalizeProfile({ name: "a", knowledge: [{ id: "finance", access: "write" }] }, "agent-a"), /先给它打开工作区边界/);
+  assert.deepEqual(normalizeProfile({ name: "a", boundary: "confirm", knowledge: [{ id: "finance", access: "write" }] }, "agent-a").knowledge, [{ id: "finance", access: "write" }]);
   assert.throws(() => normalizeProfile({ name: "a", knowledge: [{ id: "Not Valid" }] }, "agent-a"), /知识库/);
   assert.equal(normalizeProfile({ name: "a", knowledge: [] }, "agent-a").knowledge, undefined);
   const before: AgentProfile = { id: "a", name: "a" };
@@ -251,4 +253,26 @@ test("knowledge tools: load, search and read the mounted bases, with signals com
   assert.match((await ask("agent-a", { op: "kb_load", kb: "unmounted" }) as { error: string }).error, /not mounted for you\. Mounted: .*Acme Retail/);
   assert.match((await ask("agent-b", { op: "kb_load", kb: id }) as { error: string }).error, /not mounted for you\. Mounted: none/);
   assert.match((await ask("agent-b", { op: "kb_search", query: "revenue" }) as { error: string }).error, /No knowledge bases are mounted for you/);
+});
+
+test("agents that maintain a base: their changes are indexed, logged and versioned under their name", async (t) => {
+  const { registry, call } = setup(t);
+  await call({ type: "set_knowledge_identity", identity: "human:tester" });
+  await call({ type: "create_knowledge", name: "Finance" });
+  await registry.handle({ type: "update_agent", agentId: "agent-a", profile: { name: "研究员", desktop: { mode: "none" }, boundary: "confirm", knowledge: [{ id: "finance", access: "write" }] } }, undefined);
+  await registry.handle({ type: "update_agent", agentId: "agent-b", profile: { name: "开发者", desktop: { mode: "none" }, knowledge: [{ id: "finance", access: "read" }] } }, undefined);
+  const launch = (id: string) => (registry as unknown as { launchKnowledge(p: AgentProfile): LaunchKnowledge[] }).launchKnowledge(registry.get(id)!.profile);
+  assert.equal(launch("agent-a")[0].access, "write");
+  assert.equal(launch("agent-b")[0].access, "read");
+  const root = registry.knowledge.store.root("finance");
+  fs.mkdirSync(path.join(root, "metrics"), { recursive: true });
+  fs.writeFileSync(path.join(root, "metrics", "revenue.md"), "---\ntype: Metric\ntitle: Revenue\n---\nSum.\n");
+  const ask = (agentId: string, request: unknown) =>
+    (registry as unknown as { serverRequest(id: string, r: unknown): Promise<{ ok: boolean; error?: string }> }).serverRequest(agentId, request);
+  assert.match((await ask("agent-b", { op: "kb_changed", kb: "finance", paths: ["metrics/revenue.md"] })).error ?? "", /not mounted for you to maintain/);
+  assert.equal((await ask("agent-a", { op: "kb_changed", kb: "finance", paths: ["metrics/revenue.md", "../escape.md"] })).ok, true);
+  assert.match(fs.readFileSync(path.join(root, "log.md"), "utf8"), /\*\*Update\*\*: \[Revenue\]\(metrics\/revenue\.md\) \(研究员\)/);
+  assert.match(fs.readFileSync(path.join(root, "metrics", "index.md"), "utf8"), /\[Revenue\]\(revenue\.md\)/);
+  const history = await call<{ versions: { author: string; kind: string }[] }>({ type: "kb_history", knowledgeId: "finance", path: "metrics/revenue.md" });
+  if (history.versions.length) assert.deepEqual([history.versions[0].author, history.versions[0].kind], ["研究员", "run"]);
 });

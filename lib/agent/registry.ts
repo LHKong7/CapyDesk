@@ -496,13 +496,13 @@ export class AgentRegistry implements AgentHub {
     return next;
   }
 
-  /** The knowledge bases an agent's process starts with: those it mounts that exist, read-only. */
+  /** The knowledge bases an agent's process starts with: those it mounts that exist. */
   private launchKnowledge(profile: AgentProfile): LaunchKnowledge[] {
     const bases: LaunchKnowledge[] = [];
     for (const grant of profile.knowledge ?? []) {
       if (!this.knowledge.has(grant.id)) continue;
       try {
-        bases.push({ id: grant.id, name: this.knowledge.store.info(grant.id).name, path: this.knowledge.store.root(grant.id), access: "read" });
+        bases.push({ id: grant.id, name: this.knowledge.store.info(grant.id).name, path: this.knowledge.store.root(grant.id), access: grant.access });
       } catch (error) {
         this.log(`knowledge base ${grant.id} of ${profile.id} is not available: ${(error as Error).message}`);
       }
@@ -1531,6 +1531,14 @@ export class AgentRegistry implements AgentHub {
       case "files_changed":
       case "check_write":
         return this.activityRequest(agentId, request);
+      case "kb_changed": {
+        // Only a base this agent maintains; the paths are re-checked by the service.
+        const bridge = this.bridges.get(agentId);
+        const mount = bridge ? this.launchKnowledge(bridge.profile).find((base) => base.id === request.kb && base.access === "write") : undefined;
+        if (!mount) return { ok: false, error: "This knowledge base is not mounted for you to maintain." };
+        const files = await this.knowledge.agentChanged(mount.id, request.paths.slice(0, 200), actorName(this.actor(agentId)));
+        return { ok: true, text: files.join("\n") };
+      }
       case "kb_load":
       case "kb_search":
       case "kb_read":

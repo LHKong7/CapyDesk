@@ -532,7 +532,8 @@ export class AgentTest {
       // A dedicated agent's test uses the agent's own desktop.
       prepareDesktop: (current) => this.host.prepareDesktop({ ...current, id: profile.id }),
       launchWorkspaces: () => this.workspaces,
-      launchKnowledge: () => this.input.knowledge ?? [],
+      // The test reads the agent's knowledge bases and never changes them.
+      launchKnowledge: () => (this.input.knowledge ?? []).map((base) => ({ ...base, access: "read" as const })),
       gateway: this.host.gateway,
       selfTest: true,
       // The scripted test model costs nothing; the agent's own model does.

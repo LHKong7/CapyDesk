@@ -76,7 +76,9 @@ export type KnowledgeToolRequest =
   | { op: "kb_search"; kb?: string; query?: string; type?: string; tag?: string; dir?: string; filter?: string; offset?: number; limit?: number }
   | { op: "kb_read"; kb: string; concept: string; offset?: number; limit?: number }
   /** Run an Attested Computation with these parameter values; the server attests the run. */
-  | { op: "kb_compute"; kb: string; concept: string; params?: Record<string, unknown> };
+  | { op: "kb_compute"; kb: string; concept: string; params?: Record<string, unknown> }
+  /** The agent changed files of a knowledge base it maintains (bundle paths): index, log and version them. */
+  | { op: "kb_changed"; kb: string; paths: string[] };
 
 /** The text the model reads, and what the tool card shows. */
 export type KnowledgeToolReply = { ok: true; text: string; details?: Record<string, unknown> } | { ok: false; error: string };
