@@ -29,6 +29,7 @@ import { isEntryName, workspaceRelativePath } from "../workspace/workspace-confi
 import { bundleFile, walkBundle, type BundleIndex } from "./bundle";
 import { addVerification, appendLog, renderIndex, replaceIndexBody, setStaleAfter, writeBundleMeta, writeConcept, type IndexEntry } from "./edit";
 import { KnowledgeLedger } from "./confirm";
+import type { DataSource } from "./compute";
 import {
   DEFAULT_SETTINGS,
   isKnowledgeId,
@@ -370,6 +371,49 @@ export class KnowledgeStore {
     }
     writeJson(this.settingsFile, { ...(readJson(this.settingsFile) ?? {}), identity });
     return identity;
+  }
+
+  // ---- data sources (attested computations) ----------------------------------
+
+  private get sourcesFile() {
+    return path.join(this.directory, "sources.json");
+  }
+
+  /** Databases the user set up for computations to name as `source:<name>`. */
+  dataSources(): DataSource[] {
+    const stored = readJson(this.sourcesFile)?.sources;
+    if (!Array.isArray(stored)) return [];
+    return stored.filter((item): item is DataSource => typeof item === "object" && item !== null
+      && typeof (item as DataSource).name === "string" && (item as DataSource).runtime === "sqlite" && typeof (item as DataSource).path === "string");
+  }
+
+  /** Add or replace a data source (`path` an absolute path to a sqlite file), or remove it (`path` null). */
+  setDataSource(name: unknown, file: unknown): DataSource[] {
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) throw new Error("数据源的名称只能用小写字母、数字、- 和 _，例如 sales。");
+    const rest = this.dataSources().filter((source) => source.name !== name);
+    if (file === null) {
+      writeJson(this.sourcesFile, { sources: rest });
+      return rest;
+    }
+    if (typeof file !== "string" || !path.isAbsolute(file) || file.includes("\0")) throw new Error("请填写 sqlite 数据库文件的绝对路径。");
+    let real: string;
+    try {
+      real = fs.realpathSync(file);
+    } catch {
+      throw new Error(`文件 ${file} 不存在。`);
+    }
+    if (!fs.statSync(real).isFile()) throw new Error(`${file} 不是文件。`);
+    const header = Buffer.alloc(16);
+    const fd = fs.openSync(real, "r");
+    try {
+      fs.readSync(fd, header, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (header.toString("latin1") !== "SQLite format 3\u0000") throw new Error(`${file} 不是 sqlite 数据库。`);
+    const sources = [...rest, { name, runtime: "sqlite" as const, path: real }].sort((a, b) => a.name.localeCompare(b.name));
+    writeJson(this.sourcesFile, { sources });
+    return sources;
   }
 
   private author(): string {
