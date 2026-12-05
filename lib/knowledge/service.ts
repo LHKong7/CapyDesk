@@ -226,7 +226,7 @@ export class KnowledgeService {
             const bundlePath = listing.path ? `${listing.path}/${entry.name}` : entry.name;
             const concept = entry.type === "file" ? index.byPath.get(bundlePath) : undefined;
             return concept
-              ? { ...entry, concept: { type: concept.type, title: concept.title, tier: concept.tier, status: concept.status.value, current: concept.status.current, stale: isStale(concept, now) } }
+              ? { ...entry, concept: { type: concept.type, title: concept.title, tier: concept.tier, local: concept.confirmedHere, status: concept.status.value, current: concept.status.current, stale: isStale(concept, now) } }
               : entry;
           }),
         };

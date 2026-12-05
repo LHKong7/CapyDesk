@@ -2,6 +2,8 @@
 
 import {
   ArrowLeft,
+  BadgeCheck,
+  CalendarClock,
   ChevronRight,
   Download,
   FileCode2,
@@ -37,7 +39,7 @@ import { KEEP_DAYS } from "@/lib/workspace/workspace-config";
 import { formatWhen, StaleBadge, StatusBadge, TrustBadge } from "./badges";
 import { ConceptEditor, draftOf, newDraft } from "./concept-editor";
 
-type ListEntry = FileEntry & { concept?: { type: string; title: string; tier: TrustTier; status: string; current: boolean; stale: boolean } };
+type ListEntry = FileEntry & { concept?: { type: string; title: string; tier: TrustTier; local: boolean; status: string; current: boolean; stale: boolean } };
 type Listing = { path: string; entries: ListEntry[]; truncated: boolean } | { error: string } | "loading";
 type Detail = ConceptDetail & { stale: boolean; findings: Finding[] };
 
@@ -211,7 +213,7 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
                             {entry.concept && (
                               <span className="mt-0.5 flex flex-wrap items-center gap-1">
                                 <span className="truncate text-[10px] text-zinc-500">{entry.concept.type}</span>
-                                {entry.concept.tier !== "human-reviewed" && <TrustBadge tier={entry.concept.tier} />}
+                                {(entry.concept.tier !== "human-reviewed" || !entry.concept.local) && <TrustBadge tier={entry.concept.tier} local={entry.concept.local} />}
                                 <StatusBadge status={entry.concept.status} />
                                 <StaleBadge stale={entry.concept.stale} />
                               </span>
@@ -240,6 +242,7 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
                 onSource={(bundlePath) => setView({ kind: "source", path: bundlePath })}
                 onHistory={(bundlePath) => setView({ kind: "history", path: bundlePath })}
                 onDelete={(bundlePath) => void remove(bundlePath)}
+                identity={identity}
               />
             )}
             {view.kind === "new" && (
@@ -295,9 +298,10 @@ function Overview({ base, types }: { base: KnowledgeSummary; types: string[] }) 
 }
 
 /** A path, concept or file: a concept with its signals, or a file's preview. */
-function OpenView({ knowledgeId, path, request, onOpen, onEdit, onSource, onHistory, onDelete }: {
+function OpenView({ knowledgeId, path, request, onOpen, onEdit, onSource, onHistory, onDelete, identity }: {
   knowledgeId: string;
   path: string;
+  identity: string | null;
   request: AgentsConnection["request"];
   onOpen: (path: string) => void;
   onEdit: (detail: Detail) => void;
@@ -331,6 +335,7 @@ function OpenView({ knowledgeId, path, request, onOpen, onEdit, onSource, onHist
   const actions = (
     <div className="flex flex-wrap items-center gap-1.5">
       {"concept" in state && <Button onClick={() => onEdit(state.concept)}><Pencil className="size-3.5" /> 编辑</Button>}
+      {"concept" in state && <ConfirmActions knowledgeId={knowledgeId} detail={state.concept} identity={identity} request={request} />}
       {(path.toLowerCase().endsWith(".md") || ("file" in state && "kind" in state.file && state.file.kind === "text")) && (
         <Button onClick={() => onSource(path)}><FileCode2 className="size-3.5" /> 源文件</Button>
       )}
@@ -403,7 +408,7 @@ function ConceptView({ detail, actions, onOpen }: { detail: Detail; actions: Rea
       <header className="space-y-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="rounded bg-white/5 px-1.5 py-px text-[10px] text-zinc-400">{summary.type}</span>
-          <TrustBadge tier={summary.tier} />
+          <TrustBadge tier={summary.tier} local={summary.confirmedHere} />
           <StatusBadge status={summary.status.value} />
           <StaleBadge stale={detail.stale} title={freshness.malformed ? `复核日期写得不对（${freshness.raw}），当作已过期` : undefined} />
         </div>
@@ -417,7 +422,10 @@ function ConceptView({ detail, actions, onOpen }: { detail: Detail; actions: Rea
         {summary.tags.length > 0 && <Row label="标签">{summary.tags.join("、")}</Row>}
         <Row label="内容最后修改">{trust.generatedAt === undefined ? "（没有记录）" : `${formatWhen(trust.generatedAt)}${trust.generatedBy ? ` · ${trust.generatedBy}` : ""}`}</Row>
         <Row label="确认">
-          {current.length ? current.map((event) => `${event.by}（${formatWhen(event.at)}）`).join("；") : <span className="text-amber-200">最后一次修改之后没有确认</span>}
+          {current.length ? current.map((event) => `${event.by}（${formatWhen(event.at)}${event.declaredHuman ? (event.confirmed ? "，本机确认" : "，文件声明") : ""}）`).join("；") : <span className="text-amber-200">最后一次修改之后没有确认</span>}
+          {current.some((event) => event.declaredHuman && !event.human) && (
+            <div className="text-amber-200">这个知识库只把在 CapyDesk 里确认的算作人工确认；文件里写的人工确认按机器确认算（可在“设置”里改）。</div>
+          )}
           {earlier.length > 0 && <div className="text-zinc-500">修改之前的确认（不再算数）：{earlier.map((event) => `${event.by}（${formatWhen(event.at)}）`).join("；")}</div>}
         </Row>
         <Row label="复核日期">
@@ -458,6 +466,20 @@ function ConceptView({ detail, actions, onOpen }: { detail: Detail; actions: Rea
           </ul>
         </section>
       )}
+      {detail.backlinks.length > 0 && (
+        <section className="space-y-1">
+          <h4 className="text-xs font-medium text-zinc-400">被引用</h4>
+          <ul className="flex flex-wrap gap-1.5 text-xs">
+            {detail.backlinks.map((link) => (
+              <li key={link.path}>
+                <button type="button" onClick={() => onOpen(link.path)} className="rounded border border-white/10 px-1.5 py-0.5 text-sky-300 hover:bg-white/5">
+                  {link.title} <span className="text-zinc-500">{link.type}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {detail.computation && (
         <section className="space-y-1 rounded-lg border border-violet-400/20 bg-violet-400/5 p-3 text-xs">
           <h4 className="font-medium text-violet-200">计算证明</h4>
@@ -473,6 +495,55 @@ function ConceptView({ detail, actions, onOpen }: { detail: Detail; actions: Rea
         <Markdown text={detail.body} canOpenFile={canOpenFile} onOpenFile={openLink} />
       </section>
     </article>
+  );
+}
+
+/** "确认无误" and the review date of a concept. */
+function ConfirmActions({ knowledgeId, detail, identity, request }: {
+  knowledgeId: string;
+  detail: Detail;
+  identity: string | null;
+  request: AgentsConnection["request"];
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [review, setReview] = useState<string | null>(null);
+  const path = detail.summary.path;
+  const confirmed = detail.summary.tier === "human-reviewed" && detail.summary.confirmedHere;
+  const run = async (task: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+      setReview(null);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Button
+        primary={!confirmed}
+        disabled={busy || !identity}
+        onClick={() => void run(() => request({ type: "kb_verify", knowledgeId, path }))}
+      >
+        <BadgeCheck className="size-3.5" /> {confirmed ? "再次确认" : "确认无误"}
+      </Button>
+      <Button disabled={busy} onClick={() => setReview(review === null ? (detail.freshness.raw?.slice(0, 10) ?? "") : null)}>
+        <CalendarClock className="size-3.5" /> 复核日期
+      </Button>
+      {!identity && <span className="text-xs text-amber-200">先在知识库列表里设置你的 OKF 身份，才能确认。</span>}
+      {review !== null && (
+        <span className="inline-flex items-center gap-1.5">
+          <input type="date" className={`${inputClass} w-40 py-1`} value={review} onChange={(e) => setReview(e.target.value)} />
+          <Button primary disabled={busy || !review} onClick={() => void run(() => request({ type: "kb_set_review", knowledgeId, path, staleAfter: review }))}>保存</Button>
+          {detail.freshness.raw && <Button disabled={busy} onClick={() => void run(() => request({ type: "kb_set_review", knowledgeId, path, staleAfter: null }))}>清除</Button>}
+        </span>
+      )}
+      {error && <span className="text-xs text-red-300">{error}</span>}
+    </>
   );
 }
 
@@ -714,6 +785,7 @@ function SettingsView({ base, request }: { base: KnowledgeSummary; request: Agen
   const [license, setLicense] = useState(base.license ?? "");
   const [autoIndex, setAutoIndex] = useState(base.settings.autoIndex);
   const [autoLog, setAutoLog] = useState(base.settings.autoLog);
+  const [trustDeclared, setTrustDeclared] = useState(base.settings.trustDeclared);
   const [keepDays, setKeepDays] = useState(base.settings.keepDays ?? KEEP_DAYS.default);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ error?: string; ok?: string } | null>(null);
@@ -727,7 +799,7 @@ function SettingsView({ base, request }: { base: KnowledgeSummary; request: Agen
         ...(name !== base.name ? { name } : {}),
         ...(description !== (base.description ?? "") ? { description } : {}),
         ...(license !== (base.license ?? "") ? { license } : {}),
-        settings: { autoIndex, autoLog, keepDays },
+        settings: { autoIndex, autoLog, keepDays, trustDeclared },
       });
       setMessage({ ok: "已保存。" });
     } catch (err) {
@@ -753,6 +825,16 @@ function SettingsView({ base, request }: { base: KnowledgeSummary; request: Agen
       <label className="flex cursor-pointer items-start gap-2">
         <input type="checkbox" className="mt-0.5 accent-sky-500" checked={autoLog} onChange={(e) => setAutoLog(e.target.checked)} />
         <span><span className="block text-zinc-200">记录修改日志（log.md）</span><span className="block text-xs text-zinc-500">在这里做的新建、修改、上传、删除按日期记进根目录的 log.md。</span></span>
+      </label>
+      <label className="flex cursor-pointer items-start gap-2">
+        <input type="checkbox" className="mt-0.5 accent-sky-500" checked={trustDeclared} onChange={(e) => setTrustDeclared(e.target.checked)} />
+        <span>
+          <span className="block text-zinc-200">文件里写的人工确认也算数</span>
+          <span className="block text-xs text-zinc-500">
+            OKF 的确认只是文件里的一行字，谁都能写。关闭时（新建的知识库默认关闭），只有在这里点“确认无误”、而且之后内容没有改动的，才算人工确认；
+            文件里写的按机器确认算。导入别人维护的知识库、相信他们的评审流程时可以打开。
+          </span>
+        </span>
       </label>
       <Field label="版本保留">
         <select className={inputClass} value={keepDays} onChange={(e) => setKeepDays(Number(e.target.value))}>

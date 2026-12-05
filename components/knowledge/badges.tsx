@@ -22,8 +22,16 @@ const TIER_TONES: Record<TrustTier, string> = {
 
 const badge = "inline-flex shrink-0 items-center rounded border px-1.5 py-px text-[10px] leading-4";
 
-export function TrustBadge({ tier }: { tier: TrustTier }) {
-  return <span title={TIER_HINTS[tier]} className={`${badge} ${TIER_TONES[tier]}`}>{TIER_LABELS[tier]}</span>;
+/**
+ * The trust tier. `local` (human-reviewed only): true when the review was
+ * confirmed in CapyDesk for this content, false when it is only stated in the file.
+ */
+export function TrustBadge({ tier, local }: { tier: TrustTier; local?: boolean }) {
+  const suffix = tier === "human-reviewed" && local !== undefined ? (local ? " · 本机" : " · 文件声明") : "";
+  const hint = tier === "human-reviewed" && local === false
+    ? "文件里写着有人确认过，但不是在这台机器的 CapyDesk 里确认的"
+    : tier === "human-reviewed" && local ? "在这台机器的 CapyDesk 里确认过，确认之后内容没有改动" : TIER_HINTS[tier];
+  return <span title={hint} className={`${badge} ${TIER_TONES[tier]}`}>{TIER_LABELS[tier]}{suffix}</span>;
 }
 
 /** The status, unless it is the default (stable). */

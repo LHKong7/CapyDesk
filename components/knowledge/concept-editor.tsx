@@ -148,7 +148,7 @@ export function ConceptEditor({ knowledgeId, initial, editing, types, identity, 
   const moved = editing !== undefined && draft.path.trim().replace(/^\/+/, "") !== editing;
   const typeChoices = [...new Set([...types, ...COMMON_TYPES])];
 
-  const save = async () => {
+  const save = async (verify = false) => {
     setBusy(true);
     setError(null);
     try {
@@ -157,6 +157,7 @@ export function ConceptEditor({ knowledgeId, initial, editing, types, identity, 
         knowledgeId,
         concept: inputOf(draft),
         ...(editing === undefined ? { create: true } : moved ? { previousPath: editing, leaveStub } : {}),
+        ...(verify ? { verify: true } : {}),
       });
       onSaved(result.path);
     } catch (err) {
@@ -240,9 +241,12 @@ export function ConceptEditor({ knowledgeId, initial, editing, types, identity, 
       </Field>
       {error && <p className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-zinc-500">保存后，内容的作者和时间（generated）会更新为你和现在；之前的确认不再算数，需要重新确认。</span>
+        <span className="text-xs text-zinc-500">内容改了之后，作者和时间（generated）会更新为你和现在，之前的确认不再算数；“保存并确认”表示你写的内容你也确认无误。</span>
         <span className="ml-auto" />
         <Button onClick={onCancel}>取消</Button>
+        <Button disabled={busy || !haveIdentity || !draft.type.trim() || !draft.path.trim()} onClick={() => void save(true)}>
+          保存并确认
+        </Button>
         <Button primary disabled={busy || !haveIdentity || !draft.type.trim() || !draft.path.trim()} onClick={() => void save()}>
           {busy && <Loader2 className="size-3.5 animate-spin" />} 保存
         </Button>
