@@ -104,6 +104,16 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
         : "列出";
       return { label: "浏览器标签页", summary };
     }
+    case "knowledge_load":
+      return { label: "加载知识库", summary: str(args.kb) };
+    case "knowledge_search": {
+      const scope = [args.kb, args.dir].filter((part) => typeof part === "string" && part).join(" / ");
+      const what = [args.query && `“${str(args.query, 40)}”`, args.type && `类型 ${str(args.type, 30)}`, args.tag && `标签 ${str(args.tag, 30)}`, args.filter]
+        .filter(Boolean).join("，");
+      return { label: what ? "搜索知识库" : "浏览知识库", summary: [scope, what].filter(Boolean).join("：") || "全部知识库" };
+    }
+    case "knowledge_read":
+      return { label: "阅读知识", summary: `${str(args.kb, 30)} / ${str(args.concept, 60)}` };
     default:
       return { label: name, summary: str(args, 60) };
   }

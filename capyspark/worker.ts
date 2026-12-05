@@ -27,6 +27,7 @@ import { browserModule } from "./modules/browser";
 import { groupModule, workspacesModule } from "./modules/context";
 import { desktopModule } from "./modules/desktop";
 import { documentsModule } from "./modules/documents";
+import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
 import { permissionModule } from "./modules/permission";
 import type { HostClient, ModuleFactory } from "./modules/types";
@@ -126,6 +127,8 @@ async function init(config: CapySparkConfig) {
   const modules: ModuleFactory[] = [
     // First: it turns read/write on Office files to the document tools before anyone is asked about them.
     (context) => documentsModule(context),
+    // Knowledge bases mounted on the agent: read through the server, nothing to approve.
+    (context) => knowledgeModule(context),
     // Before the permission module: it names the element a ref points at, for the approval card and the reviewer.
     (context) => browserModule(context),
     (context) => permissionModule(context, {

@@ -50,6 +50,11 @@ export const BROWSER_TOOLS = [
 ] as const;
 /** The browser tools that only look (or go to a page): the read-only preset's. */
 export const BROWSER_READ_TOOLS = ["browser_navigate", "browser_snapshot", "browser_scroll", "browser_screenshot", "browser_tabs"] as const;
+/**
+ * CapySpark's knowledge tools (capyspark/modules/knowledge.ts): the knowledge
+ * bases mounted on the agent; only agents with one mounted have them. All only read.
+ */
+export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge_read"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",

@@ -106,6 +106,8 @@ import { renderReportHtml, renderReportMarkdown } from "../report/render";
 import type { RunReportData, RunSelector } from "../report/report-config";
 import { ShareStore } from "../report/shares";
 import { KnowledgeService } from "../knowledge/service";
+import { answerKnowledgeTool } from "../knowledge/tools";
+import { validateBundle } from "../knowledge/validate";
 import type { KnowledgeSummary, LaunchKnowledge } from "../knowledge/knowledge-config";
 import { findSession, listSessions } from "./session-list";
 import { TaskManager, type RunOutcome } from "../tasks/manager";
@@ -1524,6 +1526,14 @@ export class AgentRegistry implements AgentHub {
       case "files_changed":
       case "check_write":
         return this.activityRequest(agentId, request);
+      case "kb_load":
+      case "kb_search":
+      case "kb_read": {
+        // Only the knowledge bases mounted on this agent (or instance) are read.
+        const bridge = this.bridges.get(agentId);
+        if (!bridge) return { ok: false, error: "unknown agent" };
+        return answerKnowledgeTool(this.knowledge, this.launchKnowledge(bridge.profile), request);
+      }
       case "browser_start":
       case "browser_stopped":
         return this.browserRequest(agentId, request);
@@ -2183,6 +2193,7 @@ export class AgentRegistry implements AgentHub {
       profile,
       model,
       workspaces: this.launchWorkspaces(profile),
+      knowledge: this.launchKnowledge(profile),
       options: { model: options.model === true },
     }, (report) => {
       this.testReports.set(agentId, report);
@@ -2216,6 +2227,15 @@ export class AgentRegistry implements AgentHub {
       sandboxAvailable,
       recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
       browser: (instanceId, request) => this.browserRequest(instanceId, request),
+      knowledge: {
+        answer: (mounts, request) => answerKnowledgeTool(this.knowledge, mounts, request),
+        check: (id) => {
+          if (!this.knowledge.has(id)) return null;
+          const report = validateBundle(this.knowledge.store.root(id));
+          const index = this.knowledge.index(id);
+          return { concepts: index.concepts.length, errors: report.errors, warnings: report.warnings, firstConcept: index.concepts[0]?.id };
+        },
+      },
     };
   }
 

@@ -2,7 +2,7 @@
  * Which tools an agent gets (its profile's `tools`), apart from the session so
  * modules can ask too (capyspark/modules/documents.ts) without loading it.
  */
-import { BROWSER_READ_TOOLS, BROWSER_TOOLS, DOCUMENT_TOOLS } from "../../lib/agent/agent-config";
+import { BROWSER_READ_TOOLS, BROWSER_TOOLS, DOCUMENT_TOOLS, KNOWLEDGE_TOOLS } from "../../lib/agent/agent-config";
 import type { CapySparkConfig } from "../../lib/agent/capyspark-protocol";
 import type { ToolDef } from "./types";
 
@@ -13,9 +13,10 @@ function matches(pattern: string, name: string): boolean {
 }
 
 const PRESETS: Record<string, string[]> = {
-  terminal: ["read", "bash", "edit", "write", ...DOCUMENT_TOOLS, ...BROWSER_TOOLS],
+  terminal: ["read", "bash", "edit", "write", ...DOCUMENT_TOOLS, ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS],
   // Reading the web is reading: pages opened by URL, read, scrolled and seen, but nothing clicked or typed.
-  readonly: ["read", "grep", "find", "ls", "screenshot", "read_document", ...BROWSER_READ_TOOLS],
+  // The knowledge tools only read.
+  readonly: ["read", "grep", "find", "ls", "screenshot", "read_document", ...BROWSER_READ_TOOLS, ...KNOWLEDGE_TOOLS],
 };
 
 /** The MCP module's own tools (capyspark/modules/mcp.ts), which count as MCP tools here, as in pi. */

@@ -240,10 +240,18 @@ test("a full test of an agent without a desktop: every tool, then its own model 
 });
 
 test("a read-only agent: only read tools run, against files the test puts there", { timeout: 120_000 }, async () => {
-  const id = await createAgent({ name: "Reader", desktop: { mode: "none" }, tools: { preset: "readonly" } });
+  // A knowledge base mounted on it: the knowledge tools run in its real CapySpark process.
+  await request({ type: "create_knowledge", name: "Handbook", description: "Team rules. Use it for process questions." });
+  await request({ type: "set_knowledge_identity", identity: "human:tester" });
+  await request({ type: "kb_save_concept", knowledgeId: "handbook", concept: { path: "rules/deploys.md", type: "Policy", title: "Deploys", body: "Deploy on weekdays." }, create: true });
+  const id = await createAgent({ name: "Reader", desktop: { mode: "none" }, tools: { preset: "readonly" }, knowledge: [{ id: "handbook" }] });
   const report = await request<AgentTestReport>({ type: "test_agent", agentId: id });
   const status = statusOf(report);
   assert.equal(report.state, "done");
+  for (const name of ["knowledge", "tool:knowledge_load", "tool:knowledge_search", "tool:knowledge_read"]) {
+    assert.equal(status[name], "pass", `${name}: ${byId(report)[name]?.detail}`);
+  }
+  assert.match(byId(report).knowledge.detail ?? "", /「Handbook」1 个概念/);
   assert.equal(status["tool:read"], "pass");
   assert.equal(status["tool:read_document"], "pass", "the document the test put there is read");
   for (const name of ["tool:write", "tool:edit", "tool:bash", "tool:create_document", "tool:edit_document", "tool:edit_spreadsheet", "boundary", "model:reply"]) assert.equal(status[name], undefined, name);

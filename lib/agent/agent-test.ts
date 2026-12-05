@@ -36,9 +36,19 @@ import { findBrowser } from "../desktop/browser";
 import { checkDependencies, which, type DesktopStatus } from "../desktop/manager";
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
-import { BROWSER_TOOLS, desktopMode, type AgentProfile } from "./agent-config";
+import type { LaunchKnowledge } from "../knowledge/knowledge-config";
+import { BROWSER_TOOLS, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
-import type { BrowserReply, BrowserRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import type {
+  BrowserReply,
+  BrowserRequest,
+  DesktopReply,
+  DesktopRequest,
+  KnowledgeToolReply,
+  KnowledgeToolRequest,
+  ServerReply,
+  ServerRequest,
+} from "./approval-shared";
 import { AgentBridge, type AgentClient } from "./bridge";
 import { SELF_TEST_MODEL, type CapySparkCapabilities } from "./capyspark-protocol";
 import type { ModelGateway } from "./model-gateway";
@@ -67,6 +77,11 @@ export interface AgentTestHost {
   browser?: (instanceId: string, request: BrowserRequest) => Promise<BrowserReply>;
   /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
+  /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
+  knowledge?: {
+    answer: (mounts: LaunchKnowledge[], request: KnowledgeToolRequest) => KnowledgeToolReply;
+    check: (id: string) => { concepts: number; errors: number; warnings: number; firstConcept?: string } | null;
+  };
 }
 
 export interface AgentTestInput {
@@ -75,6 +90,8 @@ export interface AgentTestInput {
   model: { provider: string; id: string } | null;
   /** The agent's own workspaces, as its process gets them. */
   workspaces: LaunchWorkspace[];
+  /** The knowledge bases mounted on the agent (those that exist), as its process gets them. */
+  knowledge?: LaunchKnowledge[];
   options: AgentTestOptions;
 }
 
@@ -387,6 +404,24 @@ export class AgentTest {
       return pass(`${skills.length} 个：${skills.join("、")}。`);
     });
 
+    await this.step("knowledge", "config", "知识库", async () => {
+      const mounted = profile.knowledge ?? [];
+      if (!mounted.length) return skip("没有挂载知识库。");
+      const available = this.input.knowledge ?? [];
+      const missing = mounted.filter((grant) => !available.some((base) => base.id === grant.id)).map((grant) => grant.id);
+      const parts: string[] = [];
+      let problems = 0;
+      for (const base of available) {
+        const result = this.host.knowledge?.check(base.id);
+        if (!result) continue;
+        problems += result.errors;
+        parts.push(`「${base.name}」${result.concepts} 个概念${result.errors ? `，${result.errors} 个错误` : ""}${result.warnings ? `，${result.warnings} 个警告` : ""}`);
+      }
+      if (missing.length) return fail(`知识库已不存在：${missing.join("、")}。${parts.length ? `其余：${parts.join("；")}。` : ""}`);
+      if (problems) return warn(`${parts.join("；")}。在知识库页面点“校验”看详细。`);
+      return pass(`${parts.join("；")}，都能读取。`);
+    });
+
     await this.step("desktop", "config", "桌面", async () => {
       if (mode === "none") {
         this.desktopUsable = false;
@@ -497,6 +532,7 @@ export class AgentTest {
       // A dedicated agent's test uses the agent's own desktop.
       prepareDesktop: (current) => this.host.prepareDesktop({ ...current, id: profile.id }),
       launchWorkspaces: () => this.workspaces,
+      launchKnowledge: () => this.input.knowledge ?? [],
       gateway: this.host.gateway,
       selfTest: true,
       // The scripted test model costs nothing; the agent's own model does.
@@ -569,6 +605,10 @@ export class AgentTest {
       case "browser_start":
       case "browser_stopped":
         return this.host.browser ? this.host.browser(this.instanceId, request) : { ok: true };
+      case "kb_load":
+      case "kb_search":
+      case "kb_read":
+        return this.host.knowledge?.answer(this.input.knowledge ?? [], request) ?? { ok: false, error: "no knowledge bases" };
       default:
         return { ok: false, error: "unknown request" };
     }
@@ -720,6 +760,7 @@ export class AgentTest {
       this.add("tool:acting", "tools", "其他桌面操作", skip(`${acting.join("、")}会真的操作桌面，测试中不执行（它们和移动鼠标用同一套 xdotool）。`));
     }
     await this.browserChecks(has);
+    await this.knowledgeChecks(has);
     // MCP servers connect for the first run: ask again now that runs happened.
     const later = await this.bridge!.capabilities().catch(() => caps);
     const mcpTools = later.tools.filter((tool) => tool.name.startsWith("mcp__") || tool.name === "tool_search");
@@ -728,11 +769,34 @@ export class AgentTest {
     }
     const known = new Set([
       "write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait",
-      "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS), ...BROWSER_TOOLS,
+      "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS), ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS,
     ]);
     const others = later.tools.filter((tool) => !known.has(tool.name) && !mcpTools.includes(tool));
     if (others.length) {
       this.add("tool:others", "tools", "其他工具", skip(`${others.map((tool) => tool.name).join("、")}：测试不调用。`));
+    }
+  }
+
+  /** The knowledge tools on the first mounted knowledge base: load it, list its root, read its first concept. */
+  private async knowledgeChecks(has: (name: string) => boolean) {
+    const base = this.input.knowledge?.[0];
+    if (!base) return;
+    if (has("knowledge_load")) {
+      await this.scripted("tool:knowledge_load", "knowledge_load · 加载知识库", [{ tool: "knowledge_load", args: { kb: base.id } }], ([end]) =>
+        !end.isError && textOf(end.content).includes("# Knowledge base") ? pass(`加载了「${base.name}」。`) : fail(shorten(textOf(end.content), 200)));
+    }
+    if (has("knowledge_search")) {
+      await this.scripted("tool:knowledge_search", "knowledge_search · 浏览知识库", [{ tool: "knowledge_search", args: { kb: base.id } }], ([end]) =>
+        !end.isError && textOf(end.content).includes(base.name) ? pass("列出了知识库的根目录。") : fail(shorten(textOf(end.content), 200)));
+    }
+    const first = this.host.knowledge?.check(base.id)?.firstConcept;
+    if (has("knowledge_read")) {
+      if (!first) {
+        this.add("tool:knowledge_read", "tools", "knowledge_read · 阅读知识", skip(`「${base.name}」里还没有概念。`));
+        return;
+      }
+      await this.scripted("tool:knowledge_read", "knowledge_read · 阅读知识", [{ tool: "knowledge_read", args: { kb: base.id, concept: first } }], ([end]) =>
+        !end.isError && /^Trust: /m.test(textOf(end.content)) ? pass(`读到了 ${first}，带信任等级和状态。`) : fail(shorten(textOf(end.content), 200)));
     }
   }
 
