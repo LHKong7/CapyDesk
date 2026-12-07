@@ -165,6 +165,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isRequestId(data.requestId) && typeof data.id === "string" && /^[A-Za-z0-9_-]{24}$/.test(data.id)
         ? { type: "delete_share", requestId: data.requestId as string, id: data.id }
         : null;
+    case "browser_gate":
+      return isRequestId(data.requestId) && isId(data.agentId) && (data.op === "login" || data.op === "login_done")
+        ? { type: "browser_gate", requestId: data.requestId as string, agentId: data.agentId, op: data.op }
+        : null;
     case "usage_report":
       return isRequestId(data.requestId) && isDay(data.from) && isDay(data.to)
         ? { type: "usage_report", requestId: data.requestId as string, from: data.from, to: data.to }

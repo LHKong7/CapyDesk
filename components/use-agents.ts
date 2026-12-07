@@ -38,6 +38,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "test_agent" }>
   | Extract<ClientMessage, { type: "get_voice" | "save_voice" | "transcribe" }>
   | Extract<ClientMessage, { type: "usage_report" }>
+  | Extract<ClientMessage, { type: "browser_gate" }>
   | SessionRequest
   | ReportRequest
   | TaskRequest

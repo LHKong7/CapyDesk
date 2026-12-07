@@ -53,7 +53,7 @@ import { AgentBridge, type AgentClient } from "./bridge";
 import { SELF_TEST_MODEL, type CapySparkCapabilities } from "./capyspark-protocol";
 import type { ModelGateway } from "./model-gateway";
 import { BROWSER_HARNESS_SKILL, testInstanceId, testPaths } from "./profile";
-import type { AgentEvent, ChatMessage, ContentBlock, ServerMessage } from "./protocol";
+import type { AgentEvent, BrowserGateState, ChatMessage, ContentBlock, ServerMessage } from "./protocol";
 import { writeAgentSettings } from "./settings";
 import { messageText } from "./transcript";
 import type { UsageAmount } from "../usage/usage-config";
@@ -75,6 +75,8 @@ export interface AgentTestHost {
   sandboxAvailable: () => boolean;
   /** The test instance's browser starts or stops (the machine's browser limit counts it too). */
   browser?: (instanceId: string, request: BrowserRequest) => Promise<BrowserReply>;
+  /** The agent's browser gate, when it uses browser-harness (lib/agent/browser-gates.ts). */
+  browserGate?: (agentId: string) => BrowserGateState | undefined;
   /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
   /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
@@ -450,6 +452,19 @@ export class AgentTest {
         return browser.snap
           ? warn(`${browser.path} 是 snap 版本，在容器里通常无法运行；可以用 scripts/install-ubuntu-deps.sh --chrome 安装 deb 版本。`)
           : pass(`${browser.path}（${where}）。`);
+      });
+    }
+
+    if (browserMode(profile) === "harness") {
+      // The gate serves the agent's own chat; the test instance only shows whether it's ready.
+      await this.step("browser-gate", "config", "浏览器网关", async () => {
+        const gate = this.host.browserGate?.(profile.id);
+        if (!gate) return fail("浏览器网关没有在运行。");
+        if (gate.state === "failed") return fail(gate.error ?? "浏览器网关无法运行。");
+        if (gate.state !== "running") return warn(gate.error ?? "浏览器网关正在启动。");
+        if (!gate.harnessInstalled) return warn("浏览器网关在运行，但这台服务器还没有安装 browser-harness：在 CapyDesk 目录里运行 sudo ./scripts/install-browser-gate.sh。");
+        const chrome = gate.chrome === "login" ? "正在登录网站" : gate.chrome === "agent" ? "Chrome 运行中" : "Chrome 在 agent 用到时启动";
+        return pass(`浏览器网关在运行，browser-harness 已安装；${chrome}。`);
       });
     }
 

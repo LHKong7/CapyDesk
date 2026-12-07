@@ -13,8 +13,9 @@ import WebSocket from "ws";
 
 import { browserMode, needsRestart, normalizeProfile, type AgentProfile } from "../lib/agent/agent-config";
 import type { BrowserReply, BrowserRequest } from "../lib/agent/approval-shared";
+import { parseClientMessage } from "../lib/agent/agent-ws";
 import type { AgentClient } from "../lib/agent/bridge";
-import { BrowserGates } from "../lib/agent/browser-gates";
+import { BrowserGates, gateProblem } from "../lib/agent/browser-gates";
 import { browserGateEntry } from "../lib/agent/capyspark-entry";
 import { agentDir, agentPaths, BROWSER_HARNESS_SKILL, buildCapySparkConfig, builtinSkillsDir } from "../lib/agent/profile";
 import { saveProfile } from "../lib/agent/profile-store";
@@ -84,6 +85,28 @@ test("with browser-harness CapySpark drops its browser tools and loads the built
   const text = fs.readFileSync(path.join(skill, "SKILL.md"), "utf8");
   assert.match(text, /^---\nname: browser-harness\ndescription: .+\n---\n/);
   assert.match(text, /\bbh <<'PY'/);
+});
+
+test("client messages: browser_gate is shape-checked", () => {
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: "browser_gate", requestId: "r", agentId: "a1", op: "login" })), {
+    type: "browser_gate", requestId: "r", agentId: "a1", op: "login",
+  });
+  assert.deepEqual(parseClientMessage(JSON.stringify({ type: "browser_gate", requestId: "r", agentId: "a1", op: "login_done", extra: 1 })), {
+    type: "browser_gate", requestId: "r", agentId: "a1", op: "login_done",
+  });
+  for (const message of [
+    { type: "browser_gate", requestId: "r", agentId: "a1", op: "stop" },
+    { type: "browser_gate", requestId: "r", agentId: "../a1", op: "login" },
+    { type: "browser_gate", agentId: "a1", op: "login" },
+  ]) assert.equal(parseClientMessage(JSON.stringify(message)), null, JSON.stringify(message));
+});
+
+test("why a gate can't run, as the agent's settings say it", () => {
+  assert.match(gateProblem("another browser gate is running for this agent (/s/run/browser-gate-a1.sock)", "a1"), /systemctl disable --now capydesk-browser-gate@a1/);
+  assert.match(gateProblem("bubblewrap can't run here (see npm run desktop:doctor): …", "a1"), /bubblewrap 不能运行/);
+  assert.match(gateProblem("no Chrome or Chromium found: install one", "a1"), /没有找到 Chrome/);
+  assert.equal(gateProblem("something else", "a1"), "something else");
+  assert.equal(gateProblem("", "a1"), "浏览器网关无法为这个 agent 运行。");
 });
 
 test("group members and task runs use the browser tools: their instances drop the setting", (t) => {
@@ -175,7 +198,7 @@ describe("CapyDesk runs the browser gates", () => {
     gates.set(state.open);
     assert.equal(gates.state("open")?.state, "starting");
     const failed = await waitFor("the gate to fail", () => gates.state("open")?.state === "failed" && gates.state("open"));
-    assert.match(failed.error ?? "", /no workspace boundary/);
+    assert.match(failed.error ?? "", /没有工作区边界/);
     await new Promise((resolve) => setTimeout(resolve, 2_500));
     assert.equal(gates.state("open")?.state, "failed", "not restarted");
     assert.equal(gates.alive("open"), false);
@@ -277,6 +300,17 @@ describe("CapyDesk runs the browser gates", () => {
     const closed = await closeOf(fs.readFileSync(state.tokenFile, "utf8"));
     assert.equal(closed.code, 1011);
     const roster = () => messages.filter((m): m is Extract<ServerMessage, { type: "agents" }> => m.type === "agents").at(-1)!;
+    await waitFor("the slot to be free again", () => roster().resources.runningBrowsers === 0);
+
+    // Signing in: answered by the gate (here it can't open a browser: the stand-in Chrome fails, or there is no desktop).
+    const reply = async (requestId: string, agentId: string, op: "login" | "login_done") => {
+      await registry.handle({ type: "browser_gate", requestId, agentId, op }, client);
+      return messages.find((m) => m.type === "reply" && m.requestId === requestId) as Extract<ServerMessage, { type: "reply" }>;
+    };
+    assert.match((await reply("l1", "a1", "login")).error ?? "", /browser|desktop/i);
+    assert.deepEqual((await reply("l2", "a1", "login_done")).data, { ok: true });
+    assert.match((await reply("l3", "main", "login")).error ?? "", /没有使用 browser-harness/);
+    assert.match((await reply("l4", "nobody", "login")).error ?? "", /不存在/);
     await waitFor("the slot to be free again", () => roster().resources.runningBrowsers === 0);
 
     // Back to the browser tools: the gate stops.

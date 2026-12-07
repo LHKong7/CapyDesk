@@ -916,6 +916,14 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "browser_gate": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.browserGateRequest(message.agentId, message.op) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -1834,6 +1842,18 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  /** Sign the agent's gated browser in to sites (browser-harness agents only). */
+  private async browserGateRequest(agentId: string, op: "login" | "login_done"): Promise<unknown> {
+    const bridge = this.bridges.get(agentId);
+    if (!bridge || bridge.isInstance) throw new Error("这个 agent 已不存在。");
+    if (!this.gates) throw new Error("这台服务器没有运行浏览器网关。");
+    if (op === "login_done") {
+      await this.gates.loginDone(agentId);
+      return { ok: true };
+    }
+    return this.gates.login(agentId);
+  }
+
   /** The browsers running now: of agents whose process is alive (an agent's browser ends with it), of browser gates that run, and of tests in progress. */
   private runningBrowsers(): string[] {
     for (const id of [...this.browsers]) {
@@ -2274,6 +2294,7 @@ export class AgentRegistry implements AgentHub {
       sandboxAvailable,
       recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
       browser: (instanceId, request) => this.browserRequest(instanceId, request),
+      browserGate: (agentId) => this.gates?.state(agentId),
       knowledge: {
         answer: (mounts, request) => answerKnowledgeTool(this.knowledge, mounts, request),
         check: (id) => {

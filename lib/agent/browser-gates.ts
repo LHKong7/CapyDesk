@@ -111,6 +111,21 @@ function lastLine(stderr: string): string {
   return line.replace(/^browser-gate: /, "");
 }
 
+/** Why a gate can't run (capyspark/browser-gate/agent.ts's setup problems), for the agent's settings. */
+export function gateProblem(reason: string, agentId: string): string {
+  if (/another browser gate is running/.test(reason)) {
+    return `已经有一个浏览器网关在为这个 agent 运行（可能是 systemd 服务 capydesk-browser-gate@${agentId}）。先停掉它：sudo systemctl disable --now capydesk-browser-gate@${agentId}，再保存一次设置。`;
+  }
+  if (/bubblewrap can't run here/.test(reason)) {
+    return "这台服务器上 bubblewrap 不能运行（npm run desktop:doctor 可以看原因）：没有沙箱，浏览器网关的地址这个用户的所有进程都读得到，所以不启动。";
+  }
+  if (/no Chrome or Chromium found/.test(reason)) {
+    return "没有找到 Chrome 或 Chromium：在 Ubuntu 上运行 sudo scripts/install-ubuntu-deps.sh --chrome 安装，或者设置 CAPYDESK_BROWSER。";
+  }
+  if (/has no workspace boundary/.test(reason)) return "这个 agent 没有工作区边界：browser-harness 需要越界写需确认或严格。";
+  return reason || "浏览器网关无法为这个 agent 运行。";
+}
+
 export class BrowserGates {
   private readonly gates = new Map<string, Gate>();
   /** Gates being stopped: a new one for the same agent waits, or it would find the old one's control socket. */
@@ -314,9 +329,7 @@ export class BrowserGates {
     const reason = lastLine(exit.stderr);
     if (exit.code === EXIT_CONFIG) {
       gate.state = "failed";
-      gate.error = /another browser gate is running/.test(reason)
-        ? `已经有一个浏览器网关在为这个 agent 运行（可能是 systemd 服务 capydesk-browser-gate@${gate.agentId}）。先停掉它：sudo systemctl disable --now capydesk-browser-gate@${gate.agentId}，再保存一次设置。`
-        : reason || "浏览器网关无法为这个 agent 运行。";
+      gate.error = gateProblem(reason, gate.agentId);
       this.log(`browser gate of ${gate.agentId} cannot run: ${reason}`);
       this.changed(gate);
       return;

@@ -321,6 +321,12 @@ export type ClientMessage =
   | { type: "cancel_agent_test"; agentId: string }
   /** Model usage between two local days (YYYY-MM-DD, inclusive). Reply `UsageReport` (lib/usage/usage-config.ts). */
   | { type: "usage_report"; requestId: string; from: string; to: string }
+  /**
+   * An agent's browser gate (browser-harness): `login` opens its browser for the
+   * user to sign in to sites (reply: where it shows, `{ display?, headless? }`),
+   * `login_done` closes it again.
+   */
+  | { type: "browser_gate"; requestId: string; agentId: string; op: "login" | "login_done" }
   | SessionRequest
   | ReportRequest
   | TaskRequest
