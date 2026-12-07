@@ -1,12 +1,14 @@
 /**
  * The browser gate (docs/browser-gate-design.md): its rules and file checks,
- * and the gate itself against a real Chrome (skipped when none is installed;
- * set CAPYDESK_BROWSER to run that part).
+ * the agent checks, the control socket and the command, and the gate itself
+ * against a real Chrome (skipped when none is installed; set CAPYDESK_BROWSER
+ * to run that part).
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -14,10 +16,25 @@ import { after, before, describe, test } from "node:test";
 import WebSocket from "ws";
 
 import { parseExtraArgs } from "../capyspark/browser/launch";
+import {
+  GateConfigError,
+  agentWorkspaces,
+  controlSocketPath,
+  downloadDirOf,
+  idleMsFrom,
+  loginDisplayOf,
+  resolveGateAgent,
+  type GateAgent,
+} from "../capyspark/browser-gate/agent";
+import { EXIT, main, runGate } from "../capyspark/browser-gate/cli";
+import { GateNotRunningError, GateRunningError, controlRequest, serveControl, type ControlHandlers } from "../capyspark/browser-gate/control";
 import { createLocalFile } from "../capyspark/browser-gate/files";
-import { BrowserGate, CLOSE, type GateOptions } from "../capyspark/browser-gate/gate";
+import { BrowserGate, CLOSE, type GateOptions, type GateStatus } from "../capyspark/browser-gate/gate";
 import { checkRequest, type FileVerdict, type RuleContext } from "../capyspark/browser-gate/rules";
-import { findBrowser } from "../lib/desktop/browser";
+import type { AgentProfile } from "../lib/agent/agent-config";
+import { saveProfile } from "../lib/agent/profile-store";
+import { findBrowser, type BrowserBinary } from "../lib/desktop/browser";
+import { WorkspaceManager } from "../lib/workspace/manager";
 
 const context = (localFile: RuleContext["localFile"] = (file) => ({ ok: true, path: `/host${file}` })): RuleContext => ({ capyDeskPort: 3000, localFile });
 
@@ -431,5 +448,295 @@ describe("the browser gate", { skip }, () => {
       await idle.stop();
     }
     assert.equal(fs.existsSync(idleToken), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The agent, the control socket and the command (no Chrome needed)
+// ---------------------------------------------------------------------------
+
+const FAKE_BROWSER: BrowserBinary = { path: "/nonexistent/chrome", source: "env", snap: false };
+
+/** A state directory with agents: a1 (boundary confirm, a managed workspace), open (boundary off). */
+function makeState(): { root: string; stateDir: string; workspace: string; profile: AgentProfile } {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gate-cli-")));
+  const stateDir = path.join(root, "state");
+  const workspaces = new WorkspaceManager({ stateDir, roots: [root], homePath: root });
+  const created = workspaces.create({ name: "Work", snapshots: false });
+  const profile: AgentProfile = { id: "a1", name: "Browser", boundary: "confirm", desktop: { mode: "none" }, workspaces: { primary: created.id }, createdAt: 1 };
+  saveProfile(stateDir, profile);
+  saveProfile(stateDir, { id: "open", name: "Open", desktop: { mode: "none" }, createdAt: 2 });
+  return { root, stateDir, workspace: created.path, profile };
+}
+
+const resolve = (stateDir: string, agentId: string, more: Partial<Parameters<typeof resolveGateAgent>[0]> = {}) =>
+  resolveGateAgent({ stateDir, agentId, env: {}, sandbox: () => true, findBrowser: () => FAKE_BROWSER, ...more });
+
+/** Run `fn` with CAPYDESK_STATE_DIR set to `stateDir`. */
+async function inState<T>(stateDir: string, fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.CAPYDESK_STATE_DIR;
+  process.env.CAPYDESK_STATE_DIR = stateDir;
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.CAPYDESK_STATE_DIR;
+    else process.env.CAPYDESK_STATE_DIR = previous;
+  }
+}
+
+/** Run `fn` with stdout and stderr captured. */
+async function captured<T>(fn: () => Promise<T>): Promise<{ value: T; out: string; err: string }> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const write = { out: process.stdout.write, err: process.stderr.write };
+  process.stdout.write = ((chunk: string | Uint8Array) => (out.push(String(chunk)), true)) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => (err.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    return { value: await fn(), out: out.join(""), err: err.join("") };
+  } finally {
+    process.stdout.write = write.out;
+    process.stderr.write = write.err;
+  }
+}
+
+describe("the agent a gate serves", () => {
+  let state: ReturnType<typeof makeState>;
+  before(() => (state = makeState()));
+  after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+
+  test("finds the agent's files", () => {
+    const agent = resolve(state.stateDir, "a1");
+    const agentDir = path.join(state.stateDir, "agents", "a1");
+    assert.equal(agent.agentDir, agentDir);
+    assert.equal(agent.tmpDir, path.join(agentDir, "tmp"));
+    assert.equal(agent.tokenFile, path.join(agentDir, "tmp", ".browser-gate", "ws"));
+    assert.equal(agent.profileDir, path.join(agentDir, "harness-browser"));
+    assert.equal(agent.controlSocket, controlSocketPath(state.stateDir, "a1"));
+    assert.equal(agent.sandboxed, true);
+    assert.equal(agent.idleMs, 15 * 60_000);
+  });
+
+  test("refuses agents it can't keep apart", () => {
+    const refused = (agentId: string, more = {}, pattern?: RegExp) =>
+      assert.throws(() => resolve(state.stateDir, agentId, more), (error: Error) => error instanceof GateConfigError && (!pattern || pattern.test(error.message)));
+    refused("../a1", {}, /not an agent id/);
+    refused("main", {}, /default agent/);
+    refused("ghost", {}, /no agent "ghost"/);
+    refused("open", {}, /no workspace boundary/);
+    refused("a1", { sandbox: () => false }, /bubblewrap/);
+    refused("a1", { findBrowser: () => null }, /no Chrome/);
+    refused("a1", { env: { CAPYDESK_BROWSER_GATE_IDLE: "soon" } }, /CAPYDESK_BROWSER_GATE_IDLE/);
+    assert.equal(resolve(state.stateDir, "a1", { sandbox: () => false, allowUnsandboxed: true }).sandboxed, false);
+  });
+
+  test("reads the idle time in minutes", () => {
+    assert.equal(idleMsFrom(undefined), 15 * 60_000);
+    assert.equal(idleMsFrom(""), 15 * 60_000);
+    assert.equal(idleMsFrom("0"), 0);
+    assert.equal(idleMsFrom("2.5"), 150_000);
+    assert.throws(() => idleMsFrom("-1"), GateConfigError);
+  });
+
+  test("puts the control socket elsewhere when the path is too long for one", () => {
+    assert.equal(controlSocketPath("/srv/state", "a1"), "/srv/state/run/browser-gate-a1.sock");
+    const long = controlSocketPath(`/srv/${"x".repeat(100)}`, "a1");
+    assert.ok(long.startsWith(os.tmpdir()), long);
+    assert.ok(long.endsWith("browser-gate-a1.sock"));
+    assert.ok(Buffer.byteLength(long) < 104);
+  });
+
+  test("downloads go to the primary workspace, read again each time", () => {
+    const workspaces = agentWorkspaces(state.stateDir, "a1");
+    assert.equal(workspaces.length, 1);
+    assert.equal(downloadDirOf(workspaces), path.join(state.workspace, "downloads"));
+    assert.equal(downloadDirOf([]), null);
+    assert.equal(downloadDirOf([{ id: "w", name: "W", path: "/w", access: "read", primary: true }]), null);
+    assert.deepEqual(agentWorkspaces(state.stateDir, "ghost"), []);
+  });
+
+  test("login mode needs the desktop, except on a Mac", async () => {
+    assert.deepEqual(await loginDisplayOf(state.stateDir, "darwin"), { ok: true });
+    const linux = await loginDisplayOf(state.stateDir, "linux");
+    assert.equal(linux.ok, false);
+    assert.match(!linux.ok ? linux.reason : "", /npm run desktop -- start/);
+  });
+});
+
+describe("the control socket", () => {
+  let root: string;
+  before(() => (root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gate-ctl-")))));
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const handlers = (overrides: Partial<ControlHandlers> = {}): ControlHandlers & { calls: string[] } => {
+    const calls: string[] = [];
+    return {
+      calls,
+      status: () => ({ agentId: "a1" }),
+      login: async () => ({ display: ":1" }),
+      loginDone: () => void calls.push("login_done"),
+      stop: () => void calls.push("stop"),
+      ...overrides,
+    };
+  };
+
+  test("answers the commands, and only its owner may connect", async () => {
+    const socket = path.join(root, "run", "a.sock");
+    const fake = handlers();
+    const server = await serveControl(socket, fake);
+    try {
+      assert.equal(fs.statSync(socket).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.dirname(socket)).mode & 0o777, 0o700);
+      assert.deepEqual(await controlRequest(socket, "status"), { agentId: "a1" });
+      assert.deepEqual(await controlRequest(socket, "login"), { display: ":1" });
+      assert.equal(await controlRequest(socket, "login_done"), undefined);
+      assert.equal(await controlRequest(socket, "stop"), undefined);
+      await until(() => fake.calls.includes("stop"), 2_000, "stop");
+      assert.deepEqual(fake.calls, ["login_done", "stop"]);
+      // Unknown commands and junk get an error, and the connection stays usable.
+      const answers = await new Promise<string>((done) => {
+        const raw = net.connect(socket, () => raw.write('not json\n{"type":"exec","id":"x"}\n{"type":"status","id":"y"}\n'));
+        let text = "";
+        raw.on("data", (chunk) => {
+          text += chunk.toString();
+          if (text.split("\n").length > 2) {
+            raw.destroy();
+            done(text);
+          }
+        });
+      });
+      const [unknown, status] = answers.trim().split("\n").map((line) => JSON.parse(line) as { id: string; success: boolean; error?: string });
+      assert.deepEqual([unknown.id, unknown.success], ["x", false]);
+      assert.match(unknown.error ?? "", /unknown command/);
+      assert.deepEqual([status.id, status.success], ["y", true]);
+    } finally {
+      await server.close();
+    }
+    assert.equal(fs.existsSync(socket), false, "closing removes the socket");
+    await assert.rejects(controlRequest(socket, "status"), GateNotRunningError);
+  });
+
+  test("passes errors on", async () => {
+    const socket = path.join(root, "b.sock");
+    const server = await serveControl(socket, handlers({ login: async () => Promise.reject(new Error("the desktop is not running")) }));
+    try {
+      await assert.rejects(controlRequest(socket, "login"), /the desktop is not running/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("refuses a second gate, replaces a dead one's socket, leaves other files alone", async () => {
+    const socket = path.join(root, "c.sock");
+    const first = await serveControl(socket, handlers());
+    try {
+      await assert.rejects(serveControl(socket, handlers()), GateRunningError);
+      assert.deepEqual(await controlRequest(socket, "status"), { agentId: "a1" }, "the first one still answers");
+    } finally {
+      await first.close();
+    }
+
+    // A gate killed with SIGKILL leaves its socket file behind.
+    const dead = path.join(root, "d.sock");
+    const child = spawn(process.execPath, ["-e", "require('net').createServer().listen(process.argv[1], () => console.log('up'))", dead], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((done) => child.stdout!.once("data", () => done()));
+    child.kill("SIGKILL");
+    await new Promise((done) => child.once("exit", done));
+    assert.ok(fs.lstatSync(dead).isSocket());
+    const next = await serveControl(dead, handlers());
+    try {
+      assert.deepEqual(await controlRequest(dead, "status"), { agentId: "a1" });
+    } finally {
+      await next.close();
+    }
+
+    const file = path.join(root, "e.sock");
+    fs.writeFileSync(file, "mine");
+    await assert.rejects(serveControl(file, handlers()), /not a socket/);
+    assert.equal(fs.readFileSync(file, "utf8"), "mine");
+  });
+});
+
+describe("the browser-gate command", () => {
+  let state: ReturnType<typeof makeState>;
+  let agent: GateAgent;
+  before(() => {
+    state = makeState();
+    agent = resolve(state.stateDir, "a1");
+  });
+  after(() => fs.rmSync(state.root, { recursive: true, force: true }));
+
+  test("runs until stopped through its control socket", async () => {
+    const running = await runGate(agent);
+    try {
+      await stoppedByCommand(running);
+    } finally {
+      await running.shutdown();
+    }
+  });
+
+  async function stoppedByCommand(running: Awaited<ReturnType<typeof runGate>>) {
+    assert.match(fs.readFileSync(agent.tokenFile, "utf8"), /^ws:\/\/127\.0\.0\.1:\d+\/cdp\//);
+    const status = await controlRequest<GateStatus & { pid: number; sandboxed: boolean }>(agent.controlSocket, "status");
+    assert.equal(status.agentId, "a1");
+    assert.equal(status.browser, null);
+    assert.equal(status.pid, process.pid);
+    assert.equal(status.sandboxed, true);
+    assert.ok(status.port);
+
+    // A second gate for the same agent leaves the first one's address alone.
+    const address = fs.readFileSync(agent.tokenFile, "utf8");
+    await assert.rejects(runGate(agent), GateRunningError);
+    assert.equal(fs.readFileSync(agent.tokenFile, "utf8"), address);
+    assert.deepEqual((await controlRequest<GateStatus>(agent.controlSocket, "status")).port, status.port);
+
+    const { value, out } = await inState(state.stateDir, () => captured(() => main(["stop", "a1"])));
+    assert.equal(value, EXIT.ok);
+    assert.match(out, /stopping/);
+    assert.equal(await running.done, EXIT.ok);
+    assert.equal(fs.existsSync(agent.tokenFile), false);
+    assert.equal(fs.existsSync(agent.controlSocket), false);
+  }
+
+  test("stops when the agent's boundary is turned off", async () => {
+    const running = await runGate(agent, { checkEveryMs: 30 });
+    saveProfile(state.stateDir, { ...state.profile, boundary: undefined });
+    try {
+      assert.equal(await running.done, EXIT.config);
+    } finally {
+      saveProfile(state.stateDir, state.profile);
+      await running.shutdown();
+    }
+    assert.equal(fs.existsSync(agent.tokenFile), false);
+  });
+
+  test("checks its arguments and says when no gate runs", async () => {
+    await inState(state.stateDir, async () => {
+      for (const argv of [[], ["run"], ["fly", "a1"], ["status", "a1", "--force"], ["login", "--done"]]) {
+        const { value, err } = await captured(() => main(argv));
+        assert.equal(value, EXIT.config, argv.join(" "));
+        assert.match(err, /Usage/);
+      }
+      const status = await captured(() => main(["status", "a1"]));
+      assert.equal(status.value, EXIT.failed);
+      assert.match(status.err, /not running/);
+      const run = await captured(() => main(["run", "open"]));
+      assert.equal(run.value, EXIT.config);
+      assert.match(run.err, /no workspace boundary/);
+    });
+  });
+
+  test("starts and ends login mode for the user", { skip }, async () => {
+    const running = await runGate({ ...agent, browser: binary! }, { env: { CAPYDESK_BROWSER_ARGS: process.env.CAPYDESK_BROWSER_ARGS }, loginDisplay: () => ({ ok: true, headless: true }) });
+    try {
+      assert.deepEqual(await controlRequest(agent.controlSocket, "login"), { headless: true });
+      const status = await controlRequest<GateStatus>(agent.controlSocket, "status");
+      assert.equal(status.login, true);
+      assert.equal(status.browser?.mode, "login");
+      await controlRequest(agent.controlSocket, "login_done");
+      assert.equal((await controlRequest<GateStatus>(agent.controlSocket, "status")).login, false);
+      await until(() => running.gate.status().browser === null, 10_000, "the login browser to close");
+    } finally {
+      await running.shutdown();
+    }
   });
 });

@@ -31,7 +31,8 @@ import { checkRequest, type RuleContext } from "./rules";
 type Json = Record<string, unknown>;
 
 /** Where login mode shows its browser: an X display (":0"), the system's own windows (no display, macOS) or headless (tests). */
-export type LoginTarget = { ok: true; display?: string; headless?: boolean } | { ok: false; reason: string };
+export type LoginWhere = { display?: string; headless?: boolean };
+export type LoginTarget = ({ ok: true } & LoginWhere) | { ok: false; reason: string };
 
 export interface GateOptions {
   agentId: string;
@@ -82,6 +83,11 @@ export const CLOSE = {
 const CLIENT_ID_BASE = 2 ** 30;
 const MAX_MESSAGE = 64 * 1024 * 1024;
 
+interface LoginState {
+  timer: NodeJS.Timeout;
+  where: LoginWhere;
+}
+
 interface Running {
   process: ChildProcess;
   connection: CdpConnection;
@@ -125,7 +131,7 @@ export class BrowserGate {
   /** Sessions of a client that is gone: their events are not passed on. */
   private readonly retired = new Set<string>();
   private lastActivity = 0;
-  private login: { timer: NodeJS.Timeout } | null = null;
+  private login: LoginState | null = null;
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
   private readonly rules: RuleContext;
@@ -470,20 +476,23 @@ export class BrowserGate {
   // Login mode
   // ---------------------------------------------------------------------------
 
-  /** Show a browser on the agent's profile for the user to sign in; the client is kept out until it ends. */
-  async startLogin(): Promise<void> {
+  /** Show a browser on the agent's profile for the user to sign in; the client is kept out until it ends. Returns where it shows. */
+  async startLogin(): Promise<LoginWhere> {
     if (this.stopped) throw new Error("the browser gate is stopping");
-    if (this.login) return;
+    if (this.login) return this.login.where;
     const target = await this.options.loginDisplay();
     if (!target.ok) throw new Error(target.reason);
-    if (this.login) return;
-    this.login = { timer: setTimeout(() => this.finishLogin("signing in took too long"), this.options.loginTimeoutMs ?? 30 * 60_000) };
+    // Another call may have started it meanwhile.
+    const started = this.login as LoginState | null;
+    if (started) return started.where;
+    const where: LoginWhere = { ...(target.display ? { display: target.display } : {}), ...(target.headless ? { headless: true } : {}) };
+    this.login = { where, timer: setTimeout(() => this.finishLogin("signing in took too long"), this.options.loginTimeoutMs ?? 30 * 60_000) };
     this.login.timer.unref();
     this.log("login mode: the agent is kept out");
     this.dropClient(CLOSE.login, "the user is signing in to sites in this browser; try again later");
     await this.starting?.catch(() => {});
     await this.closeBrowser("login mode");
-    if (!this.login) return;
+    if (!this.login) throw new Error("login mode ended before the browser started");
     let running: Running;
     try {
       running = await this.launch("login", { headless: target.headless ?? false, display: target.display });
@@ -501,6 +510,7 @@ export class BrowserGate {
       if (typeof params.targetId === "string" && pages.delete(params.targetId) && pages.size === 0) this.finishLogin("the window was closed");
     });
     await running.connection.send("Target.setDiscoverTargets", { discover: true }).catch(() => {});
+    return where;
   }
 
   /** End login mode (the user is done, the window closed, or it took too long). */

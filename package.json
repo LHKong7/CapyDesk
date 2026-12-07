@@ -21,6 +21,7 @@
     "desktop:doctor": "tsx cli/capydesk.ts doctor",
     "mock:llm": "node scripts/mock-llm.mjs",
     "agent:test": "tsx scripts/agent-test.ts",
+    "browser-gate": "tsx capyspark/browser-gate.ts",
     "test:capyspark": "node --import tsx --test scripts/test-capyspark-*.ts capyspark/*.test.ts",
     "test:app": "node --import tsx scripts/e2e-app.ts"
   },
