@@ -334,6 +334,8 @@ export class AgentRegistry implements AgentHub {
     }
     const skills = [...new Set([...(agent.skills ?? []), ...(group.skills ?? [])])];
     const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
+    // The agent's gated browser serves its own chat only: members use the browser tools.
+    delete profile.browser;
     const boundary = memberBoundary(group, agent.boundary);
     if (boundary !== "off") profile.boundary = boundary;
     else delete profile.boundary;
@@ -1907,6 +1909,8 @@ export class AgentRegistry implements AgentHub {
    */
   private taskInstanceProfile(agent: AgentProfile, task: TaskProfile, board: boolean): AgentProfile {
     const profile: AgentProfile = { ...agent, id: taskInstanceId(task.id, board) };
+    // The agent's gated browser serves its own chat only (one client at a time): tasks use the browser tools.
+    delete profile.browser;
     if (task.trigger.kind === "folder") {
       const watched = task.trigger.workspaceId;
       const own = agent.workspaces ?? (agent.cwd ? undefined : { primary: HOME_WORKSPACE_ID });

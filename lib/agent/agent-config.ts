@@ -22,6 +22,14 @@ export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const DESKTOP_MODES = ["shared", "dedicated", "none"] as const;
 export type DesktopMode = (typeof DESKTOP_MODES)[number];
 
+/**
+ * How an agent uses a web browser. `tools`: CapySpark's browser tools (the
+ * default). `harness`: browser-harness through `bh`, in a Chrome the server's
+ * browser gate keeps for the agent (capyspark/browser-gate/, lib/agent/browser-gates.ts).
+ */
+export const BROWSER_MODES = ["tools", "harness"] as const;
+export type BrowserMode = (typeof BROWSER_MODES)[number];
+
 export const TOOL_PRESETS = ["full", "terminal", "readonly"] as const;
 export type ToolPreset = (typeof TOOL_PRESETS)[number];
 
@@ -109,6 +117,12 @@ export interface AgentProfile {
    * and only with a workspace boundary), through the write guard.
    */
   knowledge?: KnowledgeGrant[];
+  /**
+   * `harness`: no browser tools; the agent drives its own gated Chrome with
+   * browser-harness (`bh`) instead, and gets the built-in browser-harness skill.
+   * Only with a workspace boundary, never for the default agent.
+   */
+  browser?: { mode: "harness" };
   createdAt?: number;
 }
 
@@ -125,6 +139,10 @@ export function isSkillName(name: string): boolean {
 
 export function defaultAgentProfile(): AgentProfile {
   return { id: DEFAULT_AGENT_ID, name: "默认" };
+}
+
+export function browserMode(profile: AgentProfile): BrowserMode {
+  return profile.browser?.mode ?? "tools";
 }
 
 export function desktopMode(profile: AgentProfile): DesktopMode {
@@ -310,6 +328,16 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     if (knowledge.length) profile.knowledge = knowledge;
   }
 
+  if (input.browser !== undefined && input.browser !== null) {
+    if (!isObject(input.browser) || !BROWSER_MODES.includes(input.browser.mode as BrowserMode)) throw new Error("浏览器设置无效。");
+    if (input.browser.mode === "harness") {
+      // The gate hands its address only to the agent's sandboxed commands (its /tmp).
+      if (id === DEFAULT_AGENT_ID) throw new Error("默认 agent 不能使用 browser-harness。");
+      if (!profile.boundary) throw new Error("要使用 browser-harness，先给 agent 打开工作区边界（越界写需确认或严格）。");
+      profile.browser = { mode: "harness" };
+    }
+  }
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
@@ -319,7 +347,7 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
-    p.limits ?? null, p.mcp ?? null, p.knowledge ?? [],
+    p.limits ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
   ]);
   return launch(before) !== launch(after);
 }

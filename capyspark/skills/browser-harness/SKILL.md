@@ -1,5 +1,5 @@
 ---
-name: browser
+name: browser-harness
 description: Use your own Chrome through the bh command (browser-harness) to open web pages, read them, click, type, fill in forms, take screenshots, and download or upload files. Use it for sites that need JavaScript, a sign-in kept in the browser, or interaction; for a static page or an API, http_get is enough.
 ---
 
@@ -74,8 +74,9 @@ After an action that changes the page, wait (`wait_for_load()` or
 ## Rules
 
 - **Sign-ins, CAPTCHAs, two-factor codes, payments**: stop and tell the user
-  which site needs what. They sign the browser in themselves (CapyDesk's
-  login mode opens a window of this browser on the desktop); then try again.
+  which site needs what. They sign the browser in themselves ("登录网站" in
+  your settings in CapyDesk opens a window of this browser on the desktop);
+  then try again.
   Never type passwords, codes or payment details, and don't call
   `solve_captcha`.
 - Don't buy, post, send, delete, or submit personal data unless the user
@@ -89,7 +90,9 @@ After an action that changes the page, wait (`wait_for_load()` or
 - If `bh` says there is no browser for this agent, the gate isn't running:
   tell the user. If a call fails because the connection closed, the browser
   was idle and is closed; the next `bh` call starts it again, sign-ins kept.
-  While the user is signing in, calls are refused: wait for them.
+  While the user is signing in, calls are refused: wait for them. When the
+  machine has no room for another browser, the connection closes with that
+  reason: tell the user instead of retrying.
 - The browser has no window: `activate_tab` does nothing useful.
 - Don't run `bh --update`, `bh feedback` or `bh auth`, and don't install
   anything for the browser.

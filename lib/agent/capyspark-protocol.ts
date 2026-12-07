@@ -117,6 +117,8 @@ export interface CapySparkConfig {
   mcp: { servers?: string[] };
   /** Knowledge bases mounted on the agent (its own and its group's), read with the knowledge tools. */
   knowledge?: LaunchKnowledge[];
+  /** `harness`: no browser tools (the agent uses browser-harness through `bh`, with the built-in skill). */
+  browser?: { mode: "harness" };
   limits: { maxTurnsPerRun?: number };
   /** An agent test's process (lib/agent/agent-test.ts): it also offers the scripted model SELF_TEST_MODEL. */
   selfTest?: boolean;

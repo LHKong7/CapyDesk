@@ -37,7 +37,7 @@ import { checkDependencies, which, type DesktopStatus } from "../desktop/manager
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
-import { BROWSER_TOOLS, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
+import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
 import type {
   BrowserReply,
@@ -52,7 +52,7 @@ import type {
 import { AgentBridge, type AgentClient } from "./bridge";
 import { SELF_TEST_MODEL, type CapySparkCapabilities } from "./capyspark-protocol";
 import type { ModelGateway } from "./model-gateway";
-import { testInstanceId, testPaths } from "./profile";
+import { BROWSER_HARNESS_SKILL, testInstanceId, testPaths } from "./profile";
 import type { AgentEvent, ChatMessage, ContentBlock, ServerMessage } from "./protocol";
 import { writeAgentSettings } from "./settings";
 import { messageText } from "./transcript";
@@ -569,10 +569,11 @@ export class AgentTest {
     });
 
     const caps = this.capabilities;
-    if ((profile.skills ?? []).length || caps?.skillWarnings.length) {
+    const expected = [...(profile.skills ?? []), ...(browserMode(profile) === "harness" ? [BROWSER_HARNESS_SKILL] : [])];
+    if (expected.length || caps?.skillWarnings.length) {
       await this.step("skills-loaded", "runtime", "技能加载", async () => {
         const loaded = new Set(caps?.skills.map((skill) => skill.name) ?? []);
-        const missing = (profile.skills ?? []).filter((name) => !loaded.has(name));
+        const missing = expected.filter((name) => !loaded.has(name));
         const warnings = caps?.skillWarnings ?? [];
         if (missing.length) return fail(`没有加载：${missing.join("、")}${warnings.length ? `（${shorten(warnings.join("；"), 300)}）` : ""}。`);
         if (warnings.length) return warn(`加载了 ${loaded.size} 个，有提示：${shorten(warnings.join("；"), 300)}`);
@@ -806,6 +807,8 @@ export class AgentTest {
 
   /** Whether the agent's tool selection includes browser tools (they exist only with a browser installed). */
   private wantsBrowser(): boolean {
+    // With browser-harness the agent has no browser tools; its gate is checked instead.
+    if (browserMode(this.input.profile) === "harness") return false;
     const tools = this.input.profile.tools;
     if (!tools || "preset" in tools) return true;
     return tools.custom.some((name) => name === "*" || (name.startsWith("browser") && !name.startsWith("mcp__")));
