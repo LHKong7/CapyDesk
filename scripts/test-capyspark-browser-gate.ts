@@ -233,6 +233,7 @@ async function until(check: () => boolean, timeoutMs = 10_000, what = "condition
 
 const PAGE = `<!doctype html><html><head><title>Gate test</title></head><body>
 <input type="file" id="f"><a id="dl" href="/download">Download</a>
+<button id="b" style="position:absolute;left:200px;top:200px;width:100px;height:40px" onclick="document.title='clicked'">Click</button>
 </body></html>`;
 
 describe("the browser gate", { skip }, () => {
@@ -309,6 +310,26 @@ describe("the browser gate", { skip }, () => {
     await until(() => fs.existsSync(tokenFile), 2_000, "the address file");
     assert.equal(address(), first);
     assert.equal(gate.status().browser, null, "no browser before the first connection");
+  });
+
+  test("serves browser-harness's sequence of calls", async () => {
+    const client = await Client.open(address());
+    try {
+      await client.send("Target.setDiscoverTargets", { discover: true });
+      const { sessionId: browserSession } = (await client.send("Target.attachToBrowserTarget")) as { sessionId: string };
+      await client.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, browserSession);
+      const sessionId = await openPage(client);
+      await Promise.all(["DOM.enable", "Runtime.enable", "Network.enable"].map((method) => client.send(method, {}, sessionId)));
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await client.send("Input.dispatchMouseEvent", { type, x: 250, y: 220, button: "left", clickCount: 1 }, sessionId);
+      }
+      assert.equal(await evaluate(client, "document.title", sessionId), "clicked");
+      const shot = (await client.send("Page.captureScreenshot", { format: "png" }, sessionId)) as { data: string };
+      assert.equal(Buffer.from(shot.data, "base64").subarray(1, 4).toString(), "PNG");
+      assert.ok(client.events.some((event) => event.method === "Target.targetCreated"), "discovery events arrive");
+    } finally {
+      client.close();
+    }
   });
 
   test("refuses a wrong token, other paths and web pages", async () => {

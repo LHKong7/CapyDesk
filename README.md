@@ -290,6 +290,58 @@ every member's group conversation over (their old sessions go to the trash);
 the group's messages, workspace and NOTES.md stay. File names in members'
 answers are links that open the file in the 文件 tab.
 
+### A browser for browser-harness
+
+[browser-harness](https://github.com/browser-use/browser-harness) lets an
+agent drive Chrome by writing short Python scripts. CapyDesk can give one
+agent such a browser through a **browser gate**: a small process of its own,
+apart from the server, that keeps a headless Chrome for that agent and passes
+the agent's Chrome DevTools Protocol traffic on, refusing what would get
+around the agent's boundary: opening local files, uploading files from outside
+its workspaces and `/tmp`, choosing where downloads go, reading every cookie,
+and browser-wide commands. The gate's address carries a token and is written
+into the agent's sandbox `/tmp`, so other agents with a boundary can't use it.
+Design: [docs/browser-gate-design.md](docs/browser-gate-design.md). The gate
+is new: its tests use a CDP client of their own, and the whole path with
+browser-harness on Ubuntu is still to be tried out.
+
+It needs an agent with a boundary (越界写需确认 or 严格; the default agent
+can't have a gate), a working `bwrap` (`npm run desktop:doctor`), a Chrome that
+isn't a snap (`--chrome` above) and Python 3.11 or newer (or
+[uv](https://docs.astral.sh/uv/)) for browser-harness. The agent's id is in
+its settings.
+
+```bash
+npm run build                                          # the gate runs from build/capyspark/
+sudo ./scripts/install-browser-gate.sh <agent id> --now
+```
+
+The script installs browser-harness (a pinned version,
+`BROWSER_HARNESS_VERSION`) in `/opt/browser-harness`, the `bh` command the
+agent calls, and the systemd service `capydesk-browser-gate@<agent id>`, run as
+the CapyDesk user with the settings in `/etc/capydesk/capydesk.env`. Then, in
+the agent's settings, leave out the `browser_*` tools (or it has two browsers
+with separate sign-ins), add `scripts/skills/browser/SKILL.md` to the 技能库
+and tick it, and consider 智能体自审, so the reviewer sees each script the
+agent runs.
+
+Signing in to sites is up to you: `npm run browser-gate -- login <agent id>`
+opens a window of the agent's browser on the desktop (take over first if
+agents are working there) and keeps the agent out until you close it, run the
+command again with `--done`, or 30 minutes pass. Sign-ins stay in
+`.capydesk/agents/<id>/harness-browser/`, and the agent can use every one of
+them, so sign in only where it should act.
+
+`npm run browser-gate -- status <agent id>` shows whether Chrome and a client
+are there. Chrome closes after 15 minutes without requests
+(`CAPYDESK_BROWSER_GATE_IDLE`) and starts again with the next `bh` call;
+downloads land in the agent's primary workspace's `downloads/`. Logs:
+`journalctl -u capydesk-browser-gate@<agent id>`. Without systemd, run the gate
+in a terminal with `npm run browser-gate -- run <agent id>`. Agents without a
+boundary (the default agent among them) can read the gate's address too, as
+they can read CapyDesk's state directory; the agent's group member, task and
+test instances can't.
+
 ### Approval modes
 
 | Mode | Behavior |
@@ -412,6 +464,9 @@ npm run desktop -- logs session --lines 100
 Shortcuts: `npm run desktop:start`, `desktop:stop`, `desktop:status` and
 `desktop:doctor`.
 
+The browser gate has a command of its own, `npm run browser-gate -- run|login|status|stop <agent id>`;
+see [A browser for browser-harness](#a-browser-for-browser-harness).
+
 The desktop runs on its own, separate from the web server. Restarting or
 stopping `npm run dev` leaves it running. Stop it with
 `npm run desktop:stop` or the ■ button in the UI.
@@ -434,6 +489,7 @@ same variables, for example when you click Start in the UI.
 | `CAPYDESK_BROWSER`         | the first found    | Chrome/Chromium for the browser tools: a path or command. Otherwise `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`, `microsoft-edge` on `PATH` (a deb build before Ubuntu's snap wrapper) |
 | `CAPYDESK_BROWSER_ARGS`    | none               | Extra Chrome switches, e.g. `--no-sandbox` where Chrome's sandbox can't run (some containers) |
 | `CAPYDESK_BROWSER_TRANSPORT` | `pipe`           | `port` connects over `--remote-debugging-port` and DevToolsActivePort instead of a pipe (a local port other processes could use) |
+| `CAPYDESK_BROWSER_GATE_IDLE` | `15`             | Minutes without requests before a browser gate closes its Chrome (`0`: never); see [A browser for browser-harness](#a-browser-for-browser-harness) |
 | `CAPYDESK_CAPYSPARK_DIR`        | `./.capydesk/capyspark` | CapySpark's directory: `auth.json`, `models.json`, `settings.json`, `mcp.json`, `AGENTS.md`, `skills/`, sessions. A `.capydesk/igor` (or `.capydesk/pi`) from an older version is moved here on the first start |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … | none | Provider API keys, read by the model gateway (and left in the agents' environment) |
 | `CAPYDESK_AUTOSTART`       | off                | `1` makes the web server start the desktop when it boots        |
