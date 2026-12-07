@@ -248,9 +248,11 @@ socket 在 `<stateDir>/run/browser.sock`；路径过长时和 `gateway.sock` 一
 
 | 放行 | 拒绝 |
 |---|---|
-| `Page`、`Runtime`、`DOM`、`DOMSnapshot`、`CSS`、`Input`、`Accessibility`、`Emulation`、`Log`、`Network`（不含下列例外）、`Fetch`（只在自己的会话上）、`Target`（受归属限制）、`Browser.getVersion` | `Browser.close`、`Browser.crash`、`Browser.setDownloadBehavior`、`Browser.grantPermissions`、`Target.createBrowserContext`、`Target.exposeDevToolsProtocol`、`Storage.getCookies`（不限网站的 cookie 读取）、`Network.getAllCookies`、`SystemInfo`、`Tracing` |
+| `Page`、`Runtime`、`DOM`、`DOMSnapshot`、`CSS`、`Input`、`Accessibility`、`Emulation`、`Log`、`Network`（不含下列例外）、`Fetch`（只在自己的会话上）、`Target`（受归属限制）、`Browser.getVersion` | `Browser.close`、`Browser.crash`、`Browser.setDownloadBehavior`、`Browser.grantPermissions`、`Target.createBrowserContext`、`Target.exposeDevToolsProtocol`、`Storage.getCookies`（不限网站的 cookie 读取）、`Network.getAllCookies`、`Network.loadNetworkResource`（按 URL 加载，可能读到本地文件）、`Page.handleFileChooser`、`SystemInfo`、`Tracing` |
 
 被拒绝的方法回复标准的 CDP 错误（`{"error":{"code":-32601,"message":"… is not allowed for this client"}}`），客户端不会因此挂起。
+
+放行的方法里还有几个要检查参数，因为 Chrome 在沙箱外读写文件：`DOM.setFileInputFiles` 和 `Input.dispatchDragEvent`（`data.files`）的路径只允许 owner 所属实例的 tmp（沙箱里的 `/tmp` 要换算成实例目录下的 `tmp/`）和它的工作区；`Page.navigate`、`Target.createTarget` 的 URL 先用 `checkUrl` 检查，比网络层拦截更早给出清楚的错误。做法和 `docs/browser-gate-design.md` 的网关相同。
 
 ### 网络层的 URL 策略
 
@@ -402,6 +404,8 @@ interface BrowserProvider {
 6. 网站经验知识库和 helpers。
 
 每个阶段单独可用：第 1 阶段之后浏览器能活过 agent 重启；第 2 阶段之后 browser-harness 能接入；第 3 阶段之后它的动作能被审批。
+
+在这之前，可以先用 `docs/browser-gate-design.md` 的浏览器网关让一个 agent 用上 browser-harness：一个独立进程，不改服务器和 CapySpark。它的令牌校验、方法白名单、参数检查和登录模式以后搬进第 2 阶段。
 
 ## 附录：browser-harness 调研要点
 
