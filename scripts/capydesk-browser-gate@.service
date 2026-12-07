@@ -1,0 +1,34 @@
+# The browser gate for one agent (docs/browser-gate-design.md), as a systemd
+# template: capydesk-browser-gate@<agent id>.service. It gives that agent its
+# own headless Chrome, reachable over a token-checked CDP endpoint from the
+# agent's sandbox, for browser-harness (the bh command).
+# scripts/install-browser-gate.sh fills in the @…@ values and installs it.
+
+[Unit]
+Description=CapyDesk browser gate for agent %i
+Documentation=file://@DIR@/docs/browser-gate-design.md
+After=capydesk.service
+
+[Service]
+Type=simple
+# The user CapyDesk runs as: the gate reads its state directory and writes
+# into the agent's sandbox folder.
+User=@USER@
+WorkingDirectory=@DIR@
+Environment=PATH=@PATH@
+# The same settings as CapyDesk's service: CAPYDESK_STATE_DIR, PORT,
+# CAPYDESK_BROWSER, CAPYDESK_BROWSER_ARGS, and CAPYDESK_BROWSER_GATE_IDLE
+# (minutes without requests before Chrome closes). "-": none is fine.
+EnvironmentFile=-@ENV_FILE@
+ExecStart=@NODE@ @DIR@/build/capyspark/browser-gate.mjs run %i
+Restart=on-failure
+RestartSec=5
+# Exit status 2: this agent can't have a gate as it is set up (no such agent,
+# no workspace boundary, no bubblewrap, no Chrome, or another gate runs for
+# it); journalctl says why. Starting again wouldn't help.
+RestartPreventExitStatus=2
+TimeoutStopSec=20
+# The default KillMode (control-group): the gate's Chrome stops with it.
+
+[Install]
+WantedBy=multi-user.target
