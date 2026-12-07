@@ -1,6 +1,6 @@
 # 设计说明：浏览器网关（让一个 agent 用 browser-harness）
 
-状态：已实现（`capyspark/browser-gate/`，命令 `npm run browser-gate`），还没有在 Ubuntu 虚拟机上用真的 browser-harness 走通（见“需要先验证的事”）。
+状态：第一步（独立运行的网关）已实现：`capyspark/browser-gate/`，命令 `npm run browser-gate`。第二步（由 CapyDesk 管理，见“由 CapyDesk 管理”）是方案。两步都还没有在 Ubuntu 虚拟机上用真的 browser-harness 走通（见“需要先验证的事”）。
 
 浏览器网关是一个独立的小进程，替一个 agent 持有一个 Chrome。这个 agent 在自己的沙箱里用 [browser-harness](https://github.com/browser-use/browser-harness) 写 Python、通过 CDP 操作这个 Chrome；别的 agent 用不了它。网关在转发 CDP 时，把能越过工作区边界的几个口子堵上。
 
@@ -24,7 +24,7 @@
 2. 其他开了边界的 agent 用不了这个浏览器，也读不到它的令牌。
 3. 通过这个浏览器读不到、写不进 agent 自己的边界以外的文件，打不开 CapyDesk 自己的界面（CDP 发起的导航）。
 4. 用户能给这个浏览器登录网站，登录时 agent 看不到。
-5. 不改 CapyDesk 服务器、bridge 和 CapySpark worker；能单独装、单独卸。
+5. 不改 CapyDesk 服务器、bridge 和 CapySpark worker；能单独装、单独卸。（第一步的目标。第二步改由服务器运行网关，见“由 CapyDesk 管理”。）
 
 不做：和 `browser_*` 工具共用一个浏览器和登录状态；多个客户端共用一个浏览器；动作审批（坐标点击还原成元素）；计入 CapyDesk 的浏览器名额；界面上的入口。这些都在浏览器服务里做。
 
@@ -287,6 +287,53 @@ systemd 模板：用和 CapyDesk 服务相同的用户（`--user`，默认运行
 
 令牌校验、方法白名单、参数检查（URL、上传路径、下载目录）、会话清理和登录模式可以原样搬进浏览器服务。到那时网关下线，这个 agent 打开 `browser.cdp`，`bh` 改为读 `CAPYSPARK_CDP_WS`。
 
+## 由 CapyDesk 管理
+
+第一步的网关由 systemd 或命令行运行，CapyDesk 不知道它的存在：界面上看不到它的状态，登录要到服务器上运行命令，它的 Chrome 不算进浏览器名额，agent 的设置（去掉 `browser_*` 工具、导入并勾选技能）要用户自己改。第二步让服务器来运行它，网关本身（端点、令牌文件、规则、会话、空闲关闭、登录模式）不变。
+
+### 设置
+
+- 新的 profile 字段 `browser?: { mode: "harness" }`（`BROWSER_MODES = ["tools", "harness"]`；默认的 `tools` 不存）。agent 设置里加一栏“浏览器”：CapyDesk 浏览器工具（默认）或 browser-harness（浏览器网关）。
+- 校验（`normalizeProfile`）：`harness` 要求工作区边界，默认 agent 不能用，和网关的启动检查一致。
+- 选了 `harness` 时：
+  - CapySpark 不加载浏览器模块（`CapySparkConfig.browser`）：没有 `browser_*` 工具，也没有它们的提示词。
+  - 自动加载内置技能 `browser-harness`，不用再导入技能库。技能从 `scripts/skills/browser/` 移到 `capyspark/skills/browser-harness/`，作为技能目录传给 CapySpark（`skills.dirs`）；技能目录对边界是只读目录，沙箱里也挂着，所以严格模式也读得到。
+  - `needsRestart` 包含这个字段：工具和技能变了，agent 进程要重启。
+- 群成员实例和定时任务实例去掉这个设置（`instanceProfile`、`taskInstanceProfile`），用 CapyDesk 自带的浏览器工具：网关只服务 agent 自己的私聊，令牌只写在 agent 的 tmp 里，而且一次只有一个客户端（见“待决定的问题”第 3 条）。测试实例保留设置（没有 `browser_*` 工具，有技能），测试报告多一项“浏览器网关”，列出网关的状态。
+
+### 进程
+
+- `lib/agent/browser-gates.ts` 的 `BrowserGates`，registry 持有一个。每个选了 `harness` 的 agent 有一个网关进程：`browser-gate.ts run <agent id> --managed`。开发时用源码加 tsx，生产用 `build/capyspark/browser-gate.mjs`（`capyspark-entry.ts` 选，`CAPYDESK_BROWSER_GATE_ENTRY` 可覆盖），环境是服务器的，另外设 `CAPYDESK_STATE_DIR`。
+- 设置打开就一直运行：服务器启动时、保存设置时启动；关掉设置、删除 agent、服务器关闭时停止。网关进程本身很小（不开 Chrome 时几十 MB），Chrome 仍然是第一次连接时才启动、空闲后关闭。
+- `--managed` 时网关和服务器之间走 stdio：
+  - stdin 关闭时网关停止，服务器崩溃后不会留下孤儿进程。
+  - stdout 一行一个 JSON：`ready`；`status`（状态变化时立即发，最后请求时间变化时最多每 10 秒发一次）；`request`（`browser_start`：Chrome 启动前问服务器，得到答复才启动）；`browser_stopped`。
+  - stdin 一行一个 JSON：`response`（答复 `request`）、`login`、`login_done`（带 id，网关用 `response` 答复）。
+  - 日志写到 stderr，服务器加上 `[browser-gate <id>]` 记进自己的日志。
+  - 控制 socket 照样打开，`npm run browser-gate -- status <id>` 和 `login` 仍然能用。
+- 退出码 2（agent 不满足条件、没有 bwrap、没有 Chrome、已经有别的网关）不重启，原因（stderr 的最后一行）显示在设置里。其他退出按模型网关的办法退避重启：1 秒起，每次加倍，最多 30 秒，稳定运行 1 分钟后复位。
+- 第一步的 systemd 服务和服务器管理二选一：systemd 的网关在运行时，服务器启动的网关以退出码 2 退出，设置里提示先停掉 `capydesk-browser-gate@<id>`。
+
+### 名额
+
+Chrome 启动前（agent 用的和登录用的都算）网关发 `browser_start`，服务器用 registry 的 `browserRequest` 判断，键是 `gate:<agent id>`：和各 agent 自带的浏览器一起受 `CAPYDESK_MAX_BROWSERS` 和内存限制，需要时先停掉空闲的 agent。没有名额时：agent 的连接以 1011 关闭，原因写在关闭理由里，`bh` 会打印出来；登录请求返回这个原因。Chrome 退出后网关发 `browser_stopped`。
+
+### 界面和协议
+
+- `AgentSummary.browserGate`（registry 的 roster 合并进去）：`state`（`starting`、`running`、`failed`、`stopped`）、`error`、`chrome`（`off`、`agent`、`login`）、`client`、`lastActivity`、`harnessInstalled`（`/opt/browser-harness/bin/browser-harness` 和 `bh` 都在）。
+- 新的请求 `browser_gate`（`op: "login" | "login_done"`），用 `reply` 回复；`login` 回复窗口开在哪里。在 `agent-ws.ts` 里检查形状。
+- agent 设置的“浏览器”一栏：选择方式；选了 browser-harness 时显示状态、错误、“登录网站”和“登录完成”按钮；没装 browser-harness 时提示运行 `sudo ./scripts/install-browser-gate.sh`。
+
+### 安装
+
+`scripts/install-browser-gate.sh` 不带 agent id 时只装 browser-harness 和 `bh`，所有 agent 共用；带 agent id 时另外装第一步的 systemd 服务（不用 CapyDesk 管理时）。
+
+### 测试（第二步）
+
+- profile 的校验、`needsRestart`、`buildCapySparkConfig`（`browser` 字段、技能目录）、实例去掉设置。
+- `BrowserGates` 跑真的网关进程：不满足条件时退出码 2 和原因、不重启；正常时 `ready` 和 `status`；停止；stdin 关闭后网关退出；没有名额时连接以 1011 关闭；登录和登录完成（无界面，测试用）。
+- worker 在 `harness` 时没有 `browser_*` 工具。
+
 ## 文件
 
 | 文件 | 内容 |
@@ -345,4 +392,5 @@ systemd 模板：用和 CapyDesk 服务相同的用户（`--user`，默认运行
 2. （已完成）网关：端点、令牌文件、转发、会话清理、下载、空闲关闭，加上测试。
 3. （已完成）控制 socket 和命令：`login`、`status`、`stop`，登录模式。
 4. （已完成）部署：`bh`、安装脚本、systemd 模板、技能模板、README 和 CLAUDE.md。
-5. 在虚拟机上逐条完成“需要先验证的事”，再给一个 agent 打开。
+5. 由 CapyDesk 管理（第二步）：profile 设置和它对 CapySpark 的影响；网关的 `--managed`、`BrowserGates` 和名额；协议和设置界面；安装脚本和文档。
+6. 在虚拟机上逐条完成“需要先验证的事”，再给一个 agent 打开。
