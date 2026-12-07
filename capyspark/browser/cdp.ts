@@ -102,6 +102,7 @@ export class CdpConnection {
   private readonly pending = new Map<number, { method: string; resolve: (value: Json) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   private readonly handlers = new Map<string, Set<Handler>>();
   private readonly closeHandlers = new Set<(reason: string) => void>();
+  private rawHandler: ((text: string, message: Json) => void) | null = null;
   closed = false;
 
   constructor(private readonly transport: Transport) {
@@ -118,7 +119,10 @@ export class CdpConnection {
     }
     if (typeof message.id === "number") {
       const pending = this.pending.get(message.id);
-      if (!pending) return;
+      if (!pending) {
+        this.rawHandler?.(text, message);
+        return;
+      }
       this.pending.delete(message.id);
       clearTimeout(pending.timer);
       const error = message.error as { message?: string; code?: number } | undefined;
@@ -135,6 +139,7 @@ export class CdpConnection {
         /* a listener's failure is its own */
       }
     }
+    this.rawHandler?.(text, message);
   }
 
   private shut(reason: string) {
@@ -168,6 +173,20 @@ export class CdpConnection {
     if (!set) this.handlers.set(method, (set = new Set()));
     set.add(handler);
     return () => set.delete(handler);
+  }
+
+  /**
+   * Relay traffic (the browser gate, docs/browser-gate-design.md): `handler`
+   * gets every event and every answer to a request this connection didn't
+   * send itself, as the browser's text and parsed. One handler at a time.
+   */
+  onRaw(handler: ((text: string, message: Json) => void) | null) {
+    this.rawHandler = handler;
+  }
+
+  /** Send a message as it is (its id must not collide with this connection's own, which count up from 1). */
+  sendRaw(text: string) {
+    if (!this.closed) this.transport.send(text);
   }
 
   onClose(handler: (reason: string) => void): () => void {
