@@ -405,7 +405,7 @@ interface BrowserProvider {
 
 每个阶段单独可用：第 1 阶段之后浏览器能活过 agent 重启；第 2 阶段之后 browser-harness 能接入；第 3 阶段之后它的动作能被审批。
 
-在这之前，可以先用 `docs/browser-gate-design.md` 的浏览器网关（已实现，`capyspark/browser-gate/`）让一个 agent 用上 browser-harness：一个独立进程，不改服务器和 CapySpark。它的令牌校验、方法白名单、参数检查和登录模式以后搬进第 2 阶段。
+在这之前，可以先用 `docs/browser-gate-design.md` 的浏览器网关（已实现，`capyspark/browser-gate/`）让一个 agent 用上 browser-harness：一个独立的进程，由服务器为设置里选了 browser-harness 的 agent 运行（也可以用 systemd）。它的令牌校验、方法白名单、参数检查和登录模式以后搬进第 2 阶段。
 
 ## 附录：browser-harness 调研要点
 

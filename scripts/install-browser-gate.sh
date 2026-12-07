@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Give one CapyDesk agent a browser it drives with browser-harness, through a
-# browser gate (docs/browser-gate-design.md): browser-harness in
-# /opt/browser-harness, the bh command, and the gate as a systemd service,
-# capydesk-browser-gate@<agent id>.
+# Let CapyDesk agents drive a browser with browser-harness, through a browser
+# gate (docs/browser-gate-design.md): browser-harness in /opt/browser-harness
+# and the bh command. Then set an agent's 浏览器 to browser-harness in its
+# settings, and CapyDesk runs its gate. With an agent id, the gate is a
+# systemd service instead, capydesk-browser-gate@<agent id>, run outside CapyDesk.
 #
-#   sudo ./scripts/install-browser-gate.sh <agent id>         # install, enable the agent's gate
+#   sudo ./scripts/install-browser-gate.sh                    # install browser-harness and bh
+#   sudo ./scripts/install-browser-gate.sh <agent id>         # … and enable the agent's gate service
 #   sudo ./scripts/install-browser-gate.sh <agent id> --now   # … and (re)start it now
 #   ./scripts/install-browser-gate.sh <agent id> --print      # only show the unit it would write
 #
@@ -18,11 +20,11 @@
 # BROWSER_HARNESS_VERSION picks the browser-harness release (default 0.1.15);
 # try a new one on a test agent first. The agent needs a workspace boundary,
 # bubblewrap and a Chrome (scripts/install-ubuntu-deps.sh --chrome): the gate
-# checks when it starts and says why it won't run in its log.
+# checks when it starts and says why it won't run (in the agent's settings, or its log).
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true # bash 5.2: no special `&` in ${a//x/y}
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "$*" >&2; exit 1; }
 warn() { echo "Warning: $*" >&2; }
 
@@ -56,69 +58,75 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-[[ -n ${agent} ]] || { usage >&2; exit 1; }
-# The agent id rule of lib/agent/agent-config.ts.
-[[ ${agent} =~ ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]] || die "Not an agent id: ${agent} (the id is in the agent's settings, not its name)."
-[[ ${agent} != main ]] || die "The default agent can't have a browser gate: its files aren't kept apart from CapyDesk's. Create an agent for the browser."
 [[ ${version} =~ ^[0-9]+(\.[0-9]+)*[a-z0-9.+-]*$ ]] || die "Not a version: ${version}"
-[[ -f ${template} ]] || die "Missing ${template}."
-[[ ${env_file} == /* ]] || die "--env-file needs an absolute path."
+if [[ -z ${agent} ]]; then
+  [[ ${now} == no && ${print} == no ]] || die "--now and --print are for an agent's gate service: name the agent."
+else
+  # The agent id rule of lib/agent/agent-config.ts.
+  [[ ${agent} =~ ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]] || die "Not an agent id: ${agent} (the id is in the agent's settings, not its name)."
+  [[ ${agent} != main ]] || die "The default agent can't have a browser gate: its files aren't kept apart from CapyDesk's. Create an agent for the browser."
+  [[ -f ${template} ]] || die "Missing ${template}."
+  [[ ${env_file} == /* ]] || die "--env-file needs an absolute path."
+fi
 service="capydesk-browser-gate@${agent}.service"
 
-# --- Who runs it (as scripts/install-service.sh) ------------------------------
+# --- Who runs the gate service (as scripts/install-service.sh) -----------------
 
-if [[ -z ${user} ]]; then
-  if [[ ${EUID} -eq 0 ]]; then user="${SUDO_USER:-}"; else user=$(id -un); fi
-fi
-if [[ -z ${user} || (${user} == root && ${user_given} == no) ]]; then
-  die "Run this with sudo as the user CapyDesk runs as, or name it with --user."
-fi
-id "${user}" >/dev/null 2>&1 || die "No such user: ${user}"
-
-# The user's node: their login shell's PATH, then their interactive shell's
-# (nvm sets it up in ~/.bashrc), then root's.
-find_node() {
-  if [[ ${EUID} -ne 0 ]]; then
-    command -v node || true
-    return
+unit=""
+if [[ -n ${agent} ]]; then
+  if [[ -z ${user} ]]; then
+    if [[ ${EUID} -eq 0 ]]; then user="${SUDO_USER:-}"; else user=$(id -un); fi
   fi
-  local home flags found
-  home=$(getent passwd "${user}" | cut -d: -f6)
-  for flags in -lc -ic; do
-    found=$(cd / && runuser -u "${user}" -- env -i HOME="${home}" USER="${user}" LOGNAME="${user}" TERM=dumb \
-      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-      bash "${flags}" 'command -v node' </dev/null 2>/dev/null | tail -n 1) || true
-    if [[ ${found} == /* && -x ${found} ]]; then
-      echo "${found}"
+  if [[ -z ${user} || (${user} == root && ${user_given} == no) ]]; then
+    die "Run this with sudo as the user CapyDesk runs as, or name it with --user."
+  fi
+  id "${user}" >/dev/null 2>&1 || die "No such user: ${user}"
+
+  # The user's node: their login shell's PATH, then their interactive shell's
+  # (nvm sets it up in ~/.bashrc), then root's.
+  find_node() {
+    if [[ ${EUID} -ne 0 ]]; then
+      command -v node || true
       return
     fi
+    local home flags found
+    home=$(getent passwd "${user}" | cut -d: -f6)
+    for flags in -lc -ic; do
+      found=$(cd / && runuser -u "${user}" -- env -i HOME="${home}" USER="${user}" LOGNAME="${user}" TERM=dumb \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        bash "${flags}" 'command -v node' </dev/null 2>/dev/null | tail -n 1) || true
+      if [[ ${found} == /* && -x ${found} ]]; then
+        echo "${found}"
+        return
+      fi
+    done
+    command -v node || true
+  }
+
+  [[ -n ${node} ]] || node=$(find_node)
+  [[ -n ${node} ]] || die "Can't find node for ${user}; name it with --node /path/to/node."
+  [[ ${node} == /* && -x ${node} ]] || die "Not an executable with an absolute path: ${node}"
+
+  # systemd would read these characters as quoting or specifiers.
+  bad=$'[[:space:]%"\'\\\\$]'
+  for value in "${dir}" "${node}" "${user}" "${env_file}"; do
+    [[ ! ${value} =~ ${bad} ]] || die "Unsupported character (space, %, quote, backslash or \$) in: ${value}"
   done
-  command -v node || true
-}
 
-[[ -n ${node} ]] || node=$(find_node)
-[[ -n ${node} ]] || die "Can't find node for ${user}; name it with --node /path/to/node."
-[[ ${node} == /* && -x ${node} ]] || die "Not an executable with an absolute path: ${node}"
+  system_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  node_dir=$(dirname "${node}")
+  case ":${system_path}:" in
+    *":${node_dir}:"*) path=${system_path} ;;
+    *) path="${node_dir}:${system_path}" ;;
+  esac
 
-# systemd would read these characters as quoting or specifiers.
-bad=$'[[:space:]%"\'\\\\$]'
-for value in "${dir}" "${node}" "${user}" "${env_file}"; do
-  [[ ! ${value} =~ ${bad} ]] || die "Unsupported character (space, %, quote, backslash or \$) in: ${value}"
-done
-
-system_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-node_dir=$(dirname "${node}")
-case ":${system_path}:" in
-  *":${node_dir}:"*) path=${system_path} ;;
-  *) path="${node_dir}:${system_path}" ;;
-esac
-
-unit=$(<"${template}")
-unit=${unit//@USER@/${user}}
-unit=${unit//@DIR@/${dir}}
-unit=${unit//@NODE@/${node}}
-unit=${unit//@PATH@/${path}}
-unit=${unit//@ENV_FILE@/${env_file}}
+  unit=$(<"${template}")
+  unit=${unit//@USER@/${user}}
+  unit=${unit//@DIR@/${dir}}
+  unit=${unit//@NODE@/${node}}
+  unit=${unit//@PATH@/${path}}
+  unit=${unit//@ENV_FILE@/${env_file}}
+fi
 
 if [[ ${print} == yes ]]; then
   printf '%s\n' "${unit}"
@@ -128,11 +136,13 @@ fi
 # --- Checks ------------------------------------------------------------------
 
 [[ ${EUID} -eq 0 ]] || die "Please run as root: sudo ${invocation}"
-[[ -d /run/systemd/system ]] || die "systemd isn't running on this machine (a container?): run the gate by hand with npm run browser-gate -- run ${agent}."
-runuser -u "${user}" -- test -r "${dir}/package.json" || die "${user} can't read ${dir}."
-[[ -d ${dir}/node_modules/ws ]] || die "Run npm install in ${dir} first."
 built=yes
-[[ -f ${dir}/build/capyspark/browser-gate.mjs ]] || built=no
+if [[ -n ${agent} ]]; then
+  [[ -d /run/systemd/system ]] || die "systemd isn't running on this machine (a container?): run the installer without an agent id, and let CapyDesk run the gate (the agent's 浏览器 setting)."
+  runuser -u "${user}" -- test -r "${dir}/package.json" || die "${user} can't read ${dir}."
+  [[ -d ${dir}/node_modules/ws ]] || die "Run npm install in ${dir} first."
+  [[ -f ${dir}/build/capyspark/browser-gate.mjs ]] || built=no
+fi
 command -v bwrap >/dev/null 2>&1 || warn "bubblewrap isn't installed (scripts/install-ubuntu-deps.sh): the gate won't start without it."
 
 # --- browser-harness ---------------------------------------------------------
@@ -182,6 +192,20 @@ fi
 chmod -R a+rX "${venv}"
 install -m 755 "${dir}/scripts/bh" /usr/local/bin/bh
 
+if [[ -z ${agent} ]]; then
+  cat <<EOF
+Installed browser-harness ${version} (${venv}) and /usr/local/bin/bh.
+
+In CapyDesk, open the settings of an agent that should use it:
+  - 边界: 越界写需确认 or 严格 (browser-harness needs a boundary).
+  - 浏览器: browser-harness. CapyDesk then runs the agent's browser gate, takes away
+    its browser_* tools and gives it the browser-harness skill. Its state is shown there.
+  - 审批: 智能体自审 is a good fit: the reviewer sees each script the agent runs with bh.
+Sign the agent's browser in to sites with 登录网站 in the same settings.
+EOF
+  exit 0
+fi
+
 # --- The gate's service ------------------------------------------------------
 
 unit_file=/etc/systemd/system/capydesk-browser-gate@.service
@@ -199,10 +223,12 @@ echo "${service} is enabled: it runs as ${user}, starts at boot and again after 
 
 cat <<EOF
 
-In CapyDesk, open agent ${agent}'s settings:
+This gate runs outside CapyDesk. In CapyDesk, open agent ${agent}'s settings:
   - 边界: 越界写需确认 or 严格. The gate won't serve an agent without a boundary.
+  - 浏览器: keep CapyDesk 浏览器工具. With browser-harness, CapyDesk runs a gate of its own,
+    which can't start while this one runs (to switch: sudo systemctl disable --now ${service}).
   - 工具: leave out the browser_* tools, or the agent has two browsers with separate sign-ins.
-  - 技能: add scripts/skills/browser/SKILL.md to the 技能库 and tick it for this agent.
+  - 技能: add capyspark/skills/browser-harness/SKILL.md to the 技能库 and tick it for this agent.
   - 审批: 智能体自审 is a good fit: the reviewer sees each script the agent runs with bh.
 
 To sign the agent's browser in to sites (it opens a window on the desktop):
