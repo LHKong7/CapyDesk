@@ -6,11 +6,19 @@
  * environment (CAPYDESK_STATE_DIR, PORT, CAPYDESK_BROWSER,
  * CAPYDESK_BROWSER_ARGS, CAPYDESK_BROWSER_GATE_IDLE) and never prints the
  * address's token.
+ *
+ * `run --managed` is how CapyDesk's server runs it (lib/agent/browser-gates.ts):
+ * one JSON object per line on stdin and stdout, logs on stderr, and it stops
+ * when stdin closes. Out: `ready` and `status` (with the status), `request`
+ * (`browser_start`, before Chrome starts; answered with `response` and data
+ * `{ ok, error? }`) and `browser_stopped`. In: `login`, `login_done` and
+ * `status` (with an id; answered with `response`).
  */
 import { readProfile } from "../../lib/agent/profile-store";
 import { resolveStateDir } from "../../lib/desktop/config";
 import { parseExtraArgs } from "../browser/launch";
 import { capyDeskPort } from "../browser/policy";
+import { JsonlRequester, readJsonl, response, writeJsonl, type Json } from "../jsonl";
 import {
   GateConfigError,
   agentWorkspaces,
@@ -28,7 +36,9 @@ import { BrowserGate, type GateOptions, type GateStatus, type LoginWhere } from 
 const USAGE = `Usage: npm run browser-gate -- <command> <agent id> [options]
 
 Commands:
-  run <agent id> [--allow-unsandboxed]  Run the gate in the foreground (under systemd: capydesk-browser-gate@<agent id>)
+  run <agent id> [--allow-unsandboxed] [--managed]
+                                        Run the gate in the foreground (under systemd: capydesk-browser-gate@<agent id>;
+                                        --managed: CapyDesk's server runs it, talking over stdin and stdout)
   login <agent id> [--done]             Open a Chrome window on the agent's browser profile to sign in to sites; --done ends it
   status <agent id> [--json]            Show whether the gate, its Chrome and a client are there
   stop <agent id>                       Stop a gate started by hand (under systemd use systemctl stop)
@@ -46,6 +56,8 @@ export interface RunOptions {
   checkEveryMs?: number;
   /** Replaces where login mode shows its window (tests). */
   loginDisplay?: GateOptions["loginDisplay"];
+  /** Run by CapyDesk: Chrome's start is asked first, and changes are reported. */
+  hooks?: Pick<GateOptions, "beforeLaunch" | "onBrowserStopped" | "onChange">;
 }
 
 export interface RunningGate {
@@ -72,6 +84,7 @@ export async function runGate(agent: GateAgent, options: RunOptions = {}): Promi
     downloadDir: () => downloadDirOf(workspaces()),
     loginDisplay: options.loginDisplay ?? (() => loginDisplayOf(stateDir)),
     idleMs: agent.idleMs,
+    ...options.hooks,
     log,
   });
 
@@ -159,8 +172,9 @@ function whereText(where: LoginWhere): string {
   return "a Chrome window on this screen";
 }
 
-/** Timestamps unless journald adds its own. */
-function consoleLog(agentId: string): (message: string) => void {
+/** Timestamps unless journald (or the server, which runs a managed gate) adds its own. */
+function consoleLog(agentId: string, managed: boolean): (message: string) => void {
+  if (managed) return (message) => void process.stderr.write(`${message}\n`);
   const journal = Boolean(process.env.JOURNAL_STREAM);
   return (message) => {
     const prefix = journal ? "" : `${new Date().toISOString()} `;
@@ -168,11 +182,69 @@ function consoleLog(agentId: string): (message: string) => void {
   };
 }
 
+/** How often a managed gate reports a new last-request time (other changes go at once). */
+const ACTIVITY_EVERY_MS = 10_000;
+
+/** A gate run by CapyDesk's server: requests and reports over stdio (see the header). */
+function managedChannel() {
+  const send = (record: Json) => writeJsonl(process.stdout, record);
+  process.stdout.on("error", () => {}); // the server is gone: stdin closes too, and the gate stops
+  const requester = new JsonlRequester(send, "g");
+  let gate: BrowserGate | null = null;
+  let sent = "";
+  const report = (type: "ready" | "status") => {
+    if (!gate) return;
+    const status = gate.status();
+    const text = JSON.stringify(status);
+    if (type === "status" && text === sent) return;
+    sent = text;
+    send({ type, status });
+  };
+  const hooks: RunOptions["hooks"] = {
+    beforeLaunch: async (mode) => {
+      const reply = await requester.request<{ ok: boolean; error?: string }>({ type: "request", op: "browser_start", mode }, { timeoutMs: 120_000 });
+      if (!reply?.ok) throw new Error(reply?.error || "CapyDesk did not allow the browser to start");
+    },
+    onBrowserStopped: () => void send({ type: "browser_stopped" }),
+    onChange: () => queueMicrotask(() => report("status")),
+  };
+  return {
+    hooks,
+    /** Start answering the server once the gate runs; `stop` when stdin closes. */
+    attach(running: RunningGate) {
+      gate = running.gate;
+      const timer = setInterval(() => report("status"), ACTIVITY_EVERY_MS);
+      timer.unref();
+      void running.done.then(() => clearInterval(timer));
+      readJsonl(process.stdin, (record) => {
+        if (requester.handle(record)) return;
+        const id = record.id;
+        const answer = (command: string, work: () => unknown) => {
+          Promise.resolve()
+            .then(work)
+            .then(
+              (data) => send(response(id, command, { data })),
+              (error: Error) => send(response(id, command, { error: error.message })),
+            );
+        };
+        if (record.type === "login") answer("login", () => running.gate.startLogin());
+        else if (record.type === "login_done") answer("login_done", () => running.gate.finishLogin("the user is done"));
+        else if (record.type === "status") answer("status", () => running.gate.status());
+        else if (typeof id === "string") send(response(id, String(record.type), { error: `unknown command ${String(record.type)}` }));
+      }, () => {
+        requester.failAll(new Error("CapyDesk's server is gone"));
+        void running.shutdown(EXIT.ok);
+      });
+      report("ready");
+    },
+  };
+}
+
 /** Run a command; resolves with the exit status. */
 export async function main(argv: string[]): Promise<number> {
   const [command, agentId, ...rest] = argv;
   const flags = new Set(rest);
-  const known: Record<string, string[]> = { run: ["--allow-unsandboxed"], login: ["--done"], status: ["--json"], stop: [] };
+  const known: Record<string, string[]> = { run: ["--allow-unsandboxed", "--managed"], login: ["--done"], status: ["--json"], stop: [] };
   if (command === "help" || command === "--help" || command === "-h") {
     process.stdout.write(`${USAGE}\n`);
     return EXIT.ok;
@@ -185,12 +257,14 @@ export async function main(argv: string[]): Promise<number> {
   const socket = controlSocketPath(stateDir, agentId);
 
   if (command === "run") {
-    const log = consoleLog(agentId);
+    const managed = flags.has("--managed");
+    const log = consoleLog(agentId, managed);
+    const channel = managed ? managedChannel() : null;
     let agent: GateAgent;
     let running: RunningGate;
     try {
       agent = resolveGateAgent({ stateDir, agentId, allowUnsandboxed: flags.has("--allow-unsandboxed") });
-      running = await runGate(agent, { log });
+      running = await runGate(agent, { log, hooks: channel?.hooks });
     } catch (error) {
       process.stderr.write(`browser-gate: ${(error as Error).message}\n`);
       // Another gate for this agent is a setup problem too: restarting wouldn't help.
@@ -204,6 +278,7 @@ export async function main(argv: string[]): Promise<number> {
     };
     process.once("SIGTERM", onSignal);
     process.once("SIGINT", onSignal);
+    channel?.attach(running);
     return running.done;
   }
 

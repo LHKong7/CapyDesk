@@ -22,7 +22,7 @@ function tsxLoader(): string[] {
   return ["--import", fs.existsSync(loader) ? pathToFileURL(loader).href : "tsx"];
 }
 
-function resolveEntry(name: "worker" | "gateway", override: string | undefined): NodeEntry {
+function resolveEntry(name: "worker" | "gateway" | "browser-gate", override: string | undefined): NodeEntry {
   if (override) return { entry: override, nodeArgs: override.endsWith(".ts") ? tsxLoader() : [] };
   const built = path.join(process.cwd(), "build", "capyspark", `${name}.mjs`);
   const source = path.join(process.cwd(), "capyspark", `${name}.ts`);
@@ -41,4 +41,9 @@ export function capySparkWorkerEntry(): NodeEntry {
 /** The model gateway (capyspark/gateway.ts). CAPYDESK_GATEWAY_ENTRY overrides. */
 export function gatewayEntry(): NodeEntry {
   return resolveEntry("gateway", process.env.CAPYDESK_GATEWAY_ENTRY);
+}
+
+/** An agent's browser gate (capyspark/browser-gate.ts). CAPYDESK_BROWSER_GATE_ENTRY overrides. */
+export function browserGateEntry(): NodeEntry {
+  return resolveEntry("browser-gate", process.env.CAPYDESK_BROWSER_GATE_ENTRY);
 }

@@ -56,6 +56,12 @@ export interface GateOptions {
   tokenCheckMs?: number;
   /** Login mode ends by itself after this long. */
   loginTimeoutMs?: number;
+  /** Asked before Chrome starts (run by CapyDesk: one of the machine's browser slots); throws to refuse. */
+  beforeLaunch?: (mode: "agent" | "login") => Promise<void>;
+  /** Chrome is gone, or didn't start after beforeLaunch allowed it. */
+  onBrowserStopped?: () => void;
+  /** What status() reports changed: Chrome, the client or login mode (not the last request's time). */
+  onChange?: () => void;
   log?: (message: string) => void;
 }
 
@@ -244,6 +250,7 @@ export class BrowserGate {
     this.client = client;
     this.waiting = [];
     this.lastActivity = Date.now();
+    this.changed();
     client.on("message", (data: WebSocket.RawData) => {
       if (this.client !== client) return;
       this.lastActivity = Date.now();
@@ -255,6 +262,7 @@ export class BrowserGate {
       if (this.client !== client) return;
       this.client = null;
       this.release(client);
+      this.changed();
     });
     client.on("error", () => {});
     this.ensureBrowser().then(
@@ -270,6 +278,7 @@ export class BrowserGate {
         this.client = null;
         this.waiting = [];
         client.close(CLOSE.failed, closeReason(`the browser did not start: ${error.message}`));
+        this.changed();
       },
     );
   }
@@ -281,6 +290,15 @@ export class BrowserGate {
     this.client = null;
     this.release(client);
     client.close(code, closeReason(reason));
+    this.changed();
+  }
+
+  private changed() {
+    try {
+      this.options.onChange?.();
+    } catch (error) {
+      this.log(`onChange failed: ${(error as Error).message}`);
+    }
   }
 
   /** Forget a client's requests and detach its sessions, so the next client starts clean. */
@@ -397,17 +415,26 @@ export class BrowserGate {
   }
 
   private async launch(mode: Running["mode"], where: { headless: boolean; display?: string }): Promise<Running> {
-    const launched = await launchBrowser({
-      executable: this.options.executable,
-      userDataDir: this.options.profileDir,
-      headless: where.headless,
-      display: where.display,
-      transport: "pipe",
-      extraArgs: this.options.extraArgs,
-      log: this.log,
-    });
+    await this.options.beforeLaunch?.(mode);
+    let launched: Awaited<ReturnType<typeof launchBrowser>>;
+    try {
+      if (this.stopped) throw new Error("the browser gate is stopping");
+      launched = await launchBrowser({
+        executable: this.options.executable,
+        userDataDir: this.options.profileDir,
+        headless: where.headless,
+        display: where.display,
+        transport: "pipe",
+        extraArgs: this.options.extraArgs,
+        log: this.log,
+      });
+    } catch (error) {
+      this.options.onBrowserStopped?.();
+      throw error;
+    }
     const running: Running = { ...launched, mode };
     this.browser = running;
+    this.changed();
     launched.connection.onRaw((text, message) => this.fromBrowser(running, text, message));
     launched.connection.onClose((reason) => this.gone(running, `the browser connection closed (${reason})`));
     launched.process.once("exit", (code, signal) => this.gone(running, `the browser exited (${signal ?? `code ${code}`})`));
@@ -439,8 +466,10 @@ export class BrowserGate {
     this.retired.clear();
     killBrowser(running.process);
     if (!running.closing) this.log(reason);
+    this.options.onBrowserStopped?.();
     if (running.mode === "login") this.finishLogin("the browser closed");
     else this.dropClient(CLOSE.browserExited, "the browser exited");
+    this.changed();
   }
 
   /** Close the browser, gently first. */
@@ -489,6 +518,7 @@ export class BrowserGate {
     this.login = { where, timer: setTimeout(() => this.finishLogin("signing in took too long"), this.options.loginTimeoutMs ?? 30 * 60_000) };
     this.login.timer.unref();
     this.log("login mode: the agent is kept out");
+    this.changed();
     this.dropClient(CLOSE.login, "the user is signing in to sites in this browser; try again later");
     await this.starting?.catch(() => {});
     await this.closeBrowser("login mode");
@@ -521,5 +551,6 @@ export class BrowserGate {
     clearTimeout(login.timer);
     this.log(`login mode ended: ${reason}`);
     if (this.browser?.mode === "login") void this.closeBrowser("login mode ended");
+    this.changed();
   }
 }

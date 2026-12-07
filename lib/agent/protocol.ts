@@ -177,6 +177,23 @@ export interface AgentSummary {
   workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
   /** How strictly it is kept to its workspaces. */
   boundary: BoundaryMode;
+  /** Its browser gate, when it uses browser-harness (lib/agent/browser-gates.ts). */
+  browserGate?: BrowserGateState;
+}
+
+/** An agent's browser gate as the server runs it (docs/browser-gate-design.md, "由 CapyDesk 管理"). */
+export interface BrowserGateState {
+  /** `failed`: it can't run as configured (the error says why) and isn't restarted until the agent's settings are saved again. */
+  state: "starting" | "running" | "failed" | "stopped";
+  error?: string;
+  /** Its Chrome: not running, serving the agent, or open for the user to sign in to sites. */
+  chrome: "off" | "agent" | "login";
+  /** browser-harness (through `bh`) is connected. */
+  client: boolean;
+  /** The client's last request (ms since the epoch). */
+  lastActivity: number | null;
+  /** browser-harness and `bh` are installed (scripts/install-browser-gate.sh). */
+  harnessInstalled: boolean;
 }
 
 /** An application window on a shared desktop, in desktop pixels, with the agents it belongs to. */
