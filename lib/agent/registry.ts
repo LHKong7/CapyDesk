@@ -37,6 +37,7 @@ import {
   CapacityError,
   hasRoomFor,
   memoryLimits,
+  memoryPlentiful,
   MEMORY_BUDGET,
   type MemoryLimits,
 } from "../system/memory";
@@ -156,6 +157,8 @@ interface RegistryOptions {
   limits?: Omit<MemoryLimits, "maxBrowsers"> & Partial<Pick<MemoryLimits, "maxBrowsers">>;
   /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
   idleStopMs?: number;
+  /** While memory is plentiful (`memoryPlentiful`), idle agents keep running up to this long instead; default 4 × idleStopMs. */
+  idleKeepMs?: number;
   /** Where existing folders may be attached as workspaces (default CAPYDESK_WORKSPACE_ROOTS or the home directory). */
   workspaceRoots?: string[];
   /** The home workspace's directory (default CAPYDESK_AGENT_CWD or the home directory). */
@@ -181,6 +184,7 @@ export class AgentRegistry implements AgentHub {
   readonly lease: DesktopLease;
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
+  private readonly idleKeepMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   /** Agents (and instances, `t-` test instances too) whose browser is running, by bridge id; browser gates' as `gate:<agent id>`. */
   private readonly browsers = new Set<string>();
@@ -221,6 +225,7 @@ export class AgentRegistry implements AgentHub {
     const limits = options.limits ?? memoryLimits();
     this.limits = { ...limits, maxBrowsers: limits.maxBrowsers ?? memoryLimits(limits.total).maxBrowsers };
     this.idleStopMs = options.idleStopMs ?? (this.limits.total < 4 * GiB ? 10 : 30) * 60_000;
+    this.idleKeepMs = Math.max(this.idleStopMs, options.idleKeepMs ?? 4 * this.idleStopMs);
     if (this.idleStopMs > 0) {
       this.idleTimer = setInterval(() => void this.stopIdleAgents(), Math.min(60_000, this.idleStopMs));
       this.idleTimer.unref?.();
@@ -1916,12 +1921,25 @@ export class AgentRegistry implements AgentHub {
     return true;
   }
 
-  /** Stop agents that have been idle for a while; their conversations resume on the next message. */
-  async stopIdleAgents(now = Date.now()) {
-    for (const bridge of this.bridges.values()) {
-      if (!bridge.processAlive || bridge.status !== "idle" || bridge.hasPendingRequests) continue;
-      if (now - bridge.lastActiveAt < this.idleStopMs) continue;
-      if (await this.stopAgent(bridge)) this.log(`agent ${bridge.id} was idle for ${Math.round(this.idleStopMs / 60_000)} min and was stopped`);
+  /**
+   * Stop agents that have been idle for a while; their conversations resume on
+   * the next message. While memory is plentiful they keep running, up to
+   * `idleKeepMs`, so the memory is used rather than left free; an agent's start
+   * still stops the least recently active one when it needs the room (`admitNow`).
+   * The least recently active go first, and memory is looked at again after each.
+   */
+  async stopIdleAgents(now = Date.now(), plentiful = () => memoryPlentiful(this.limits.total)) {
+    const idle = [...this.bridges.values()]
+      .filter((bridge) => bridge.processAlive && bridge.status === "idle" && !bridge.hasPendingRequests
+        && now - bridge.lastActiveAt >= this.idleStopMs)
+      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    let roomy: boolean | undefined;
+    for (const bridge of idle) {
+      const idleMs = now - bridge.lastActiveAt;
+      if (idleMs < this.idleKeepMs && (roomy ??= plentiful())) continue;
+      if (!(await this.stopAgent(bridge))) continue;
+      roomy = undefined;
+      this.log(`agent ${bridge.id} was idle for ${Math.round(idleMs / 60_000)} min and was stopped`);
     }
   }
 

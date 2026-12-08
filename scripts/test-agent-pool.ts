@@ -20,8 +20,8 @@ function tempState(t: TestContext) {
   return dir;
 }
 
-function registry(t: TestContext, dir: string, maxDesktops: number, idleStopMs = 0) {
-  const instance = new AgentRegistry({ stateDir: dir, limits: { total: 4 * GiB, maxRunningAgents: 5, maxDesktops }, idleStopMs });
+function registry(t: TestContext, dir: string, maxDesktops: number, idleStopMs = 0, idleKeepMs?: number) {
+  const instance = new AgentRegistry({ stateDir: dir, limits: { total: 4 * GiB, maxRunningAgents: 5, maxDesktops }, idleStopMs, idleKeepMs });
   t.after(() => instance.shutdown());
   return instance;
 }
@@ -113,8 +113,26 @@ test("idle agents are stopped after the idle time; busy or waiting ones are not"
   const old = fake(agents.get("main")!, { lastActiveAt: now - 120_000 });
   const busy = fake(agents.get("busy")!, { status: "running", lastActiveAt: now - 120_000 });
   const fresh = fake(agents.get("fresh")!, { lastActiveAt: now - 1_000 });
-  await agents.stopIdleAgents(now);
+  await agents.stopIdleAgents(now, () => false);
   assert.deepEqual([old.running, busy.running, fresh.running], [false, true, true]);
+});
+
+test("while memory is plentiful, idle agents keep running until the longer keep time", async (t) => {
+  const dir = tempState(t);
+  saveProfile(dir, { id: "older", name: "Older" });
+  saveProfile(dir, { id: "newer", name: "Newer" });
+  const agents = registry(t, dir, 0, 60_000, 300_000);
+  const now = Date.now();
+  const oldest = fake(agents.get("main")!, { lastActiveAt: now - 400_000 });
+  const older = fake(agents.get("older")!, { lastActiveAt: now - 200_000 });
+  const newer = fake(agents.get("newer")!, { lastActiveAt: now - 120_000 });
+  await agents.stopIdleAgents(now, () => true);
+  assert.deepEqual([oldest.running, older.running, newer.running], [false, true, true], "past the keep time it stops anyway");
+
+  // Memory runs short: the least recently active goes first, and memory is looked at again after each stop.
+  const checks: boolean[] = [false, true];
+  await agents.stopIdleAgents(now, () => checks.shift() ?? true);
+  assert.deepEqual([older.running, newer.running], [false, true]);
 });
 
 test("summaries say which desktop each agent works on; resources include desktop limits", async (t) => {

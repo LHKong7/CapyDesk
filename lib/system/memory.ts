@@ -48,6 +48,13 @@ export interface MemoryLimits {
   maxBrowsers: number;
 }
 
+/**
+ * Ceilings on the computed limits. The limits follow from memory, so these
+ * only bind on large machines; the check of available memory before each
+ * start still applies under them.
+ */
+export const LIMIT_CEILINGS = { agents: 64, desktops: 32, browsers: 32 } as const;
+
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 function readNumber(file: string): number | null {
@@ -108,11 +115,11 @@ export function memoryLimits(
   env: Record<string, string | undefined> = process.env,
 ): MemoryLimits {
   const { base, agent, desktop, browser } = MEMORY_BUDGET;
-  const agents = clamp(Math.floor((total - base) / agent), 1, 16);
+  const agents = clamp(Math.floor((total - base) / agent), 1, LIMIT_CEILINGS.agents);
   // Leave room for at least two agents before giving memory to dedicated desktops.
-  const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, 8);
+  const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, LIMIT_CEILINGS.desktops);
   // Browsers too: after two agents; one is always allowed (the memory check before each start still applies).
-  const browsers = clamp(Math.floor((total - base - 2 * agent) / browser), 1, 16);
+  const browsers = clamp(Math.floor((total - base - 2 * agent) / browser), 1, LIMIT_CEILINGS.browsers);
   return {
     total,
     maxRunningAgents: Math.max(1, override(env.CAPYDESK_MAX_RUNNING_AGENTS) ?? agents),
@@ -124,6 +131,18 @@ export function memoryLimits(
 /** Whether `available` bytes leave room for something that needs `budget` bytes. */
 export function hasRoomFor(budget: number, available = availableMemory()): boolean {
   return available === null || available >= budget + MEMORY_BUDGET.margin;
+}
+
+/**
+ * Whether memory is plentiful: at least a quarter of the machine free, and
+ * room for another agent with a dedicated desktop and a browser. False when
+ * it can't be measured. Idle agents keep running while it is (the registry's
+ * `stopIdleAgents`): a quicker answer, with memory that would sit unused.
+ */
+export function memoryPlentiful(total = machineMemory(), available = availableMemory()): boolean {
+  if (available === null) return false;
+  const { agent, desktop, browser, margin } = MEMORY_BUDGET;
+  return available >= Math.max(total / 4, agent + desktop + browser + margin);
 }
 
 /** The machine has no room for another agent right now (it may later): too many running, or too little memory. */
