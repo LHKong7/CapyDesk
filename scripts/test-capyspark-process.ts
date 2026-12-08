@@ -17,9 +17,10 @@ import { after, before, test } from "node:test";
 
 import { SessionHistory } from "../lib/agent/history-store";
 import { CapySparkProcess } from "../lib/agent/capyspark-process";
-import type { HostRequestRecord } from "../lib/agent/capyspark-protocol";
+import type { CapySparkCapabilities, HostRequestRecord } from "../lib/agent/capyspark-protocol";
 import { ModelGateway } from "../lib/agent/model-gateway";
-import { agentPaths, buildCapySparkConfig, defaultAgentProfile } from "../lib/agent/profile";
+import { agentPaths, buildCapySparkConfig, defaultAgentProfile, type AgentProfile } from "../lib/agent/profile";
+import { findBrowser } from "../lib/desktop/browser";
 
 type Json = Record<string, unknown>;
 
@@ -81,7 +82,7 @@ function stopTerminal(socket: string) {
 
 let terminals = 0;
 
-async function startCapySpark(approvalMode: "auto" | "user", options: { work?: string; model?: { provider: string; id: string } } = {}) {
+async function startCapySpark(approvalMode: "auto" | "user", options: { work?: string; model?: { provider: string; id: string }; profile?: Partial<AgentProfile> } = {}) {
   const work = options.work ?? fs.mkdtempSync(path.join(root, "work-"));
   const profile = defaultAgentProfile();
   // Never main's tmux socket ("capydesk-agent"): a real server on this machine may be using it.
@@ -90,7 +91,7 @@ async function startCapySpark(approvalMode: "auto" | "user", options: { work?: s
   fs.writeFileSync(paths.settingsFile, JSON.stringify({ approvalMode }));
   const token = await gateway.issueToken("main");
   const config = buildCapySparkConfig({
-    profile: { ...profile, desktop: { mode: "none" } },
+    profile: { ...profile, desktop: { mode: "none" }, ...options.profile },
     paths,
     stateDir: root,
     capySparkDir: path.join(root, "pi"),
@@ -158,6 +159,23 @@ test("a prompt runs through the gateway and the session is readable by history-s
   assert.ok((stats.tokens as Json).total as number > 0);
   const { models } = await capySpark.send<{ models: Json[] }>({ type: "get_available_models" });
   assert.ok(models.some((model) => model.id === "mock-agent"));
+});
+
+test("with browser-harness the agent has no browser tools and gets the browser-harness skill", { timeout: 120_000 }, async (t) => {
+  const builtin = await startCapySpark("auto");
+  t.after(builtin.stop);
+  const tools = (await builtin.capySpark.send<CapySparkCapabilities>({ type: "get_capabilities" })).tools.map((tool) => tool.name);
+  // The browser tools exist only where a Chrome or Chromium is installed.
+  assert.equal(tools.includes("browser_navigate"), Boolean(findBrowser()));
+
+  // Without the installed skills (~/.agents/skills on this machine), only the built-in one.
+  const harness = await startCapySpark("auto", { profile: { browser: { mode: "harness" }, installedSkills: false } });
+  t.after(harness.stop);
+  const caps = await harness.capySpark.send<CapySparkCapabilities>({ type: "get_capabilities" });
+  assert.deepEqual(caps.tools.filter((tool) => tool.name.startsWith("browser_")), []);
+  assert.ok(caps.tools.some((tool) => tool.name === "bash"), "bh runs through bash");
+  assert.deepEqual(caps.skills.map((skill) => skill.name), ["browser-harness"]);
+  assert.deepEqual(caps.skillWarnings, []);
 });
 
 test("a permission request goes to the server and its answer decides", { timeout: 120_000 }, async (t) => {

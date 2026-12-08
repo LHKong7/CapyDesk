@@ -37,6 +37,7 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 | | 知识库 | 挂载的知识库还在，能读取；列出概念数和校验出的错误、警告 |
 | | 桌面 | Xvfb、x11vnc、xdotool、ImageMagick 和一个桌面会话都已安装 |
 | | 浏览器 | 有浏览器工具的 agent：找到的 Chrome / Chromium（没有时为「注意」，snap 版本也提示） |
+| | 浏览器网关 | 浏览器选了 browser-harness 的 agent：它的网关在运行（无法运行时给出原因），browser-harness 已安装 |
 | | 沙箱 | 有边界的 agent：bubblewrap 能否运行 |
 | | MCP · 名称 | 对 agent 用到的每个 MCP 服务器真连一次，列出工具数 |
 | 运行环境 | 启动 Agent 进程 | CapySpark 进程（和它的桌面）真的启动 |
@@ -131,6 +132,8 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 | `browser_tabs` | 列出、切换、新建、关闭标签页；网页打开的新标签页会自动切过去 |
 
 每个 agent 的浏览器有自己的配置目录（cookie 和登录状态在对话之间保留），下载的文件保存在主工作区的 `downloads/`（主工作区只读时不允许下载）。打开网页、点击、输入、选择和按键按审批模式审批，审批卡片会写出操作的是哪个元素。限制：不能上传文件；JavaScript 弹窗自动处理（提示框接受，确认框取消，结果里会说明）；跨站 iframe 的内容读不到；只能选原生的 `<select>` 下拉框，其他下拉菜单要点开再点选项。
+
+有工作区边界的 agent（默认 agent 除外）也可以在设置的「浏览器」里改用 [browser-harness](https://github.com/browser-use/browser-harness)：它没有上面这些 `browser_*` 工具，改为在终端用 `bh` 命令写 Python 脚本操作自己的无窗口 Chrome，并自动加载 browser-harness 技能。这个 Chrome 由 CapyDesk 运行的浏览器网关管着（`docs/browser-gate-design.md`）：只有这个 agent 的沙箱命令连得上，打开本地文件、从工作区和 `/tmp` 以外上传文件、改下载位置、读出全部 cookie 等操作被拒绝。需要登录的网站由用户在设置里点「登录网站」登录。群聊和定时任务里，这个 agent 仍然用 `browser_*` 工具。需要先在服务器上运行 `sudo ./scripts/install-browser-gate.sh` 安装 browser-harness。
 
 ### 5. 安全
 

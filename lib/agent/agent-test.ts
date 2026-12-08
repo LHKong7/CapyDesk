@@ -37,7 +37,7 @@ import { checkDependencies, which, type DesktopStatus } from "../desktop/manager
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
-import { BROWSER_TOOLS, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
+import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
 import type {
   BrowserReply,
@@ -52,8 +52,8 @@ import type {
 import { AgentBridge, type AgentClient } from "./bridge";
 import { SELF_TEST_MODEL, type CapySparkCapabilities } from "./capyspark-protocol";
 import type { ModelGateway } from "./model-gateway";
-import { testInstanceId, testPaths } from "./profile";
-import type { AgentEvent, ChatMessage, ContentBlock, ServerMessage } from "./protocol";
+import { BROWSER_HARNESS_SKILL, testInstanceId, testPaths } from "./profile";
+import type { AgentEvent, BrowserGateState, ChatMessage, ContentBlock, ServerMessage } from "./protocol";
 import { writeAgentSettings } from "./settings";
 import { messageText } from "./transcript";
 import type { UsageAmount } from "../usage/usage-config";
@@ -75,6 +75,8 @@ export interface AgentTestHost {
   sandboxAvailable: () => boolean;
   /** The test instance's browser starts or stops (the machine's browser limit counts it too). */
   browser?: (instanceId: string, request: BrowserRequest) => Promise<BrowserReply>;
+  /** The agent's browser gate, when it uses browser-harness (lib/agent/browser-gates.ts). */
+  browserGate?: (agentId: string) => BrowserGateState | undefined;
   /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
   /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
@@ -453,6 +455,19 @@ export class AgentTest {
       });
     }
 
+    if (browserMode(profile) === "harness") {
+      // The gate serves the agent's own chat; the test instance only shows whether it's ready.
+      await this.step("browser-gate", "config", "浏览器网关", async () => {
+        const gate = this.host.browserGate?.(profile.id);
+        if (!gate) return fail("浏览器网关没有在运行。");
+        if (gate.state === "failed") return fail(gate.error ?? "浏览器网关无法运行。");
+        if (gate.state !== "running") return warn(gate.error ?? "浏览器网关正在启动。");
+        if (!gate.harnessInstalled) return warn("浏览器网关在运行，但这台服务器还没有安装 browser-harness：在 CapyDesk 目录里运行 sudo ./scripts/install-browser-gate.sh。");
+        const chrome = gate.chrome === "login" ? "正在登录网站" : gate.chrome === "agent" ? "Chrome 运行中" : "Chrome 在 agent 用到时启动";
+        return pass(`浏览器网关在运行，browser-harness 已安装；${chrome}。`);
+      });
+    }
+
     await this.step("sandbox", "config", "沙箱", async () => {
       const boundary = profile.boundary ?? "off";
       if (boundary === "off") return skip("边界为「不限制」：不检查路径，终端命令不在沙箱里运行。");
@@ -569,10 +584,11 @@ export class AgentTest {
     });
 
     const caps = this.capabilities;
-    if ((profile.skills ?? []).length || caps?.skillWarnings.length) {
+    const expected = [...(profile.skills ?? []), ...(browserMode(profile) === "harness" ? [BROWSER_HARNESS_SKILL] : [])];
+    if (expected.length || caps?.skillWarnings.length) {
       await this.step("skills-loaded", "runtime", "技能加载", async () => {
         const loaded = new Set(caps?.skills.map((skill) => skill.name) ?? []);
-        const missing = (profile.skills ?? []).filter((name) => !loaded.has(name));
+        const missing = expected.filter((name) => !loaded.has(name));
         const warnings = caps?.skillWarnings ?? [];
         if (missing.length) return fail(`没有加载：${missing.join("、")}${warnings.length ? `（${shorten(warnings.join("；"), 300)}）` : ""}。`);
         if (warnings.length) return warn(`加载了 ${loaded.size} 个，有提示：${shorten(warnings.join("；"), 300)}`);
@@ -806,6 +822,8 @@ export class AgentTest {
 
   /** Whether the agent's tool selection includes browser tools (they exist only with a browser installed). */
   private wantsBrowser(): boolean {
+    // With browser-harness the agent has no browser tools; its gate is checked instead.
+    if (browserMode(this.input.profile) === "harness") return false;
     const tools = this.input.profile.tools;
     if (!tools || "preset" in tools) return true;
     return tools.custom.some((name) => name === "*" || (name.startsWith("browser") && !name.startsWith("mcp__")));

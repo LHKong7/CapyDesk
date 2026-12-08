@@ -29,6 +29,7 @@ import {
 } from "../desktop/pool";
 import { WindowTracker } from "../desktop/windows";
 import { ModelGateway } from "./model-gateway";
+import { BrowserGates, type BrowserGatesOptions } from "./browser-gates";
 import { capySparkDir } from "./settings";
 import {
   AdmitCancelled,
@@ -159,7 +160,12 @@ interface RegistryOptions {
   workspaceRoots?: string[];
   /** The home workspace's directory (default CAPYDESK_AGENT_CWD or the home directory). */
   homePath?: string;
+  /** How browser gates run (tests); false: never (agents set to browser-harness get none). */
+  browserGates?: Partial<Pick<BrowserGatesOptions, "allowUnsandboxed" | "env" | "entry" | "harnessPaths">> | false;
 }
+
+/** The browser slot of an agent's browser gate, next to the agents' own browsers (bridge ids). */
+const gateSlot = (agentId: string) => `gate:${agentId}`;
 
 const GiB = 1024 ** 3;
 
@@ -176,8 +182,10 @@ export class AgentRegistry implements AgentHub {
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
-  /** Agents (and instances, `t-` test instances too) whose browser is running, by bridge id. */
+  /** Agents (and instances, `t-` test instances too) whose browser is running, by bridge id; browser gates' as `gate:<agent id>`. */
   private readonly browsers = new Set<string>();
+  /** The browser gates of agents set to use browser-harness (lib/agent/browser-gates.ts). */
+  private readonly gates: BrowserGates | null;
   /** Member instances waiting for a run slot. */
   private readonly waiting = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -246,9 +254,16 @@ export class AgentRegistry implements AgentHub {
     this.usage = new UsageLedger(this.stateDir, this.log);
     this.shares = new ShareStore(this.stateDir);
     this.gateway = new ModelGateway({ stateDir: this.stateDir, capySparkDir: capySparkDir(this.stateDir), version: appVersion(), log: this.log });
+    this.gates = options.browserGates === false ? null : new BrowserGates({
+      ...options.browserGates,
+      stateDir: this.stateDir,
+      log: this.log,
+      browser: (agentId, request) => this.browserRequest(gateSlot(agentId), request),
+      onChange: () => this.scheduleRoster(),
+    });
     for (const profile of listProfiles(this.stateDir, this.log)) {
       if (parseMemberInstanceId(profile.id) || parseTaskInstanceId(profile.id)) continue; // reserved for instances
-      this.add(this.upgrade(profile));
+      this.gates?.set(this.add(this.upgrade(profile)).profile);
       const report = readTestReport(this.stateDir, profile.id);
       if (report) this.testReports.set(profile.id, report);
     }
@@ -334,6 +349,8 @@ export class AgentRegistry implements AgentHub {
     }
     const skills = [...new Set([...(agent.skills ?? []), ...(group.skills ?? [])])];
     const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
+    // The agent's gated browser serves its own chat only: members use the browser tools.
+    delete profile.browser;
     const boundary = memberBoundary(group, agent.boundary);
     if (boundary !== "off") profile.boundary = boundary;
     else delete profile.boundary;
@@ -578,7 +595,8 @@ export class AgentRegistry implements AgentHub {
   private roster(): ServerMessage {
     const lease = this.lease.info();
     const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
-      const summary = { ...bridge.summary(), ...(this.waiting.has(bridge.id) ? { running: false } : {}) };
+      const gate = bridge.isInstance ? undefined : this.gates?.state(bridge.id);
+      const summary = { ...bridge.summary(), ...(this.waiting.has(bridge.id) ? { running: false } : {}), ...(gate ? { browserGate: gate } : {}) };
       if (summary.desktop.mode !== "shared") return summary;
       const waiting = lease.queue.indexOf(bridge.id);
       return {
@@ -898,6 +916,14 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "browser_gate": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.browserGateRequest(message.agentId, message.op) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       default: {
         const command: AgentCommand = message;
         const id = command.agentId ?? DEFAULT_AGENT_ID;
@@ -953,6 +979,7 @@ export class AgentRegistry implements AgentHub {
     const main = readAgentSettings(agentPaths(this.stateDir, DEFAULT_AGENT_ID).settingsFile);
     saveProfile(this.stateDir, profile, initialSettings ?? (main.model ? { model: main.model } : {}));
     this.add(profile);
+    this.gates?.set(profile);
     this.log(`created agent ${id} (${profile.name})`);
     this.scheduleRoster();
     if (profile.skills?.length) this.broadcastSkills();
@@ -1001,6 +1028,8 @@ export class AgentRegistry implements AgentHub {
     const wasDedicated = desktopMode(bridge.profile) === "dedicated";
     saveProfile(this.stateDir, profile);
     await bridge.updateProfile(profile);
+    // Started, stopped, or tried again after a failure.
+    this.gates?.set(profile);
     await this.refreshInstancesOf(id);
     if (wasDedicated && desktopMode(profile) !== "dedicated") {
       await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
@@ -1030,6 +1059,8 @@ export class AgentRegistry implements AgentHub {
     await this.tests.get(id)?.cancel();
     if (this.testReports.delete(id)) this.broadcast({ type: "agent_test", agentId: id, report: null });
     await bridge.shutdown();
+    // Before its files go: the gate writes its address and Chrome profile there.
+    await this.gates?.remove(id);
     this.activity.forgetReader(id);
     if (desktopMode(bridge.profile) === "dedicated") await removeDedicatedDesktop(id, this.stateDir).catch(() => {});
     // The agent's Agent Terminal (its own tmux server) outlives the agent process; close it too.
@@ -1811,17 +1842,31 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** The browsers running now: of agents whose process is alive (an agent's browser ends with it), and of tests in progress. */
+  /** Sign the agent's gated browser in to sites (browser-harness agents only). */
+  private async browserGateRequest(agentId: string, op: "login" | "login_done"): Promise<unknown> {
+    const bridge = this.bridges.get(agentId);
+    if (!bridge || bridge.isInstance) throw new Error("这个 agent 已不存在。");
+    if (!this.gates) throw new Error("这台服务器没有运行浏览器网关。");
+    if (op === "login_done") {
+      await this.gates.loginDone(agentId);
+      return { ok: true };
+    }
+    return this.gates.login(agentId);
+  }
+
+  /** The browsers running now: of agents whose process is alive (an agent's browser ends with it), of browser gates that run, and of tests in progress. */
   private runningBrowsers(): string[] {
     for (const id of [...this.browsers]) {
-      const alive = id.startsWith("t-") ? this.tests.has(id.slice(2)) : Boolean(this.bridges.get(id)?.processAlive);
+      const alive = id.startsWith("t-") ? this.tests.has(id.slice(2))
+        : id.startsWith("gate:") ? Boolean(this.gates?.alive(id.slice(5)))
+        : Boolean(this.bridges.get(id)?.processAlive);
       if (!alive) this.browsers.delete(id);
     }
     return [...this.browsers];
   }
 
   /**
-   * An agent's browser is about to start, or has stopped. A start needs room:
+   * An agent's browser (or a browser gate's, `gate:<agent id>`) is about to start, or has stopped. A start needs room:
    * fewer browsers than the machine's limit and, where measurable, memory for
    * one. Idle agents are stopped to make it (those with a browser first, then
    * the least recently active), as for an agent's start; otherwise the
@@ -1844,11 +1889,15 @@ export class AgentRegistry implements AgentHub {
       if (!idle.length || !(await this.stopAgent(idle[0]))) break;
       this.log(`agent ${idle[0].id} was stopped to make room for a browser`);
     }
+    // A gate's refusal ends up in a WebSocket close reason (at most 123 bytes): kept short.
+    const gate = agentId.startsWith("gate:");
     if (others().length >= max) {
+      if (gate) return { ok: false, error: `no room: this machine runs at most ${max} browser${max === 1 ? "" : "s"} at once, all in use` };
       return { ok: false, error: `This machine runs at most ${max} agent browser${max === 1 ? "" : "s"} at once and they are all in use by agents that are working. Try again when one of them is done, or continue without the browser tools.` };
     }
     if (!hasRoomFor(MEMORY_BUDGET.browser)) {
       const available = availableMemory();
+      if (gate) return { ok: false, error: `not enough free memory for a browser (about ${Math.round((available ?? 0) / 1024 / 1024)} MiB available)` };
       return { ok: false, error: `There is not enough free memory for a browser (about ${Math.round((available ?? 0) / 1024 / 1024)} MiB available, a browser needs about ${Math.round(MEMORY_BUDGET.browser / 1024 / 1024)} MiB). Try again later, or continue without the browser tools.` };
     }
     this.browsers.add(agentId);
@@ -1907,6 +1956,8 @@ export class AgentRegistry implements AgentHub {
    */
   private taskInstanceProfile(agent: AgentProfile, task: TaskProfile, board: boolean): AgentProfile {
     const profile: AgentProfile = { ...agent, id: taskInstanceId(task.id, board) };
+    // The agent's gated browser serves its own chat only (one client at a time): tasks use the browser tools.
+    delete profile.browser;
     if (task.trigger.kind === "folder") {
       const watched = task.trigger.workspaceId;
       const own = agent.workspaces ?? (agent.cwd ? undefined : { primary: HOME_WORKSPACE_ID });
@@ -2243,6 +2294,7 @@ export class AgentRegistry implements AgentHub {
       sandboxAvailable,
       recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
       browser: (instanceId, request) => this.browserRequest(instanceId, request),
+      browserGate: (agentId) => this.gates?.state(agentId),
       knowledge: {
         answer: (mounts, request) => answerKnowledgeTool(this.knowledge, mounts, request),
         check: (id) => {
@@ -2277,6 +2329,7 @@ export class AgentRegistry implements AgentHub {
     this.lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
+    await this.gates?.shutdown();
     this.usage.flush();
     await this.gateway.stop();
   }

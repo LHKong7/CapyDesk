@@ -17,6 +17,7 @@ import type { LaunchKnowledge } from "../knowledge/knowledge-config";
 import { isTaskId, taskInstanceId } from "../tasks/task-config";
 
 import {
+  browserMode,
   DEFAULT_AGENT_ID,
   desktopMode,
   isAgentId,
@@ -152,6 +153,14 @@ export function skillsDir(stateDir: string): string {
   return path.join(stateDir, "skills");
 }
 
+/** The skill that teaches browser-harness (`bh`), given to agents with `browser: harness`. */
+export const BROWSER_HARNESS_SKILL = "browser-harness";
+
+/** CapyDesk's own skills, shipped with its code: capyspark/skills/ (the server runs from the repository). */
+export function builtinSkillsDir(codeDir = process.cwd()): string {
+  return path.join(codeDir, "capyspark", "skills");
+}
+
 export function terminalTitle(id: string, name?: string): string {
   if (id === DEFAULT_AGENT_ID) return DEFAULT_TERMINAL_TITLE;
   // The title is printed into the terminal; never pass control characters (escape sequences) through.
@@ -197,6 +206,8 @@ export interface CapySparkLaunch {
   sessionFile?: string;
   gateway: { socket: string; token: string };
   terminalRunner: string;
+  /** CapyDesk's own skills (builtinSkillsDir()); the default when omitted. */
+  builtinSkillsDir?: string;
   /** An agent test's process: it also offers the scripted test model. */
   selfTest?: boolean;
 }
@@ -213,6 +224,9 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   if (profile.thinking && !THINKING_LEVELS.includes(profile.thinking)) throw new Error(`Invalid thinking level "${profile.thinking}".`);
   const displayName = launch.group ? `${profile.name} · ${launch.group.name}` : profile.name;
   const instructions = instructionsText(profile);
+  const harness = browserMode(profile) === "harness";
+  const skillDirs = skills.map((name) => path.join(launch.skillsDir, name));
+  if (harness) skillDirs.push(path.join(launch.builtinSkillsDir ?? builtinSkillsDir(), BROWSER_HARNESS_SKILL));
   return {
     protocol: 1,
     agent: { id: profile.id, name: displayName, ...(launch.group ? { groupId: launch.group.id } : {}) },
@@ -240,10 +254,11 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     ...(profile.thinking ? { thinking: profile.thinking } : {}),
     ...(instructions ? { instructions: { mode: profile.instructions!.mode, text: instructions } } : {}),
     ...(profile.tools ? { tools: profile.tools } : {}),
-    skills: { dirs: skills.map((name) => path.join(launch.skillsDir, name)), installed: profile.installedSkills !== false },
+    skills: { dirs: skillDirs, installed: profile.installedSkills !== false },
     contextFiles: profile.contextFiles !== false,
     mcp: profile.mcp?.servers ? { servers: profile.mcp.servers } : {},
     ...(launch.knowledge?.length ? { knowledge: launch.knowledge } : {}),
+    ...(harness ? { browser: { mode: "harness" as const } } : {}),
     limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
     ...(launch.selfTest ? { selfTest: true } : {}),
   };

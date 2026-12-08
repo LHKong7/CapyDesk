@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, FlaskConical, Trash2, TriangleAlert, X } from "lucide-react";
+import { Copy, FlaskConical, Globe, Trash2, TriangleAlert, X } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 import {
@@ -16,11 +16,12 @@ import {
   THINKING_LEVELS,
   type AgentProfile,
   type AgentProfileInput,
+  type BrowserMode,
   type DesktopMode,
   type ThinkingLevel,
   type ToolPreset,
 } from "@/lib/agent/agent-config";
-import type { AgentUsage, McpServerList, SkillSummary } from "@/lib/agent/protocol";
+import type { AgentUsage, BrowserGateState, McpServerList, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
@@ -73,6 +74,7 @@ function useMcpServers(list?: () => Promise<McpServerList>) {
 /** Why the draft can't be saved, if it can't. */
 function draftError(draft: Draft): string | null {
   if (!draft.name.trim()) return "请填写名称。";
+  if (draft.browser === "harness" && draft.boundary === "off") return "使用 browser-harness 需要工作区边界：在“边界”里选择越界写需确认或严格。";
   if (draft.maxTurns.trim()) {
     const turns = Number(draft.maxTurns);
     if (!Number.isInteger(turns) || turns < 1 || turns > 10_000) return "每次运行最多轮数需为 1 到 10000 的整数。";
@@ -101,6 +103,22 @@ function desktopChoices(maxDesktops: number): { value: DesktopMode; label: strin
       disabled: maxDesktops === 0,
     },
     { value: "none", label: "无桌面", description: "只用终端和文件，命令输出显示在聊天里" },
+  ];
+}
+
+function browserChoices(isDefault: boolean, boundary: BoundaryMode): { value: BrowserMode; label: string; description: string; disabled?: boolean }[] {
+  return [
+    { value: "tools", label: "CapyDesk 浏览器工具", description: "browser_* 工具：读网页的文字，按编号点击和输入；审批和审查看得到它要点什么（默认）" },
+    {
+      value: "harness",
+      label: "browser-harness",
+      description: isDefault
+        ? "默认 agent 不能使用。"
+        : boundary === "off"
+          ? "需要工作区边界：先在上面选择越界写需确认或严格。"
+          : "agent 用 bh 命令写 Python 脚本操作自己的 Chrome（经过浏览器网关，只有它的沙箱命令连得上）。群聊和定时任务里仍用浏览器工具",
+      disabled: isDefault || boundary === "off",
+    },
   ];
 }
 
@@ -245,6 +263,7 @@ interface Draft {
   boundary: BoundaryMode;
   /** Apps it may open without asking, comma-separated. */
   allowedApps: string;
+  browser: BrowserMode;
   /** MCP servers: every enabled one, none, or the ones in `mcpServers`. */
   mcpMode: "all" | "none" | "pick";
   mcpServers: string[];
@@ -292,6 +311,7 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     // New agents are kept to their workspaces; existing ones keep what they have.
     boundary: profile.boundary ?? (profile.id ? "off" : "confirm"),
     allowedApps: (profile.allowedApps ?? []).join(", "),
+    browser: profile.browser?.mode ?? "tools",
     mcpMode: !profile.mcp?.servers ? "all" : profile.mcp.servers.length ? "pick" : "none",
     mcpServers: profile.mcp?.servers ?? [],
     maxTurns: profile.limits?.maxTurnsPerRun ? String(profile.limits.maxTurnsPerRun) : "",
@@ -320,6 +340,7 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     // Always explicit: a new agent without a choice would get "confirm".
     boundary: draft.boundary,
     allowedApps: draft.allowedApps.split(/[,，\s]+/).map((app) => app.trim()).filter(Boolean),
+    browser: draft.browser === "harness" ? { mode: "harness" } : undefined,
     mcp: draft.mcpMode === "all" ? undefined : { servers: draft.mcpMode === "none" ? [] : draft.mcpServers },
     limits: draft.maxTurns.trim() ? { maxTurnsPerRun: Number(draft.maxTurns) } : undefined,
     budget: draftBudget(draft),
@@ -425,8 +446,10 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault }: {
+function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate }: {
   draft: Draft;
+  /** The browser gate's state and sign-in, shown when browser-harness is chosen (an existing agent). */
+  browserGate?: ReactNode;
   /** The default agent: it never maintains knowledge bases. */
   isDefault?: boolean;
   onChange: (draft: Draft) => void;
@@ -613,6 +636,16 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
       </Field>
 
       <Field
+        label="浏览器"
+        hint={draft.browser === "harness"
+          ? "它的浏览器无窗口运行，登录状态一直保留；需要登录的网站由你在“登录网站”里登录。agent 会自动加载 browser-harness 技能。"
+          : undefined}
+      >
+        <Choice value={draft.browser} choices={browserChoices(Boolean(isDefault), draft.boundary)} onChange={(value) => set("browser", value)} />
+        {draft.browser === "harness" && browserGate}
+      </Field>
+
+      <Field
         label="技能"
         hint={
           <>
@@ -794,6 +827,82 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
   );
 }
 
+function ago(at: number): string {
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (seconds < 60) return "刚刚";
+  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟前`;
+  return `${Math.round(seconds / 3600)} 小时前`;
+}
+
+const GATE_STATES: Record<BrowserGateState["state"], string> = { starting: "正在启动", running: "运行中", failed: "无法运行", stopped: "已停止" };
+
+/** Where the sign-in window opened (the gate's reply to `login`). */
+function loginWhere(where: unknown): string {
+  const place = where as { display?: string; headless?: boolean } | null;
+  if (place?.headless) return "浏览器已切换到登录模式（无窗口）。";
+  if (place?.display) return `登录窗口开在桌面 ${place.display} 上：在右侧的桌面里登录网站，完成后关掉窗口或点“登录完成”。`;
+  return "登录窗口开在服务器的屏幕上：登录网站后关掉窗口或点“登录完成”。";
+}
+
+/** The agent's browser gate: whether it runs, its Chrome, and signing in to sites. */
+function BrowserGatePanel({ gate, saved, onRequest }: {
+  gate?: BrowserGateState;
+  /** browser-harness is the saved setting (not only chosen in the form). */
+  saved: boolean;
+  onRequest?: (op: "login" | "login_done") => Promise<unknown>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
+  if (!saved) return <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-400">保存后启动这个 agent 的浏览器网关。</p>;
+  if (!gate) return <p className="rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-400">浏览器网关的状态还没有收到。</p>;
+  const signingIn = gate.chrome === "login";
+  const run = (op: "login" | "login_done") => {
+    if (!onRequest) return;
+    setBusy(true);
+    setNote(null);
+    onRequest(op).then(
+      (where) => setNote(op === "login" ? { text: loginWhere(where) } : { text: "登录完成，agent 又可以使用它的浏览器了。" }),
+      (error: Error) => setNote({ text: error.message, error: true }),
+    ).finally(() => setBusy(false));
+  };
+  const chrome = signingIn
+    ? "Chrome 开着登录窗口，agent 暂时不能使用"
+    : gate.chrome === "agent"
+      ? `Chrome 运行中（无窗口）${gate.client ? "，browser-harness 已连接" : ""}`
+      : "Chrome 未运行（agent 用到时启动，空闲一段时间后关闭）";
+  return (
+    <div className="space-y-2 rounded-lg border border-white/10 p-3">
+      <div className="flex items-center gap-2 text-sm">
+        <Globe className="size-3.5 shrink-0 text-zinc-400" />
+        <span className="text-zinc-200">浏览器网关：{GATE_STATES[gate.state]}</span>
+      </div>
+      {gate.state === "running" && (
+        <p className="text-xs text-zinc-400">
+          {chrome}
+          {gate.lastActivity ? `；上次使用 ${ago(gate.lastActivity)}` : ""}。
+        </p>
+      )}
+      {gate.error && <p className="text-xs text-amber-200 wrap-anywhere">{gate.error}</p>}
+      {!gate.harnessInstalled && (
+        <p className="text-xs text-amber-200">
+          这台服务器还没有安装 browser-harness：在 CapyDesk 目录里运行 <code className="font-mono">sudo ./scripts/install-browser-gate.sh</code>。
+        </p>
+      )}
+      {gate.state === "running" && onRequest && (
+        <div className="flex flex-wrap items-center gap-2">
+          {signingIn ? (
+            <Button disabled={busy} onClick={() => run("login_done")}>登录完成</Button>
+          ) : (
+            <Button disabled={busy} onClick={() => run("login")}>登录网站</Button>
+          )}
+          <span className="text-xs text-zinc-500">在这个浏览器里登录的账号，agent 都能使用。</span>
+        </div>
+      )}
+      {note && <p className={`text-xs wrap-anywhere ${note.error ? "text-red-300" : "text-zinc-300"}`}>{note.text}</p>}
+    </div>
+  );
+}
+
 /** Edit the selected agent: name, avatar, instructions, tools, desktop; copy or delete it. */
 export function AgentSettingsDialog({
   profile,
@@ -814,6 +923,8 @@ export function AgentSettingsDialog({
   ownWorkspace,
   listMcpServers,
   onTest,
+  browserGate,
+  onBrowserGate,
   onClose,
 }: {
   profile: AgentProfile;
@@ -840,6 +951,10 @@ export function AgentSettingsDialog({
   listMcpServers?: () => Promise<McpServerList>;
   /** Open the agent test (it tests the saved settings). */
   onTest?: () => void;
+  /** Its browser gate, when it uses browser-harness. */
+  browserGate?: BrowserGateState;
+  /** Sign the gated browser in to sites (`browser_gate`). */
+  onBrowserGate?: (op: "login" | "login_done") => Promise<unknown>;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(() => toDraft(profile));
@@ -892,6 +1007,7 @@ export function AgentSettingsDialog({
         onOpenWorkspaces={onOpenWorkspaces}
         sandbox={sandbox}
         mcpServers={mcpServers}
+        browserGate={<BrowserGatePanel gate={browserGate} saved={profile.browser?.mode === "harness"} onRequest={onBrowserGate} />}
       />
       {invalid && draft.name.trim() && <p className="text-xs text-amber-300">{invalid}</p>}
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}
@@ -901,7 +1017,7 @@ export function AgentSettingsDialog({
         </p>
       )}
       <p className="text-xs leading-relaxed text-zinc-500">
-        修改指令、工具、桌面、工作区、边界、技能、知识库、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
+        修改指令、工具、桌面、工作区、边界、浏览器、技能、知识库、MCP 服务器或高级设置后，agent 会重新启动，对话保留；如果它正在工作，会等这一轮结束再重启。
         {pendingRestart && <span className="text-amber-200"> 上次的修改正等待重启生效。</span>}
         {confirmDelete && <span className="text-red-200"> 删除后，它的会话记录会移到 .capydesk/trash/。</span>}
       </p>

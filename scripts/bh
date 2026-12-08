@@ -1,0 +1,32 @@
+#!/bin/sh
+# browser-harness for a CapyDesk agent, through its browser gate
+# (docs/browser-gate-design.md). Installed as /usr/local/bin/bh by
+# scripts/install-browser-gate.sh; the agent's browser skill calls it:
+#
+#   bh <<'PY'
+#   new_tab("https://example.com")
+#   print(page_info())
+#   PY
+#
+# It runs in the agent's sandbox, where /tmp is the agent's own tmp folder.
+# The gate writes its address (with a token) to /tmp/.browser-gate/ws there:
+# only this agent's commands can read it.
+url=$(cat /tmp/.browser-gate/ws 2>/dev/null) && [ -n "$url" ] || {
+  echo "bh: no browser for this agent: /tmp/.browser-gate/ws is missing (the browser gate isn't running for this agent, or its commands don't run in its sandbox). Ask the user to start it: npm run browser-gate -- run <agent id>, or systemctl start capydesk-browser-gate@<agent id>." >&2
+  exit 2
+}
+
+# Connect to the gate: no looking for a local Chrome, no starting one, no Allow popup.
+export BU_CDP_WS="$url"
+# browser-harness's daemon socket, logs and screenshots: in the agent's tmp (else it writes ~/.config/browser-harness).
+export BH_HOME=/tmp/browser-harness
+# Commands of one conversation share their tabs.
+export BH_OWNER="${CAPYSPARK_SESSION_ID:-capydesk}"
+# No telemetry, feedback or run reports, and no update check.
+export ANONYMIZED_TELEMETRY=false
+export BROWSER_USE_OFFLINE=1
+export BH_UPDATE_CHECK=0
+# Variables of its own that would point it elsewhere.
+unset BU_CDP_URL BU_NAME BU_BROWSER_ID BROWSER_USE_API_KEY BH_OWNS_BROWSER
+
+exec /opt/browser-harness/bin/browser-harness "$@"

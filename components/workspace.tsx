@@ -402,6 +402,8 @@ export function Workspace() {
           }}
           listMcpServers={listMcpServers}
           onTest={() => setDialog("test")}
+          browserGate={summary?.browserGate}
+          onBrowserGate={(op) => hub.request({ type: "browser_gate", agentId: profile.id, op })}
           onClose={() => setDialog(null)}
         />
       )}

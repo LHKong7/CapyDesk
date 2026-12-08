@@ -130,7 +130,8 @@ async function init(config: CapySparkConfig) {
     // Knowledge bases mounted on the agent: read through the server, nothing to approve.
     (context) => knowledgeModule(context),
     // Before the permission module: it names the element a ref points at, for the approval card and the reviewer.
-    (context) => browserModule(context),
+    // None with browser-harness: the agent drives its gated Chrome with `bh` (the built-in skill says how).
+    (context) => (config.browser?.mode === "harness" ? null : browserModule(context)),
     (context) => permissionModule(context, {
       rules,
       sandbox: config.boundary.mode !== "off" && config.boundary.sandbox,
