@@ -12,8 +12,6 @@ import {
   MessageSquare,
   Minimize,
   Monitor,
-  PanelLeftClose,
-  PanelLeftOpen,
   Play,
   RefreshCw,
   Scaling,
@@ -96,8 +94,6 @@ export function DesktopApp({
   desktopId = SHARED_DESKTOP,
   tabs,
   agent,
-  chatOpen,
-  onToggleChat,
   onShowChat,
 }: {
   /** Which desktop to show: "main" (shared) or an agent's dedicated one. Remount when it changes. */
@@ -105,9 +101,6 @@ export function DesktopApp({
   /** Desktop tabs shown above the toolbar when there is more than one desktop. */
   tabs?: ReactNode;
   agent?: DesktopAgentProps;
-  /** Wide screens: whether the chat panel is visible, and how to toggle it. */
-  chatOpen?: boolean;
-  onToggleChat?: () => void;
   /** Narrow screens: switch to the chat view. */
   onShowChat?: () => void;
 }) {
@@ -234,25 +227,18 @@ export function DesktopApp({
   return (
     <div ref={shellRef} className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       {tabs}
-      <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-2 backdrop-blur">
-        {onToggleChat && (
-          <ToolbarButton
-            label={chatOpen ? "隐藏聊天" : "显示聊天"}
-            onClick={onToggleChat}
-            className="max-md:hidden"
-          >
-            {chatOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
-          </ToolbarButton>
-        )}
-        {onShowChat && (
-          <ToolbarButton label="聊天" onClick={onShowChat} className="md:hidden">
-            <MessageSquare className="size-4" />
-          </ToolbarButton>
-        )}
-        <Monitor className="ml-1 size-4 shrink-0 text-sky-400" aria-hidden />
-        <StatusPill desktop={desktop} pending={pending} viewer={viewer} />
+      <header className="relative z-20 flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-white/10 bg-zinc-900/80 px-2 py-1 backdrop-blur">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
+          {onShowChat && (
+            <ToolbarButton label="聊天" onClick={onShowChat} className="md:hidden">
+              <MessageSquare className="size-4" />
+            </ToolbarButton>
+          )}
+          <Monitor className="ml-1 size-4 shrink-0 text-sky-400" aria-hidden />
+          <StatusPill desktop={desktop} pending={pending} viewer={viewer} />
+        </div>
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
           {running && agent && connected && (
             agent.userControl ? (
               <AgentButton tone="amber" onClick={agent.onHandBack}>
@@ -628,7 +614,7 @@ function ClipboardPanel({
   onClose: () => void;
 }) {
   return (
-    <div className="absolute right-3 top-full mt-2 w-80 rounded-lg border border-white/10 bg-zinc-900 p-3 shadow-2xl">
+    <div className="absolute right-3 top-full mt-2 w-80 max-w-[calc(100%-1.5rem)] rounded-lg border border-white/10 bg-zinc-900 p-3 shadow-2xl">
       <p className="text-xs text-zinc-400">
         在桌面里复制的文字会显示在这里。编辑后发送，即可粘贴到桌面的剪贴板。
       </p>

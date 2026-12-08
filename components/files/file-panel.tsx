@@ -371,11 +371,11 @@ export function FilePanel({
     );
   };
 
-  const viewing = content !== null;
+  const viewing = content !== null || versions !== null;
 
   return (
     <div
-      className={`flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100 ${dragging ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
+      className={`@container/files flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100 ${dragging ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -434,13 +434,13 @@ export function FilePanel({
         </div>
       )}
       <div className="flex min-h-0 flex-1">
-        <div className={`min-h-0 overflow-y-auto p-2 md:w-80 md:shrink-0 md:border-r md:border-white/10 ${viewing ? "max-md:hidden" : "w-full"}`}>
+        <div className={`min-h-0 w-full overflow-y-auto p-2 md:@min-[36rem]/files:block md:@min-[36rem]/files:w-[min(20rem,44%)] md:@min-[36rem]/files:shrink-0 md:@min-[36rem]/files:border-r md:@min-[36rem]/files:border-white/10 ${viewing ? "hidden" : ""}`}>
           <div className="mb-1 px-1 text-[11px] text-zinc-500">
             {selected?.type === "dir" ? `新文件会放进 ${selected.path}/` : "拖动文件到这里即可上传"}
           </div>
           {renderDir("", 0)}
         </div>
-        <div className={`min-h-0 min-w-0 flex-1 overflow-auto ${viewing || versions ? "" : "max-md:hidden"}`}>
+        <div className={`min-h-0 min-w-0 flex-1 overflow-auto ${viewing ? "" : "hidden md:@min-[36rem]/files:block"}`}>
           {versions ? (
             <VersionsView
               key={`${workspace.id}:${versions.path ?? ""}`}
@@ -458,6 +458,7 @@ export function FilePanel({
             <FileView
               content={content}
               onBack={() => setContent(null)}
+              backButtonClassName="md:@min-[36rem]/files:hidden"
               onDownload={selected?.type === "file" && content !== "loading" && content !== null && content.path === selected.path
                 ? () => void run(() => saveFile(request, workspace.id, selected.path), [])
                 : undefined}
@@ -657,9 +658,10 @@ function PdfView({ data, title }: { data: string; title: string }) {
 }
 
 /** A file's preview: text, Markdown, image, PDF or an Office document (also used by the knowledge pages). */
-export function FileView({ content, onBack, onDownload }: {
+export function FileView({ content, onBack, backButtonClassName = "md:hidden", onDownload }: {
   content: FileContent | { path: string; error: string } | "loading" | null;
   onBack: () => void;
+  backButtonClassName?: string;
   /** Save the shown file (the current version, not an old one). */
   onDownload?: () => void;
 }) {
@@ -671,7 +673,7 @@ export function FileView({ content, onBack, onDownload }: {
   }
   const header = (
     <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-white/10 bg-zinc-950/95 px-3 py-2 text-xs text-zinc-400">
-      <button type="button" onClick={onBack} className="md:hidden" aria-label="返回文件列表"><ArrowLeft className="size-4" /></button>
+      <button type="button" onClick={onBack} className={backButtonClassName} aria-label="返回文件列表"><ArrowLeft className="size-4" /></button>
       <span className="truncate font-mono">{content.path}</span>
       {"kind" in content && content.kind === "document" && <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-400">{DOCUMENT_NAMES[content.format]}预览</span>}
       {"size" in content && <span className="ml-auto shrink-0">{formatSize(content.size)}</span>}

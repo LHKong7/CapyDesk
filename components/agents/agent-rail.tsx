@@ -76,7 +76,7 @@ export function AgentRail({
   const own = (agents ?? []).filter((agent) => !agent.group && !agent.task);
   const byId = new Map(own.map((agent) => [agent.id, agent]));
   return (
-    <nav aria-label="Agent 列表" className="flex h-full w-56 shrink-0 flex-col border-r border-white/10 bg-zinc-900/60">
+    <nav aria-label="Agent 列表" className="flex h-full w-full flex-col bg-zinc-900/60">
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-3">
         <span className="font-semibold tracking-tight">CapyDesk</span>
         <button

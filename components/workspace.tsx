@@ -23,6 +23,7 @@ import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
 import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
 import { useAgents } from "@/components/use-agents";
+import { WorkspaceLayout } from "@/components/workspace-layout";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
@@ -45,7 +46,6 @@ export function Workspace() {
   const onSignOut = useAccessStatus()?.enabled ? () => void signOut() : undefined;
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
-  const [chatOpen, setChatOpen] = useState(true);
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
   const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | "board" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
@@ -306,8 +306,9 @@ export function Workspace() {
   }
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-zinc-950 text-zinc-100">
-      <div className={`hidden h-full ${chatOpen ? "md:block" : ""}`}>
+    <WorkspaceLayout
+      mobileView={mobileView}
+      rail={(
         <AgentRail
           agents={agents}
           selectedId={selectedId}
@@ -328,52 +329,50 @@ export function Workspace() {
           onCreateGroup={() => setDialog("create-group")}
           onSignOut={onSignOut}
         />
-      </div>
-      <aside
-        className={`h-full w-full shrink-0 flex-col border-r border-white/10 md:w-[420px] ${
-          mobileView === "chat" ? "flex" : "hidden"
-        } ${chatOpen ? "md:flex" : "md:hidden"}`}
-      >
-        {!hub.sandbox && bounded && <SandboxBanner group={inGroup && !showingMember} />}
-        <FileLinkContext.Provider value={fileLinks}>
-          <VoiceContext.Provider value={voice}>
-            <div className="min-h-0 flex-1">{chat}</div>
-          </VoiceContext.Provider>
-        </FileLinkContext.Provider>
-      </aside>
-      <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex`}>
-        <RightTabs current={rightTab} onPick={setRightTab} />
-        <div className={`min-h-0 flex-1 ${rightTab === "desktop" ? "" : "hidden"}`}>
-          <DesktopApp
-            key={shownDesktop}
-            desktopId={shownDesktop}
-            tabs={
-              dedicated.length > 0 ? (
-                <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
-              ) : undefined
-            }
-            agent={desktopAgent}
-            chatOpen={chatOpen}
-            onToggleChat={() => setChatOpen(!chatOpen)}
-            onShowChat={() => setMobileView("chat")}
-          />
-        </div>
-        {rightTab === "files" && (
-          <div className="min-h-0 flex-1">
-            <FilePanel
-              key={inGroup && !showingMember ? `group:${hub.group?.id}` : selectedId}
-              workspaces={panelWorkspaces}
-              request={hub.request}
-              agents={own}
-              ticks={hub.fileTicks}
+      )}
+      chat={(
+        <>
+          {!hub.sandbox && bounded && <SandboxBanner group={inGroup && !showingMember} />}
+          <FileLinkContext.Provider value={fileLinks}>
+            <VoiceContext.Provider value={voice}>
+              <div className="min-h-0 flex-1">{chat}</div>
+            </VoiceContext.Provider>
+          </FileLinkContext.Provider>
+        </>
+      )}
+      rightTabs={<RightTabs current={rightTab} onPick={setRightTab} />}
+      right={(
+        <>
+          <div className={`min-h-0 flex-1 ${rightTab === "desktop" ? "" : "hidden"}`}>
+            <DesktopApp
+              key={shownDesktop}
+              desktopId={shownDesktop}
+              tabs={
+                dedicated.length > 0 ? (
+                  <DesktopTabs current={shownDesktop} dedicated={dedicated} onPick={setDesktopTab} />
+                ) : undefined
+              }
+              agent={desktopAgent}
               onShowChat={() => setMobileView("chat")}
-              reveal={reveal}
-              onRevealed={clearReveal}
             />
           </div>
-        )}
-      </section>
-
+          {rightTab === "files" && (
+            <div className="min-h-0 flex-1">
+              <FilePanel
+                key={inGroup && !showingMember ? `group:${hub.group?.id}` : selectedId}
+                workspaces={panelWorkspaces}
+                request={hub.request}
+                agents={own}
+                ticks={hub.fileTicks}
+                onShowChat={() => setMobileView("chat")}
+                reveal={reveal}
+                onRevealed={clearReveal}
+              />
+            </div>
+          )}
+        </>
+      )}
+    >
       {dialog === "settings" && profile && !summary?.group && (
         <AgentSettingsDialog
           key={profile.id}
@@ -553,7 +552,7 @@ export function Workspace() {
       {reportTarget && (
         <RunReportDialog request={hub.request} target={reportTarget} onClose={() => setReportTarget(null)} />
       )}
-    </div>
+    </WorkspaceLayout>
   );
 }
 
@@ -696,18 +695,17 @@ function panelOf(grants: AgentSummary["workspaces"], all: WorkspaceSummary[], ve
 }
 
 /** Desktop or files, on the right. */
-function RightTabs({ current, onPick, extra }: { current: "desktop" | "files"; onPick: (tab: "desktop" | "files") => void; extra?: ReactNode }) {
+function RightTabs({ current, onPick }: { current: "desktop" | "files"; onPick: (tab: "desktop" | "files") => void }) {
   const tab = (active: boolean) =>
     `flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs ${active ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`;
   return (
-    <div role="tablist" aria-label="右侧视图" className="flex h-9 shrink-0 items-center gap-1 border-b border-white/10 bg-zinc-900 px-2">
+    <div role="tablist" aria-label="右侧视图" className="flex items-center gap-1">
       <button type="button" role="tab" aria-selected={current === "desktop"} onClick={() => onPick("desktop")} className={tab(current === "desktop")}>
         <Monitor className="size-3.5" /> 桌面
       </button>
       <button type="button" role="tab" aria-selected={current === "files"} onClick={() => onPick("files")} className={tab(current === "files")}>
         <FolderTree className="size-3.5" /> 文件
       </button>
-      {extra}
     </div>
   );
 }
