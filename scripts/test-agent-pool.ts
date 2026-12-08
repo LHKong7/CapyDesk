@@ -135,6 +135,28 @@ test("while memory is plentiful, idle agents keep running until the longer keep 
   assert.deepEqual([older.running, newer.running], [false, true]);
 });
 
+test("when memory runs low, idle agents stop at once: those with a browser first, then the least recently active", async (t) => {
+  const dir = tempState(t);
+  saveProfile(dir, { id: "surfer", name: "Surfer" });
+  saveProfile(dir, { id: "recent", name: "Recent" });
+  saveProfile(dir, { id: "busy", name: "Busy" });
+  const agents = registry(t, dir, 0, 60_000);
+  const now = Date.now();
+  const old = fake(agents.get("main")!, { lastActiveAt: now - 50_000 });
+  const surfer = fake(agents.get("surfer")!, { lastActiveAt: now - 1_000 });
+  const recent = fake(agents.get("recent")!, { lastActiveAt: now - 2_000 });
+  const busy = fake(agents.get("busy")!, { status: "running", lastActiveAt: now - 90_000 });
+  (agents as unknown as { browsers: Set<string> }).browsers.add("surfer");
+
+  await agents.relieveMemoryPressure(() => false);
+  assert.deepEqual([old.running, surfer.running, recent.running, busy.running], [true, true, true, true], "nothing stops while memory isn't low");
+
+  // Low twice (before starting and after the first stop), then enough.
+  const checks = [true, true, false];
+  await agents.relieveMemoryPressure(() => checks.shift() ?? false);
+  assert.deepEqual([old.running, surfer.running, recent.running, busy.running], [false, false, true, true]);
+});
+
 test("summaries say which desktop each agent works on; resources include desktop limits", async (t) => {
   const dir = tempState(t);
   saveProfile(dir, { id: "solo", name: "Solo", desktop: { mode: "dedicated" } });

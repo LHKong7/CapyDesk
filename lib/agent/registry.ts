@@ -37,6 +37,7 @@ import {
   CapacityError,
   hasRoomFor,
   memoryLimits,
+  memoryLow,
   memoryPlentiful,
   MEMORY_BUDGET,
   type MemoryLimits,
@@ -159,6 +160,8 @@ interface RegistryOptions {
   idleStopMs?: number;
   /** While memory is plentiful (`memoryPlentiful`), idle agents keep running up to this long instead; default 4 × idleStopMs. */
   idleKeepMs?: number;
+  /** How often to look for memory running out (`relieveMemoryPressure`); default 10 s where memory can be measured (Linux), 0 disables. */
+  pressureCheckMs?: number;
   /** Where existing folders may be attached as workspaces (default CAPYDESK_WORKSPACE_ROOTS or the home directory). */
   workspaceRoots?: string[];
   /** The home workspace's directory (default CAPYDESK_AGENT_CWD or the home directory). */
@@ -186,6 +189,8 @@ export class AgentRegistry implements AgentHub {
   private readonly idleStopMs: number;
   private readonly idleKeepMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  private pressureTimer: ReturnType<typeof setInterval> | null = null;
+  private relieving = false;
   /** Agents (and instances, `t-` test instances too) whose browser is running, by bridge id; browser gates' as `gate:<agent id>`. */
   private readonly browsers = new Set<string>();
   /** The browser gates of agents set to use browser-harness (lib/agent/browser-gates.ts). */
@@ -229,6 +234,11 @@ export class AgentRegistry implements AgentHub {
     if (this.idleStopMs > 0) {
       this.idleTimer = setInterval(() => void this.stopIdleAgents(), Math.min(60_000, this.idleStopMs));
       this.idleTimer.unref?.();
+    }
+    const pressureCheckMs = options.pressureCheckMs ?? (availableMemory() === null ? 0 : 10_000);
+    if (pressureCheckMs > 0) {
+      this.pressureTimer = setInterval(() => void this.relieveMemoryPressure(), pressureCheckMs);
+      this.pressureTimer.unref?.();
     }
     this.lease = new DesktopLease({ onChange: () => this.scheduleRoster() });
     this.windows = new WindowTracker({
@@ -1943,6 +1953,31 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
+  /**
+   * Memory is running out (`memoryLow`): stop idle agents, whatever their idle
+   * time, until it isn't, before the kernel's OOM killer picks a process (the
+   * server or the desktop, perhaps). Those with a browser go first (it frees the
+   * most), then the least recently active. Working agents are left alone.
+   */
+  async relieveMemoryPressure(low: () => boolean = () => memoryLow()) {
+    if (this.relieving || !low()) return;
+    this.relieving = true;
+    try {
+      const idle = [...this.bridges.values()]
+        .filter((bridge) => bridge.processAlive && bridge.status === "idle" && !bridge.hasPendingRequests && !this.waiting.has(bridge.id))
+        .sort((a, b) => Number(this.browsers.has(b.id)) - Number(this.browsers.has(a.id)) || a.lastActiveAt - b.lastActiveAt);
+      for (const bridge of idle) {
+        if (!(await this.stopAgent(bridge))) continue;
+        this.log(`memory is low: agent ${bridge.id} was idle and was stopped`);
+        // Give the kernel a moment to take the memory back before looking again.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (!low()) break;
+      }
+    } finally {
+      this.relieving = false;
+    }
+  }
+
   /** An agent's conversations: list, search, open, rename, delete. */
   private async sessionRequest(message: SessionRequest): Promise<unknown> {
     const bridge = this.bridges.get(message.agentId);
@@ -2342,6 +2377,7 @@ export class AgentRegistry implements AgentHub {
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     for (const waiter of [...this.waiting.values()]) waiter.reject(new AdmitCancelled("服务器正在关闭。"));
     if (this.idleTimer) clearInterval(this.idleTimer);
+    if (this.pressureTimer) clearInterval(this.pressureTimer);
     await Promise.all([...this.tests.values()].map((test) => test.cancel()));
     this.tasks.dispose();
     this.lease.dispose();

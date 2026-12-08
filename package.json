@@ -4,10 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "node scripts/build-capyspark.mjs && next build",
+    "build": "node scripts/build-capyspark.mjs && node scripts/build-server.mjs && next build",
     "build:low-memory": "node scripts/build-low-memory.mjs",
     "build:capyspark": "node scripts/build-capyspark.mjs",
-    "start": "NODE_ENV=production node --import tsx server.ts",
+    "build:server": "node scripts/build-server.mjs",
+    "start": "NODE_ENV=production node scripts/start.mjs",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test:providers": "node --import tsx --test scripts/test-providers.ts",

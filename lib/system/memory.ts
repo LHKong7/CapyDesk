@@ -109,23 +109,37 @@ function override(value: string | undefined): number | null {
 /**
  * Limits for a machine with `total` bytes; CAPYDESK_MAX_RUNNING_AGENTS,
  * CAPYDESK_MAX_DESKTOPS and CAPYDESK_MAX_BROWSERS override them.
+ *
+ * The margin the start check keeps free is kept out of every limit, so that
+ * the limits alone don't fill the machine: a 2 GiB machine runs 4 agents and
+ * no dedicated desktop (a "2 GB" server reporting 1.9 GiB, 3).
  */
 export function memoryLimits(
   total = machineMemory(),
   env: Record<string, string | undefined> = process.env,
 ): MemoryLimits {
-  const { base, agent, desktop, browser } = MEMORY_BUDGET;
-  const agents = clamp(Math.floor((total - base) / agent), 1, LIMIT_CEILINGS.agents);
+  const { base, agent, desktop, browser, margin } = MEMORY_BUDGET;
+  const free = total - base - margin;
+  const agents = clamp(Math.floor(free / agent), 1, LIMIT_CEILINGS.agents);
   // Leave room for at least two agents before giving memory to dedicated desktops.
-  const desktops = clamp(Math.floor((total - base - 2 * agent) / desktop), 0, LIMIT_CEILINGS.desktops);
+  const desktops = clamp(Math.floor((free - 2 * agent) / desktop), 0, LIMIT_CEILINGS.desktops);
   // Browsers too: after two agents; one is always allowed (the memory check before each start still applies).
-  const browsers = clamp(Math.floor((total - base - 2 * agent) / browser), 1, LIMIT_CEILINGS.browsers);
+  const browsers = clamp(Math.floor((free - 2 * agent) / browser), 1, LIMIT_CEILINGS.browsers);
   return {
     total,
     maxRunningAgents: Math.max(1, override(env.CAPYDESK_MAX_RUNNING_AGENTS) ?? agents),
     maxDesktops: override(env.CAPYDESK_MAX_DESKTOPS) ?? desktops,
     maxBrowsers: override(env.CAPYDESK_MAX_BROWSERS) ?? browsers,
   };
+}
+
+/**
+ * Whether memory is running out: less than twice the margin available. The
+ * registry then stops idle agents at once (`relieveMemoryPressure`), before
+ * the kernel's OOM killer picks a process. False when it can't be measured.
+ */
+export function memoryLow(available = availableMemory()): boolean {
+  return available !== null && available < 2 * MEMORY_BUDGET.margin;
 }
 
 /** Whether `available` bytes leave room for something that needs `budget` bytes. */

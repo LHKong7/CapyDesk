@@ -72,6 +72,7 @@ try {
   // Separate processes release compiler memory before Turbopack is loaded.
   if (
     (await run("Bundle CapySpark", [fileURLToPath(new URL("./build-capyspark.mjs", import.meta.url))])) &&
+    (await run("Bundle the server", [fileURLToPath(new URL("./build-server.mjs", import.meta.url))])) &&
     (await run("Generate route types", [next, "typegen"])) &&
     (await run("Check TypeScript", [tsc, "--noEmit"]))
   ) {

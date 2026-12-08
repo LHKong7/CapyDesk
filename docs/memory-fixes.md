@@ -200,7 +200,7 @@ Photon 是 WASM，它的线性内存只会增长不会缩小。一张 12 MP 照�
 | 用户上传的图片不参与裁剪 | `pruning.ts` 只裁截图，用户消息里的图片一直在上下文里 | 改了会改变模型看到的内容 |
 | 磁盘只增不减 | `history-images/`、各处 `trash/`、`activity.jsonl`、`logs/apps.log`、智能体沙箱的 `tmp/`（bash 的完整输出日志）都没有清理 | 是磁盘问题，不是内存问题；适合另做一次“保留期限和清理” |
 | 窗口轮询的进程数 | 有人看时每秒每个窗口五六个进程 | 可以合并成一条 xdotool 命令，但需要在 Ubuntu 上验证输出格式 |
-| 生产环境用 tsx 跑服务器 | `npm start` 仍通过 tsx 运行 `server.ts`，比打包多约 60 MB，外加一个 esbuild 子进程 | 改启动方式不在这次范围内 |
+| 生产环境用 tsx 跑服务器 | `npm start` 仍通过 tsx 运行 `server.ts`，比打包多约 60 MB，外加一个 esbuild 子进程 | 改启动方式不在这次范围内（后来已改：`npm run build` 也打包 `build/server.mjs`，`npm start` 用 `scripts/start.mjs` 运行它，实测 102 MiB 对 186 MiB） |
 | 停止的智能体保留聊天记录 | 每个 bridge 的 transcript 最多 1 MiB（`LIVE_MESSAGE_LIMIT`） | 有上限，切回这个智能体时可以立刻显示 |
 
 ## 测试情况

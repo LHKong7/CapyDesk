@@ -31,6 +31,7 @@ import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
 import { permissionModule } from "./modules/permission";
 import type { HostClient, ModuleFactory } from "./modules/types";
+import { preferOomKill } from "./oom";
 import { releasePrunedScreenshots } from "./pruning";
 import { boundaryRules, sandboxSpec } from "./sandbox";
 import { ScriptedGateway } from "./script-model";
@@ -84,6 +85,9 @@ class StdioHost implements HostClient {
     }
   }
 }
+
+// Before anything is started: the processes this one starts inherit it (capyspark/oom.ts).
+preferOomKill();
 
 const host = new StdioHost();
 let session: AgentSession | null = null;
