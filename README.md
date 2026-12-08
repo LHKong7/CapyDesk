@@ -199,7 +199,7 @@ in the chat header.
 The **技能库** (skill library) holds [Agent Skills](https://agentskills.io/specification):
 write one in the editor or upload a `.zip` with a skill folder (or a single
 `SKILL.md`), then tick it in an agent's settings. How many agents can run at
-once follows the machine's memory (5 on a 2 GiB server); set
+once follows the machine's memory (4 on a 2 GiB server); set
 `CAPYDESK_MAX_RUNNING_AGENTS` to override.
 
 **工作区** (workspaces) are the folders agents work in. A new agent gets a
@@ -501,8 +501,8 @@ same variables, for example when you click Start in the UI.
 | `CAPYDESK_SESSION_DAYS`    | `7`                | How long a login lasts                                          |
 | `CAPYDESK_TRUST_PROXY`     | off                | Trust `X-Forwarded-*` from any peer (a reverse proxy on another machine); a proxy on this machine is trusted anyway |
 | `CAPYDESK_ALLOW_HTTP_LOGIN` | off               | Accept the access code over plain HTTP from other machines (trusted networks only) |
-| `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (5 on 2 GiB, more on larger machines); idle ones are stopped to make room |
-| `CAPYDESK_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (1 on 2 GiB, 5 on 4 GiB) |
+| `CAPYDESK_MAX_RUNNING_AGENTS` | from memory     | How many agents may run at once (4 on 2 GiB, 16 on 4 GiB); idle ones are stopped to make room, and when memory runs low |
+| `CAPYDESK_MAX_DESKTOPS`    | from memory        | How many dedicated desktops may run at once (none on 2 GiB, 4 on 4 GiB) |
 | `CAPYDESK_MAX_BROWSERS`    | from memory        | How many agents' browsers (browser tools) may run at once (1 on 2 GiB, 6 on 4 GiB) |
 | `CAPYDESK_DEDICATED_SESSION` / `CAPYDESK_DEDICATED_RESOLUTION` | `openbox` if installed / `1280x800x24` | Session and size of dedicated desktops |
 | `CAPYDESK_ALLOWED_ORIGINS` | none               | Extra allowed browser origins, comma-separated (e.g. behind a proxy on another host) |
@@ -537,13 +537,36 @@ allocations or child processes. Run `npm run lint`, `npm run test:providers`,
 `npm run test:capyspark` before deployment (and, on a machine with the desktop
 packages, `npm run test:app`).
 
-Production starts the custom server directly with `node --import tsx`, without
-the extra tsx CLI process, and runs CapySpark and its model gateway from the bundles
-the build writes to `build/capyspark/` (about 60 MB less per process than running
-the TypeScript sources). For a lightweight desktop, install with `--minimal`
+Production runs the server, CapySpark and its model gateway from the bundles
+the build writes to `build/` (`build/server.mjs`, `build/capyspark/`), without
+tsx: about 80 MB less for the server and 60 MB less per agent than running the
+TypeScript sources. For a lightweight desktop, install with `--minimal`
 and set `CAPYDESK_SESSION=openbox` and `CAPYDESK_RESOLUTION=1280x720x24`.
 The web UI's **服务器默认** resolution respects that setting; an explicitly
 selected or previously saved resolution takes precedence.
+
+### On a 2 GiB machine
+
+Measured with the production build (Node 22): the server about 100–120 MB,
+the model gateway about 170 MB, each idle agent about 80 MB, an agent's
+browser 250–400 MB; the desktop (Xvfb, the session, x11vnc) and the system
+take the rest of the 1152 MiB `MEMORY_BUDGET.base`. So:
+
+- **Don't run `npm run dev` there.** Development mode compiles the UI in the
+  server (about 700 MB before any agent) and runs every agent from the
+  TypeScript sources (about 140 MB each instead of 80). Build (on another
+  machine, or with `build:low-memory`) and use `npm start`.
+- Use Openbox (`--minimal`, `CAPYDESK_SESSION=openbox`) rather than Xfce.
+- The limits keep 256 MiB free: 4 agents, 1 browser, no dedicated desktop.
+  When available memory drops under 512 MiB anyway (a build in the Agent
+  Terminal, a heavy page), the server stops idle agents at once, those with a
+  browser first.
+- If memory still runs out, Linux's OOM killer takes an agent's processes
+  (its commands, browser, MCP servers, apps it opened) before the server, the
+  model gateway or the desktop: agents raise their `oom_score_adj` to 500.
+  The chat reports the stopped agent and goes on with the next message.
+- A swap file (1–2 GB) turns short peaks into slowness instead of a killed
+  process.
 
 Chat streaming omits repeated end-of-turn message batches, retains one latest
 state in background tabs, and reconnects clients whose outgoing stream is

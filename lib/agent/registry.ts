@@ -37,6 +37,8 @@ import {
   CapacityError,
   hasRoomFor,
   memoryLimits,
+  memoryLow,
+  memoryPlentiful,
   MEMORY_BUDGET,
   type MemoryLimits,
 } from "../system/memory";
@@ -156,6 +158,10 @@ interface RegistryOptions {
   limits?: Omit<MemoryLimits, "maxBrowsers"> & Partial<Pick<MemoryLimits, "maxBrowsers">>;
   /** Stop agents idle this long; default from the machine's memory (10 min under 4 GiB, else 30). 0 disables. */
   idleStopMs?: number;
+  /** While memory is plentiful (`memoryPlentiful`), idle agents keep running up to this long instead; default 4 × idleStopMs. */
+  idleKeepMs?: number;
+  /** How often to look for memory running out (`relieveMemoryPressure`); default 10 s where memory can be measured (Linux), 0 disables. */
+  pressureCheckMs?: number;
   /** Where existing folders may be attached as workspaces (default CAPYDESK_WORKSPACE_ROOTS or the home directory). */
   workspaceRoots?: string[];
   /** The home workspace's directory (default CAPYDESK_AGENT_CWD or the home directory). */
@@ -181,7 +187,10 @@ export class AgentRegistry implements AgentHub {
   readonly lease: DesktopLease;
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
+  private readonly idleKeepMs: number;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  private pressureTimer: ReturnType<typeof setInterval> | null = null;
+  private relieving = false;
   /** Agents (and instances, `t-` test instances too) whose browser is running, by bridge id; browser gates' as `gate:<agent id>`. */
   private readonly browsers = new Set<string>();
   /** The browser gates of agents set to use browser-harness (lib/agent/browser-gates.ts). */
@@ -221,9 +230,15 @@ export class AgentRegistry implements AgentHub {
     const limits = options.limits ?? memoryLimits();
     this.limits = { ...limits, maxBrowsers: limits.maxBrowsers ?? memoryLimits(limits.total).maxBrowsers };
     this.idleStopMs = options.idleStopMs ?? (this.limits.total < 4 * GiB ? 10 : 30) * 60_000;
+    this.idleKeepMs = Math.max(this.idleStopMs, options.idleKeepMs ?? 4 * this.idleStopMs);
     if (this.idleStopMs > 0) {
       this.idleTimer = setInterval(() => void this.stopIdleAgents(), Math.min(60_000, this.idleStopMs));
       this.idleTimer.unref?.();
+    }
+    const pressureCheckMs = options.pressureCheckMs ?? (availableMemory() === null ? 0 : 10_000);
+    if (pressureCheckMs > 0) {
+      this.pressureTimer = setInterval(() => void this.relieveMemoryPressure(), pressureCheckMs);
+      this.pressureTimer.unref?.();
     }
     this.lease = new DesktopLease({ onChange: () => this.scheduleRoster() });
     this.windows = new WindowTracker({
@@ -1916,12 +1931,50 @@ export class AgentRegistry implements AgentHub {
     return true;
   }
 
-  /** Stop agents that have been idle for a while; their conversations resume on the next message. */
-  async stopIdleAgents(now = Date.now()) {
-    for (const bridge of this.bridges.values()) {
-      if (!bridge.processAlive || bridge.status !== "idle" || bridge.hasPendingRequests) continue;
-      if (now - bridge.lastActiveAt < this.idleStopMs) continue;
-      if (await this.stopAgent(bridge)) this.log(`agent ${bridge.id} was idle for ${Math.round(this.idleStopMs / 60_000)} min and was stopped`);
+  /**
+   * Stop agents that have been idle for a while; their conversations resume on
+   * the next message. While memory is plentiful they keep running, up to
+   * `idleKeepMs`, so the memory is used rather than left free; an agent's start
+   * still stops the least recently active one when it needs the room (`admitNow`).
+   * The least recently active go first, and memory is looked at again after each.
+   */
+  async stopIdleAgents(now = Date.now(), plentiful = () => memoryPlentiful(this.limits.total)) {
+    const idle = [...this.bridges.values()]
+      .filter((bridge) => bridge.processAlive && bridge.status === "idle" && !bridge.hasPendingRequests
+        && now - bridge.lastActiveAt >= this.idleStopMs)
+      .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    let roomy: boolean | undefined;
+    for (const bridge of idle) {
+      const idleMs = now - bridge.lastActiveAt;
+      if (idleMs < this.idleKeepMs && (roomy ??= plentiful())) continue;
+      if (!(await this.stopAgent(bridge))) continue;
+      roomy = undefined;
+      this.log(`agent ${bridge.id} was idle for ${Math.round(idleMs / 60_000)} min and was stopped`);
+    }
+  }
+
+  /**
+   * Memory is running out (`memoryLow`): stop idle agents, whatever their idle
+   * time, until it isn't, before the kernel's OOM killer picks a process (the
+   * server or the desktop, perhaps). Those with a browser go first (it frees the
+   * most), then the least recently active. Working agents are left alone.
+   */
+  async relieveMemoryPressure(low: () => boolean = () => memoryLow()) {
+    if (this.relieving || !low()) return;
+    this.relieving = true;
+    try {
+      const idle = [...this.bridges.values()]
+        .filter((bridge) => bridge.processAlive && bridge.status === "idle" && !bridge.hasPendingRequests && !this.waiting.has(bridge.id))
+        .sort((a, b) => Number(this.browsers.has(b.id)) - Number(this.browsers.has(a.id)) || a.lastActiveAt - b.lastActiveAt);
+      for (const bridge of idle) {
+        if (!(await this.stopAgent(bridge))) continue;
+        this.log(`memory is low: agent ${bridge.id} was idle and was stopped`);
+        // Give the kernel a moment to take the memory back before looking again.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (!low()) break;
+      }
+    } finally {
+      this.relieving = false;
     }
   }
 
@@ -2324,6 +2377,7 @@ export class AgentRegistry implements AgentHub {
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     for (const waiter of [...this.waiting.values()]) waiter.reject(new AdmitCancelled("服务器正在关闭。"));
     if (this.idleTimer) clearInterval(this.idleTimer);
+    if (this.pressureTimer) clearInterval(this.pressureTimer);
     await Promise.all([...this.tests.values()].map((test) => test.cancel()));
     this.tasks.dispose();
     this.lease.dispose();

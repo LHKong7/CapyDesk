@@ -11,7 +11,7 @@ import { listProfiles, readProfile, saveProfile } from "../lib/agent/profile-sto
 import type { ServerMessage } from "../lib/agent/protocol";
 import { AgentRegistry } from "../lib/agent/registry";
 import { readAgentSettings, writeAgentSettings } from "../lib/agent/settings";
-import { memoryLimits } from "../lib/system/memory";
+import { memoryLimits, memoryLow, memoryPlentiful } from "../lib/system/memory";
 
 const GiB = 1024 ** 3;
 
@@ -104,16 +104,33 @@ test("profiles: only launch settings need a restart", () => {
 });
 
 test("memory limits scale from a 2 GiB machine and can be overridden", () => {
-  assert.deepEqual(memoryLimits(2 * GiB, {}), { total: 2 * GiB, maxRunningAgents: 5, maxDesktops: 1, maxBrowsers: 1 });
-  assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 5, maxBrowsers: 6 });
-  assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 16, maxDesktops: 8, maxBrowsers: 16 });
+  // The start check's margin stays out of the limits: a 2 GiB machine gets no dedicated desktop.
+  assert.deepEqual(memoryLimits(2 * GiB, {}), { total: 2 * GiB, maxRunningAgents: 4, maxDesktops: 0, maxBrowsers: 1 });
+  assert.equal(memoryLimits(1.9 * GiB, {}).maxRunningAgents, 3, "a \"2 GB\" server that reports 1.9 GiB");
+  assert.deepEqual(memoryLimits(4 * GiB, {}), { total: 4 * GiB, maxRunningAgents: 16, maxDesktops: 4, maxBrowsers: 6 });
+  assert.deepEqual(memoryLimits(8 * GiB, {}), { total: 8 * GiB, maxRunningAgents: 42, maxDesktops: 12, maxBrowsers: 16 });
+  assert.deepEqual(memoryLimits(32 * GiB, {}), { total: 32 * GiB, maxRunningAgents: 64, maxDesktops: 32, maxBrowsers: 32 }, "large machines reach the ceilings");
   assert.equal(memoryLimits(1 * GiB, {}).maxBrowsers, 1, "one browser is always allowed");
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_BROWSERS: "3" }).maxBrowsers, 3);
   assert.equal(memoryLimits(0.5 * GiB, {}).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "5" }).maxRunningAgents, 5);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_RUNNING_AGENTS: "0" }).maxRunningAgents, 1);
   assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_DESKTOPS: "2" }).maxDesktops, 2);
-  assert.equal(memoryLimits(2 * GiB, { CAPYDESK_MAX_DESKTOPS: "lots" }).maxDesktops, 1, "an invalid value keeps the computed limit");
+  assert.equal(memoryLimits(4 * GiB, { CAPYDESK_MAX_DESKTOPS: "lots" }).maxDesktops, 4, "an invalid value keeps the computed limit");
+});
+
+test("memory is plentiful with a quarter of the machine free and room for an agent, a desktop and a browser", () => {
+  assert.equal(memoryPlentiful(16 * GiB, 4 * GiB), true);
+  assert.equal(memoryPlentiful(16 * GiB, 3 * GiB), false, "less than a quarter free");
+  assert.equal(memoryPlentiful(2 * GiB, 1 * GiB), false, "half free, but not room for an agent, a desktop and a browser");
+  assert.equal(memoryPlentiful(2 * GiB, 1.5 * GiB), true);
+  assert.equal(memoryPlentiful(16 * GiB, null), false, "unmeasurable memory is never plentiful");
+});
+
+test("memory is low with less than twice the margin available", () => {
+  assert.equal(memoryLow(511 * 1024 ** 2), true);
+  assert.equal(memoryLow(512 * 1024 ** 2), false);
+  assert.equal(memoryLow(null), false, "unmeasurable memory is never low");
 });
 
 test("registry: agents that exist when it starts get the model gateway too", async (t) => {

@@ -10,7 +10,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Project notes
 
-- `server.ts` is a custom Next.js server (run with `tsx`); it adds the `/websockify` WebSocket→VNC bridge. Restart it manually after changing `server.ts` or `lib/desktop/vnc-proxy.ts`.
+- `server.ts` is a custom Next.js server (run with `tsx` in development; `npm start` runs its bundle `build/server.mjs`, written by `npm run build`); it adds the `/websockify` WebSocket→VNC bridge. Restart it manually after changing `server.ts` or `lib/desktop/vnc-proxy.ts`.
 - Desktop processes (Xvfb, session, x11vnc) are managed by `lib/desktop/manager.ts`, shared by the CLI (`cli/capydesk.ts`) and `app/api/desktop/route.ts`. State lives in `.capydesk/` so both see the same desktop.
 - The chat agents run on CapySpark (`capyspark/`, design in `docs/agent-runtime-design.md`): one `capyspark/worker.ts` process per agent, started by `lib/agent/bridge.ts`, and one model gateway (`capyspark/gateway.ts`) that uses pi's `ModelRuntime` (`@earendil-works/pi-coding-agent`, kept as a library; the pi agent itself was removed). Files under `capyspark/` run in those processes, not in Next.js: keep them free of Next/React imports (shared code goes in dependency-free `lib/agent/*` modules such as `coords.ts`, `tool-meta.ts`, `approval-shared.ts`, `profile.ts`, `capyspark-protocol.ts`). pi's docs, which CapySpark follows, are in `node_modules/@earendil-works/pi-coding-agent/docs/`.
 - Restart the server after changing `capyspark/*`, `lib/agent/bridge.ts` or `lib/agent/model-gateway.ts`; Next's HMR does not reload them (in development, a restarted agent alone picks up changes to `capyspark/worker.ts` and what it imports).
