@@ -82,7 +82,7 @@ function stopTerminal(socket: string) {
 
 let terminals = 0;
 
-async function startCapySpark(approvalMode: "auto" | "user", options: { work?: string; model?: { provider: string; id: string }; profile?: Partial<AgentProfile> } = {}) {
+async function startCapySpark(approvalMode: "auto" | "user" | "agent", options: { work?: string; model?: { provider: string; id: string }; profile?: Partial<AgentProfile> } = {}) {
   const work = options.work ?? fs.mkdtempSync(path.join(root, "work-"));
   const profile = defaultAgentProfile();
   // Never main's tmux socket ("capydesk-agent"): a real server on this machine may be using it.
@@ -191,6 +191,78 @@ test("a permission request goes to the server and its answer decides", { timeout
   assert.ok(permission, "the write asked for permission");
   assert.equal((permission!.request as { toolName: string }).toolName, "write");
   assert.ok(!fs.existsSync(path.join(work, "denied.txt")));
+});
+
+test("the sudo tool asks once per command and records manual approval in every mode", { timeout: 120_000 }, async (t) => {
+  const disabled = await startCapySpark("auto");
+  t.after(disabled.stop);
+  const disabledCaps = await disabled.capySpark.send<CapySparkCapabilities>({ type: "get_capabilities" });
+  assert.ok(!disabledCaps.tools.some((tool) => tool.name === "sudo"));
+
+  for (const mode of ["auto", "user", "agent"] as const) {
+    const { capySpark, stop, hostRequests, events, settled } = await startCapySpark(mode, {
+      profile: { sudo: true, tools: { custom: ["ba*"] }, boundary: "strict" },
+    });
+    t.after(stop);
+    const caps = await capySpark.send<CapySparkCapabilities>({ type: "get_capabilities" });
+    assert.ok(caps.tools.some((tool) => tool.name === "sudo"));
+    const first = { command: "printf first", reason: "Check the first request" };
+    const second = { command: "printf second", reason: "Check the second request" };
+    const third = { command: "printf third", reason: "Check the third request" };
+    const outcomes = [
+      { approved: true, output: "first", exitCode: 0 },
+      { approved: false, output: "request denied", exitCode: null },
+      { approved: true, output: "command failed", exitCode: 23 },
+    ];
+    capySpark.on("host_request", ({ id, request }) => {
+      if (request.kind === "sudo") capySpark.respondHost(id, { sudo: outcomes.shift()! });
+      if (request.kind === "permission") capySpark.respondHost(id, { choice: "deny" });
+    });
+    const done = settled();
+    const plan = [first, second, third].map((args) => ({ tool: "sudo", args }));
+    await capySpark.send({ type: "prompt", message: `PLAN: ${JSON.stringify([...plan, { say: "done" }])}` });
+    await done;
+
+    const requests = hostRequests.map((record) => record.request).filter((request) => request.kind !== "server");
+    assert.deepEqual(requests.map((request) => request.kind), ["sudo", "sudo", "sudo"], mode);
+    assert.deepEqual(requests.map((request) => ({ ...request, toolCallId: undefined })), [first, second, third].map((args) => ({ kind: "sudo", toolCallId: undefined, ...args })), mode);
+    const reviews = events.filter((event) => event.type === "entry_appended" && (event.entry as Json).customType === "capydesk-review");
+    assert.deepEqual(reviews.map((event) => (event.entry as Json).data), ["allow", "deny", "allow"].map((decision, index) => ({
+      toolCallId: requests[index].toolCallId,
+      toolName: "sudo",
+      mode: "user",
+      decision,
+      ...(decision === "deny" ? { reason: "request denied" } : {}),
+    })), mode);
+    const results = events.filter((event) => event.type === "tool_execution_end");
+    assert.deepEqual(results.map((event) => [event.isError, ((event.result as Json).details as Json).exitCode]), [[false, 0], [true, null], [true, 23]], mode);
+    assert.match(JSON.stringify(results[2].result), /command failed/);
+  }
+});
+
+test("aborting a sudo request withdraws it and records a manual rejection", { timeout: 120_000 }, async (t) => {
+  const { capySpark, stop, settled, nextEvent, events } = await startCapySpark("auto", { profile: { sudo: true } });
+  t.after(stop);
+  const pending = new Promise<string>((resolve) => {
+    capySpark.on("host_request", ({ id, request }) => {
+      if (request.kind === "sudo") resolve(id);
+    });
+  });
+  const done = settled();
+  await capySpark.send({ type: "prompt", message: 'PLAN: [{"tool":"sudo","args":{"command":"printf cancelled","reason":"Check cancellation"}},{"say":"done"}]' });
+  const id = await pending;
+  const withdrawn = nextEvent("host_request_cancelled");
+  await capySpark.send({ type: "abort" });
+  assert.equal((await withdrawn).id, id);
+  assert.equal((await done).aborted, true);
+  const review = events.find((event) => event.type === "entry_appended" && (event.entry as Json).customType === "capydesk-review")?.entry as Json;
+  assert.deepEqual(review.data, {
+    toolCallId: events.find((event) => event.type === "tool_execution_start")?.toolCallId,
+    toolName: "sudo",
+    mode: "user",
+    decision: "deny",
+    reason: "已取消",
+  });
 });
 
 test("the gateway dies during a request: the run retries and reconnects once it is back", { timeout: 120_000 }, async (t) => {

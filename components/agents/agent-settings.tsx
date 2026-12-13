@@ -7,6 +7,7 @@ import {
   AGENT_COLORS,
   AGENT_TEMPLATES,
   agentColor,
+  allowsSudoTool,
   BROWSER_TOOLS,
   BUILTIN_TOOLS,
   DOCUMENT_TOOLS,
@@ -26,6 +27,7 @@ import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
+import { sudoDevicePublicKey } from "@/components/sudo-device-key";
 
 import { AgentAvatar } from "./agent-avatar";
 
@@ -248,6 +250,7 @@ interface Draft {
   instructions: string;
   tools: ToolPreset | "custom";
   customTools: string[];
+  sudo: boolean;
   desktop: DesktopMode;
   skills: string[];
   installedSkills: boolean;
@@ -299,6 +302,7 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     instructions: profile.instructions?.text ?? "",
     tools: !profile.tools ? "full" : "preset" in profile.tools ? profile.tools.preset : "custom",
     customTools: profile.tools && "custom" in profile.tools ? profile.tools.custom : ["read", "bash", "edit", "write"],
+    sudo: profile.sudo === true,
     desktop: profile.desktop?.mode ?? "shared",
     skills: profile.skills ?? [],
     installedSkills: profile.installedSkills ?? true,
@@ -319,15 +323,21 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
   };
 }
 
+function draftTools(draft: Draft): NonNullable<AgentProfileInput["tools"]> {
+  return draft.tools === "custom" ? { custom: draft.customTools } : { preset: draft.tools };
+}
+
 /** Apply the form onto the profile. Defaults are left out, so the stored profile stays minimal. */
 function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
+  const tools = draftTools(draft);
   return {
     ...base,
     name: draft.name.trim(),
     description: draft.description.trim() || undefined,
     avatar: { emoji: draft.emoji.trim() || undefined, color: draft.color },
     instructions: draft.instructions.trim() ? { mode: draft.instructionsMode, text: draft.instructions } : undefined,
-    tools: draft.tools === "custom" ? { custom: draft.customTools } : { preset: draft.tools },
+    tools,
+    sudo: draft.sudo && allowsSudoTool(tools) ? true : undefined,
     desktop: { mode: draft.desktop },
     skills: draft.skills.length ? draft.skills : undefined,
     installedSkills: draft.installedSkills ? undefined : false,
@@ -472,7 +482,12 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
   /** The MCP servers to pick from; null while loading. */
   mcpServers: { name: string; enabled: boolean; description?: string }[] | null;
 }) {
-  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...draft, [key]: value });
+  const sudoAllowed = allowsSudoTool(draftTools(draft));
+  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
+    const next = { ...draft, [key]: value };
+    if (!allowsSudoTool(draftTools(next))) next.sudo = false;
+    onChange(next);
+  };
   // Servers picked earlier but since removed from mcp.json stay listed so they can be unticked.
   const mcpNames = [...new Set([...(mcpServers ?? []).map((server) => server.name), ...draft.mcpServers])];
   const toggle = (list: string[], name: string, on: boolean) => (on ? [...list, name] : list.filter((item) => item !== name));
@@ -633,6 +648,17 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
             <span className="block text-xs text-zinc-500">只填程序名，用逗号分隔。只有不带分号、管道等 shell 语法的简单命令才算数；这些应用打开后能读写任何地方。</span>
           </label>
         )}
+      </Field>
+
+      <Field label="sudo">
+        <Check
+          checked={sudoAllowed && draft.sudo}
+          disabled={!sudoAllowed}
+          onChange={(value) => set("sudo", value)}
+          label="允许此 Agent 申请执行 sudo 命令"
+          hint={sudoAllowed ? "每条命令都要在浏览器签名批准一次，包括「完全放行」模式。获准的命令在服务器上以 root 身份从 / 运行，不受工作区限制。Shell 为非交互式，输出会交给模型。" : "请先在工具设置中启用终端命令。"}
+        />
+        {sudoAllowed && draft.sudo && <SudoDeviceSetup />}
       </Field>
 
       <Field
@@ -824,6 +850,77 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
         </div>
       </details>
     </>
+  );
+}
+
+function SudoDeviceSetup() {
+  const [state, setState] = useState<{ publicKey?: string; error?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [serviceUser, setServiceUser] = useState("anywhere");
+  const [copyNote, setCopyNote] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    sudoDevicePublicKey().then(
+      (publicKey) => { if (!cancelled) setState({ publicKey }); },
+      (error: Error) => { if (!cancelled) setState({ error: error.message }); },
+    );
+    return () => { cancelled = true; };
+  }, []);
+
+  const generate = async () => {
+    setBusy(true);
+    try {
+      setState({ publicKey: await sudoDevicePublicKey(true) });
+    } catch (error) {
+      setState({ error: (error as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const account = serviceUser.trim();
+  const command = state?.publicKey && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(account)
+    ? `sudo bash scripts/install-sudo.sh --user ${account} --public-key ${state.publicKey}`
+    : undefined;
+  const copy = async () => {
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopyNote("已复制。");
+    } catch {
+      setCopyNote("请从上方文本框手动复制。");
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-white/10 p-3 text-xs text-zinc-400">
+      <p>请用 Agent 无法操作的本机浏览器，通过 HTTPS 或 localhost 连接。私钥保存在此浏览器，不可导出。同一站点下各 Agent 共用这个设备密钥。</p>
+      {state === null ? <p role="status">正在读取设备密钥…</p> : state.error ? (
+        <p role="alert" className="text-amber-200">{state.error}</p>
+      ) : !state.publicKey ? (
+        <Button disabled={busy} onClick={() => void generate()}>生成设备密钥</Button>
+      ) : (
+        <>
+          <p>请让管理员在服务器上进入 Agent 无法修改的可信 CapyDesk 发布目录，核对并运行以下命令，保存输出的服务器标识。每台服务器只登记一个浏览器，重新登记会替换之前的公钥并停止现有 sudo 命令。</p>
+          <label className="block space-y-1">
+            <span>CapyDesk 服务账号</span>
+            <input className={`${inputClass} font-mono`} value={serviceUser} onChange={(event) => {
+              setServiceUser(event.target.value);
+              setCopyNote("");
+            }} />
+          </label>
+          {command ? (
+            <>
+              <textarea className={`${inputClass} min-h-20 font-mono`} aria-label="管理员安装命令" value={command} readOnly />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={() => void copy()}><Copy className="size-3.5" /> 复制安装命令</Button>
+                <span role="status">{copyNote}</span>
+              </div>
+            </>
+          ) : <p className="text-amber-200">请输入有效的 Linux 服务账号名称。</p>}
+        </>
+      )}
+    </div>
   );
 }
 

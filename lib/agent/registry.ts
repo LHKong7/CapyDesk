@@ -366,6 +366,7 @@ export class AgentRegistry implements AgentHub {
     const profile: AgentProfile = { ...rest, id: memberInstanceId(group.id, agent.id) };
     // The agent's gated browser serves its own chat only: members use the browser tools.
     delete profile.browser;
+    delete profile.sudo;
     const boundary = memberBoundary(group, agent.boundary);
     if (boundary !== "off") profile.boundary = boundary;
     else delete profile.boundary;
@@ -1011,7 +1012,7 @@ export class AgentRegistry implements AgentHub {
     const settings = readAgentSettings(agentPaths(this.stateDir, id).settingsFile);
     return this.create(
       // The copy works in the same workspaces.
-      { ...source.profile, name, workspaces: source.profile.workspaces ?? { primary: HOME_WORKSPACE_ID }, boundary: source.profile.boundary ?? "off" },
+      { ...source.profile, name, sudo: undefined, workspaces: source.profile.workspaces ?? { primary: HOME_WORKSPACE_ID }, boundary: source.profile.boundary ?? "off" },
       { approvalMode: settings.approvalMode, ...(settings.model ? { model: settings.model } : {}) },
     );
   }
@@ -2011,6 +2012,7 @@ export class AgentRegistry implements AgentHub {
     const profile: AgentProfile = { ...agent, id: taskInstanceId(task.id, board) };
     // The agent's gated browser serves its own chat only (one client at a time): tasks use the browser tools.
     delete profile.browser;
+    delete profile.sudo;
     if (task.trigger.kind === "folder") {
       const watched = task.trigger.workspaceId;
       const own = agent.workspaces ?? (agent.cwd ? undefined : { primary: HOME_WORKSPACE_ID });

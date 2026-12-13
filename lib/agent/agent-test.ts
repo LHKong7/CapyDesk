@@ -530,6 +530,7 @@ export class AgentTest {
     const instance: AgentProfile = {
       ...rest,
       id: this.instanceId,
+      sudo: undefined,
       // Its Agent Terminal window is told apart from the agent's own.
       name: `${profile.name}（测试）`,
       desktop: { mode: this.desktopUsable ? desktopMode(profile) : "none" },

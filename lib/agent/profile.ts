@@ -14,9 +14,10 @@ import path from "node:path";
 import type { CapySparkConfig } from "./capyspark-protocol";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
-import { isTaskId, taskInstanceId } from "../tasks/task-config";
+import { isTaskId, parseTaskInstanceId, taskInstanceId } from "../tasks/task-config";
 
 import {
+  allowsSudoTool,
   browserMode,
   DEFAULT_AGENT_ID,
   desktopMode,
@@ -225,6 +226,8 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const displayName = launch.group ? `${profile.name} · ${launch.group.name}` : profile.name;
   const instructions = instructionsText(profile);
   const harness = browserMode(profile) === "harness";
+  const sudo = profile.sudo === true && allowsSudoTool(profile.tools)
+    && !launch.group && !launch.selfTest && !parseTaskInstanceId(profile.id);
   const skillDirs = skills.map((name) => path.join(launch.skillsDir, name));
   if (harness) skillDirs.push(path.join(launch.builtinSkillsDir ?? builtinSkillsDir(), BROWSER_HARNESS_SKILL));
   return {
@@ -254,6 +257,7 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     ...(profile.thinking ? { thinking: profile.thinking } : {}),
     ...(instructions ? { instructions: { mode: profile.instructions!.mode, text: instructions } } : {}),
     ...(profile.tools ? { tools: profile.tools } : {}),
+    ...(sudo ? { sudo: true } : {}),
     skills: { dirs: skillDirs, installed: profile.installedSkills !== false },
     contextFiles: profile.contextFiles !== false,
     mcp: profile.mcp?.servers ? { servers: profile.mcp.servers } : {},

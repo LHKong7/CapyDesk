@@ -3,7 +3,7 @@
 import { MessageCircleQuestion } from "lucide-react";
 import type { UIRequest } from "@/lib/agent/protocol";
 
-export type DialogResponse = { value?: string; confirmed?: boolean; cancelled?: boolean };
+export type DialogResponse = { value?: string; confirmed?: boolean; cancelled?: boolean; sudoSignature?: string };
 
 /** A question from the agent with a choice of answers (an approval card), answered inline in the chat. */
 export function DialogCard({
@@ -42,12 +42,14 @@ export function Button({
   children,
   primary,
   danger,
+  disabled,
   onClick,
   type = "button",
 }: {
   children: React.ReactNode;
   primary?: boolean;
   danger?: boolean;
+  disabled?: boolean;
   onClick?: () => void;
   type?: "button" | "submit";
 }) {
@@ -55,7 +57,8 @@ export function Button({
     <button
       type={type}
       onClick={onClick}
-      className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+      disabled={disabled}
+      className={`rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
         primary
           ? "bg-sky-500 text-zinc-950 hover:bg-sky-400"
           : danger

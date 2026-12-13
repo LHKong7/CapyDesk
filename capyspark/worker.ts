@@ -30,6 +30,7 @@ import { documentsModule } from "./modules/documents";
 import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
 import { permissionModule } from "./modules/permission";
+import { sudoModule } from "./modules/sudo";
 import type { HostClient, ModuleFactory } from "./modules/types";
 import { preferOomKill } from "./oom";
 import { releasePrunedScreenshots } from "./pruning";
@@ -141,6 +142,7 @@ async function init(config: CapySparkConfig) {
       sandbox: config.boundary.mode !== "off" && config.boundary.sandbox,
       onDenied: (action) => void terminal.note(deniedNote(action)).catch(() => {}),
     }),
+    sudoModule,
     (context) => activityModule(context, terminal),
     (context) => mcpModule(context),
     (context) => groupModule(context),

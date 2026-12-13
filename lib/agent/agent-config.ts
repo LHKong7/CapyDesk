@@ -39,6 +39,20 @@ export type ToolPreset = (typeof TOOL_PRESETS)[number];
  */
 export type ToolSelection = { preset: ToolPreset } | { custom: string[] };
 
+/** Match a tool name against an allowlist entry, whose only wildcard is `*`. */
+export function matchesToolPattern(pattern: string, name: string): boolean {
+  if (!pattern.includes("*")) return pattern === name;
+  const regex = new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+  return regex.test(name);
+}
+
+/** The dedicated sudo tool is an opt-in addition to profiles that allow bash. */
+export function allowsSudoTool(selection: ToolSelection | undefined): boolean {
+  if (!selection) return true;
+  if ("preset" in selection) return selection.preset === "full" || selection.preset === "terminal";
+  return selection.custom.some((pattern) => matchesToolPattern(pattern, "bash"));
+}
+
 /** Avatar colors, also used for the agent's marks on the desktop. */
 export const AGENT_COLORS = [
   "#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#fb923c", "#60a5fa", "#f87171",
@@ -81,6 +95,8 @@ export interface AgentProfile {
   instructions?: { mode: "append" | "replace"; text: string };
   thinking?: ThinkingLevel;
   tools?: ToolSelection;
+  /** Offer a separate, manually approved administrator command tool. */
+  sudo?: boolean;
   /** Skill names from the skill library (`<stateDir>/skills/<name>`). */
   skills?: string[];
   /** Also load the installed skills (the CapySpark directory's skills/, ~/.agents/skills). Default true. */
@@ -243,6 +259,14 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     }
   }
 
+  if (input.sudo !== undefined) {
+    if (typeof input.sudo !== "boolean") throw new Error("sudo 设置无效。");
+    if (input.sudo) {
+      if (!allowsSudoTool(profile.tools)) throw new Error("启用 sudo 前，请允许 bash 工具。");
+      profile.sudo = true;
+    }
+  }
+
   if (input.skills !== undefined) {
     if (!Array.isArray(input.skills) || input.skills.length > 64) throw new Error("技能列表无效。");
     const skills = [...new Set(input.skills)];
@@ -345,7 +369,7 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
 /** Whether going from `before` to `after` changes how the agent process is started. */
 export function needsRestart(before: AgentProfile, after: AgentProfile): boolean {
   const launch = (p: AgentProfile) => JSON.stringify([
-    p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.skills ?? [],
+    p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.sudo === true, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
     p.limits ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
   ]);

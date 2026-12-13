@@ -2,15 +2,9 @@
  * Which tools an agent gets (its profile's `tools`), apart from the session so
  * modules can ask too (capyspark/modules/documents.ts) without loading it.
  */
-import { BROWSER_READ_TOOLS, BROWSER_TOOLS, DOCUMENT_TOOLS, KNOWLEDGE_TOOLS } from "../../lib/agent/agent-config";
+import { allowsSudoTool, BROWSER_READ_TOOLS, BROWSER_TOOLS, DOCUMENT_TOOLS, KNOWLEDGE_TOOLS, matchesToolPattern } from "../../lib/agent/agent-config";
 import type { CapySparkConfig } from "../../lib/agent/capyspark-protocol";
 import type { ToolDef } from "./types";
-
-function matches(pattern: string, name: string): boolean {
-  if (!pattern.includes("*")) return pattern === name;
-  const regex = new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-  return regex.test(name);
-}
 
 const PRESETS: Record<string, string[]> = {
   terminal: ["read", "bash", "edit", "write", ...DOCUMENT_TOOLS, ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS],
@@ -35,7 +29,8 @@ export function selectTools(all: ToolDef[], selection: CapySparkConfig["tools"])
   const filtersMcp = names.some((name) => name.startsWith("mcp__"));
   return all.filter((tool) => {
     if (tool.name === MCP_TOOL_SEARCH) return true;
+    if (tool.name === "sudo") return allowsSudoTool(selection);
     if ((tool.name.startsWith("mcp__") || MCP_RESOURCE_TOOLS.has(tool.name)) && !filtersMcp) return true;
-    return names.some((pattern) => matches(pattern, tool.name));
+    return names.some((pattern) => matchesToolPattern(pattern, tool.name));
   });
 }

@@ -227,7 +227,8 @@ the settings show that commands aren't sandboxed. Apps opened on the desktop
 are never sandboxed, so with a boundary opening an app asks first (allow it
 once or for the session), except apps you list in the agent's settings, such
 as `firefox`; for real isolation still run CapyDesk as a dedicated user, in a
-container or a VM.
+container or a VM. An explicitly [signed sudo command](#optional-sudo-approvals-on-linux)
+runs as root outside all of these workspace restrictions.
 
 #### Sandbox
 
@@ -351,7 +352,7 @@ tools: the script lists what to change by hand. Without systemd,
 | ---- | -------- |
 | 我来审批 (user, default) | Risky actions (bash, file changes, opening apps, clicks, typing, keys, drags, opening and acting on web pages, unknown tools) wait for your approval in the chat: allow once, allow that kind for the session, or deny. Read-only actions run directly. |
 | 智能体自审 (agent) | The current model reviews bash, file changes, `open_app`, typing, the browser's page actions (with the element they act on) and unknown tools against your recent requests and allows or denies each one with a reason. A long action (a large file write, say) is reviewed in parts and runs only if every part is allowed. If a review fails, you are asked instead. |
-| 完全放行 (auto) | Everything runs without review. |
+| 完全放行 (auto) | Ordinary tools run directly. The sudo tool still requires your signature for each request. |
 
 Every decision appears as a badge on the tool card. The mode applies to the
 next tool call immediately.
@@ -362,6 +363,47 @@ the chat continues the latest one. **浏览历史** opens an older page; use **�
 and **更新** to navigate, or **返回最新** to follow live messages again. Sending a
 message returns to the live conversation. Approvals remain available while
 reading history.
+
+### Optional sudo approvals on Linux
+
+An agent can ask to run any non-interactive Bash command as root on the
+CapyDesk host. This is off by default and available in direct chats only.
+Groups, tasks, board runs, copies of an agent and self-tests do not inherit it.
+Keep the CapyDesk service account unprivileged. The installer adds a local
+systemd socket and a separate verifier, leaving sudoers unchanged.
+
+1. Use a trusted browser outside the agent's desktop. Open CapyDesk over
+   HTTPS or localhost. Protect access to the app and keep the deployed UI
+   out of agent-writable directories. Scripts running on this origin can
+   use the browser's signing key.
+2. In the agent's settings, allow the terminal tool, check **允许此 Agent
+   申请执行 sudo 命令** and choose **生成设备密钥**. Verify the Linux service
+   account, copy the installation command and save the settings.
+3. A server administrator must review and run the copied command once from
+   a trusted release directory that the agent cannot edit. It runs
+   `sudo bash scripts/install-sudo.sh --user anywhere --public-key <device-public-key>`.
+   Keep the printed host ID for comparison with the approval card. Only the
+   public key goes to the host. One browser profile is paired per host and
+   shared by the enabled agents. Pairing again replaces the previous key
+   and stops pending and active commands.
+
+The installer needs systemd and Node.js 22.19 or later. It prefers a
+root-owned Node installation. For a user-managed Node, it verifies a private
+copy against the pinned Linux x64 v22.23.5 binary digest. For another build,
+pass `--node-sha256` with the digest of `bin/node` from a verified distribution.
+
+Check the host ID, agent, reason and entire command before clicking
+**签名并批准一次**. The signature expires after two minutes and covers the
+command text. Referenced files and downloads can still change. Bash starts
+in `/` outside workspace restrictions, with a ten-minute limit. The last
+50 KiB of combined output goes to the model and chat history. Avoid commands
+that print secrets. Cancelling a running command cannot undo completed changes.
+
+Disable the option to revoke one agent's access. To revoke the pairing
+for the whole host, run `sudo bash scripts/install-sudo.sh --uninstall`.
+Inspect the verifier's audit records with
+`sudo journalctl -u 'capydesk-sudo@*.service'`. They include request IDs,
+agent IDs, command hashes and exit codes.
 
 ### Scheduled tasks
 

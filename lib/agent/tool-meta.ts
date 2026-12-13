@@ -30,6 +30,8 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
   switch (name) {
     case "bash":
       return { label: "终端命令", summary: str(args.command) };
+    case "sudo":
+      return { label: "sudo 命令", summary: str(args.command) };
     case "read":
       return { label: "读取文件", summary: str(args.path) };
     case "write":

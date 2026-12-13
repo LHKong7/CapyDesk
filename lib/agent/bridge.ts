@@ -27,13 +27,15 @@ import {
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
 import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
-import type { CapySparkCapabilities, HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
+import type { CapySparkCapabilities, HostRequest, HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
 import { CapySparkProcess } from "./capyspark-process";
 import type { ModelGateway } from "./model-gateway";
 import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
-import { agentColor, desktopMode, needsRestart } from "./agent-config";
+import { agentColor, allowsSudoTool, desktopMode, needsRestart } from "./agent-config";
+import { requestSudo, sudoDenied, sudoUnconfirmed } from "./sudo";
+import { validateSudoInput } from "./sudo-shared";
 import {
   agentPaths,
   buildCapySparkConfig,
@@ -87,6 +89,8 @@ const HAND_BACK_PROMPT =
 
 interface BridgeOptions {
   log?: (message: string) => void;
+  /** Host-owned socket. Never read an execution endpoint from an Agent profile or worker. */
+  sudoSocket?: string;
   /** The agent to run; defaults to the default agent ("main"). */
   profile?: AgentProfile;
   /** Called before the agent process starts; throws when the machine can't run another agent now. */
@@ -178,10 +182,22 @@ export type UnattendedApproval = (approval: { toolName: string; title: string })
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
 const STEP_ARG_CHARS = 200;
+const APPROVE_SUDO = "仅允许这一次";
+
+interface SudoCall {
+  agent: AgentProcess;
+  rpcId: string;
+  controller: AbortController;
+  cardId?: string;
+  submitted?: boolean;
+  submit?: (signature?: string) => void;
+}
 
 export class AgentBridge {
   private _profile: AgentProfile;
   private readonly stateDir: string;
+  private readonly sudoSocket?: string;
+  private sudoCall?: SudoCall;
   private readonly paths: AgentPaths;
   private readonly admit?: () => Promise<void> | void;
   private readonly onChange?: () => void;
@@ -242,6 +258,7 @@ export class AgentBridge {
 
   constructor(options: BridgeOptions = {}) {
     this.log = options.log ?? (() => {});
+    this.sudoSocket = options.sudoSocket;
     this.stateDir = options.stateDir ?? resolveStateDir();
     this.media = new HistoryMedia(this.stateDir);
     this._profile = options.profile ?? defaultAgentProfile();
@@ -363,6 +380,7 @@ export class AgentBridge {
   /** Refuse permission requests at once and report them (null: ask the user again). */
   setUnattended(handler: UnattendedApproval | null) {
     this.unattended = handler;
+    if (handler) this.cancelSudo();
   }
 
   /** Resolves when the current (or next) run settles, however it ends. */
@@ -450,6 +468,7 @@ export class AgentBridge {
     if (profile.id !== this._profile.id) throw new Error("Agent 标识不能修改。");
     const restart = needsRestart(this._profile, profile);
     this._profile = profile;
+    if (!this.sudoEnabled()) this.cancelSudo();
     this.setMeta({ profile });
     if (restart) await this.requestRestart();
   }
@@ -630,6 +649,7 @@ export class AgentBridge {
       const failed = this.agentProcess;
       // Detach first so onAgentExit doesn't replace this error with "exited unexpectedly".
       this.agentProcess = null;
+      this.cancelSudo();
       this.permissionOptions.clear();
       const stderr = failed?.getStderr();
       // Waiting for a run slot was cancelled (its group was stopped): not an error.
@@ -762,6 +782,7 @@ export class AgentBridge {
   private onAgentExit(agent: AgentProcess, stderr: string, code: number | null) {
     if (this.agentProcess !== agent) return; // An intentional restart.
     this.agentProcess = null;
+    this.cancelSudo();
     this.permissionOptions.clear();
     this.revokeToken();
     const running = this.meta.status === "running";
@@ -939,6 +960,7 @@ export class AgentBridge {
         break;
       case "agent_settled":
         this.settledRuns++;
+        this.cancelSudo();
         this.permissionOptions.clear();
         this.setMeta({ ...(!this.starting ? { status: "idle" as const } : {}), pendingRequests: [] });
         break;
@@ -959,6 +981,7 @@ export class AgentBridge {
         this.notify("error", `CapySpark 模块出错（${event.mod}）：${event.error}`);
         break;
       case "host_request_cancelled":
+        if (this.sudoCall?.rpcId === String(event.id)) this.cancelSudo(false);
         for (const [id, permission] of this.permissionOptions) {
           if (permission.agent === this.agentProcess && permission.rpcId === String(event.id)) this.dropRequest(id);
         }
@@ -1134,6 +1157,10 @@ export class AgentBridge {
 
   /** A request from the agent: a permission card, or a question for the registry. */
   private onHostRequest({ id, request }: HostRequestRecord) {
+    if (request.kind === "sudo") {
+      void this.askForSudo(id, request);
+      return;
+    }
     if (request.kind === "server") {
       void this.answerServerRequest(id, request.request);
       return;
@@ -1165,6 +1192,52 @@ export class AgentBridge {
         },
       };
       this.setMeta({ pendingRequests: [...this.meta.pendingRequests, ui] });
+    }
+  }
+
+  private sudoEnabled() {
+    return this.profile.sudo === true && allowsSudoTool(this.profile.tools)
+      && !this.isInstance && !this.unattended && !this.selfTest && !this.disposed && !this.meta.userControl;
+  }
+
+  /** The signed command is independent of the ordinary permission choices and session grants. */
+  private async askForSudo(rpcId: string, request: Extract<HostRequest, { kind: "sudo" }>) {
+    const agent = this.agentProcess;
+    if (!agent) return;
+    const { command, reason, toolCallId } = request;
+    const error = validateSudoInput(command, reason);
+    if (error || !this.sudoEnabled() || this.sudoCall || this.meta.status !== "running") {
+      agent.respondHost(rpcId, { sudo: sudoDenied(error ?? "当前 Agent 无法申请 sudo，或已有请求正在处理。") });
+      return;
+    }
+    const call: SudoCall = { agent, rpcId, controller: new AbortController() };
+    this.sudoCall = call;
+    const result = await requestSudo({ agentId: this.id, command, reason }, call.controller.signal, (sudo, submit) => {
+      call.cardId = `sudo-${sudo.id}`;
+      call.submit = submit;
+      const card: UIRequest = {
+        id: call.cardId,
+        title: "允许 Agent 在服务器上以 root 身份执行这条命令吗？",
+        method: "select",
+        options: [APPROVE_SUDO, "拒绝"],
+        approval: { toolName: "sudo", toolCallId, args: {}, sudo },
+      };
+      this.setMeta({ pendingRequests: [...this.meta.pendingRequests, card] });
+    }, this.sudoSocket).catch(() => sudoDenied("sudo 授权服务不可用。"));
+    if (this.sudoCall !== call) return;
+    this.sudoCall = undefined;
+    if (call.cardId) this.dropRequest(call.cardId);
+    if (this.agentProcess === agent && agent.alive) agent.respondHost(rpcId, { sudo: result });
+  }
+
+  private cancelSudo(reply = true) {
+    const call = this.sudoCall;
+    if (!call) return;
+    this.sudoCall = undefined;
+    call.controller.abort();
+    if (call.cardId) this.dropRequest(call.cardId);
+    if (reply && call.agent === this.agentProcess && call.agent.alive) {
+      call.agent.respondHost(call.rpcId, call.submitted ? { sudo: sudoUnconfirmed() } : { cancelled: true });
     }
   }
 
@@ -1212,6 +1285,7 @@ export class AgentBridge {
 
   /** Cancel every open dialog so blocked tool calls can unwind. */
   private cancelPendingRequests() {
+    this.cancelSudo();
     for (const permission of this.permissionOptions.values()) {
       if (permission.agent !== this.agentProcess) continue;
       try {
@@ -1330,6 +1404,18 @@ export class AgentBridge {
       }
       case "ui_response": {
         if (!this.meta.pendingRequests.some((r) => r.id === message.id)) return;
+        const call = this.sudoCall;
+        if (call && call.cardId === message.id) {
+          this.dropRequest(message.id);
+          if (!this.sudoEnabled() || call.agent !== this.agentProcess || this.meta.status !== "running") {
+            this.cancelSudo();
+            return;
+          }
+          const signature = !message.cancelled && message.value === APPROVE_SUDO ? message.sudoSignature : undefined;
+          call.submitted = Boolean(signature);
+          call.submit?.(signature);
+          return;
+        }
         this.answerRequest(message);
         this.dropRequest(message.id);
         return;
@@ -1421,6 +1507,10 @@ const REQUEST_ARG_CHARS = 4000;
 /** An open request as the agent list sends it: long arguments shortened and marked. */
 function shortenRequest(request: UIRequest): UIRequest {
   if (!request.approval) return request;
+  if (request.approval.sudo && request.approval.sudo.command.length > REQUEST_ARG_CHARS) {
+    // Only a complete, unmodified challenge can be signed from the agent's chat.
+    return { ...request, approval: { ...request.approval, sudo: undefined, truncated: true } };
+  }
   let truncated = false;
   const args = Object.fromEntries(Object.entries(request.approval.args).map(([key, value]) => {
     if (typeof value === "string" && value.length > REQUEST_ARG_CHARS) {

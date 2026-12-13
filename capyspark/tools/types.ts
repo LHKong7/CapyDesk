@@ -27,8 +27,9 @@ export type ToolAccess = "read" | "write" | "exec" | "gui" | "observe";
  * - `never`: only looks at things; never asked.
  * - `user`: asked in "我来审批"; runs without review in "智能体自审" (coordinates alone say nothing to a reviewer).
  * - `review`: asked in "我来审批"; checked by the reviewer model in "智能体自审".
+ * - `signed`: the host requires a fresh device signature for each invocation in every mode.
  */
-export type ToolApproval = "never" | "user" | "review";
+export type ToolApproval = "never" | "user" | "review" | "signed";
 
 /**
  * Runs shell commands: the Agent Terminal (capyspark/terminal.ts) or a plain

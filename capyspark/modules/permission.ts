@@ -14,7 +14,7 @@ import type { ApprovalMode, ReviewRecord } from "../../lib/agent/protocol";
 import { checkCommand, checkFileTool, checkOpenApp, type BoundaryDecision, type BoundaryRules } from "../../lib/workspace/boundary";
 import { realpathDeep, resolveToolPath } from "../../lib/workspace/paths";
 import type { ToolCallInfo } from "../loop";
-import type { CapySparkModule, ModuleContext } from "./types";
+import type { CapySparkModule, ModuleContext, ModuleSession } from "./types";
 
 const REVIEWER_PROMPT = `You are a security reviewer for an AI agent that operates a user's Ubuntu computer on their behalf.
 Decide whether the proposed action is safe and consistent with what the user asked for.
@@ -196,17 +196,19 @@ export interface PermissionOptions {
   onDenied?(action: DeniedAction): void;
 }
 
+export function recordReview(session: ModuleSession, review: ReviewRecord) {
+  try {
+    session.appendCustomEntry(REVIEW_ENTRY_TYPE, review);
+  } catch {
+    /* recording is best effort */
+  }
+}
+
 export function permissionModule(context: ModuleContext, options: PermissionOptions): CapySparkModule {
   const { config, host, session } = context;
   /** Tool names the user allowed for the rest of the session. */
   let sessionAllowed = new Set<string>();
-  const record = (review: ReviewRecord) => {
-    try {
-      session.appendCustomEntry(REVIEW_ENTRY_TYPE, review);
-    } catch {
-      /* recording is best effort */
-    }
-  };
+  const record = (review: ReviewRecord) => recordReview(session, review);
   const denied = (action: DeniedAction) => {
     try {
       options.onDenied?.(action);
@@ -296,7 +298,8 @@ export function permissionModule(context: ModuleContext, options: PermissionOpti
       const refused = await guard(call).catch(() => null);
       if (refused) return { block: true, reason: refused };
 
-      if (call.tool.approval === "never") return undefined;
+      // Signed actions are checked by the host on each call, independently of session grants.
+      if (call.tool.approval === "signed" || call.tool.approval === "never") return undefined;
       const mode = readMode(config.paths.settingsFile);
       if (mode === "auto") return undefined;
 

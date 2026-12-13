@@ -504,7 +504,7 @@ interface ToolDef<P, D = unknown> {
 
   // 代替现在散落在 approval.ts、boundary.ts、tool-meta.ts 里的工具名单
   access: "read" | "write" | "exec" | "gui" | "observe";
-  approval: "never" | "user" | "review";   // never：只读；user：只在“我来审批”下询问；review：“智能体自审”下由模型审查
+  approval: "never" | "user" | "review" | "signed";   // signed 由主机逐次验证用户签名
   paths?(args: P): { path: string; mode: "read" | "write" }[];  // 边界检查和文件记录
 
   execute(call: { id: string; args: P }, ctx: ToolContext, signal: AbortSignal,
@@ -589,6 +589,7 @@ interface TerminalBackend {
            open_app 对 allowedApps 里的简单命令放行
            → allow / ask（“越界写入”，只有允许 / 拒绝）/ deny（理由交给模型）
 2. 审批    每次都重读 settings 文件里的审批模式（界面上改了立即生效）
+           approval = signed → 主机逐次验证用户签名，任何模式下均不接受会话级授权
            approval = never → 放行；auto → 放行；agent + review → 审查模型；其余 → 询问用户
 3. 写入检查 write 之前问服务器 files.check_write：别人在你上次读取后改过这个文件时拒绝
 ```

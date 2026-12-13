@@ -41,11 +41,15 @@ export type HostRequest =
       title: string;
       choices: PermissionChoice[];
     }
+  /** Propose a root command. The server asks the user before running it. */
+  | { kind: "sudo"; toolCallId: string; command: string; reason: string }
   /** The shared desktop, file activity or group context (answered by the registry, never shown). */
   | { kind: "server"; request: ServerRequest };
 
 export type HostReply =
   | { choice: PermissionChoice }
+  /** A null decision means the connection ended after submission, before the result arrived. */
+  | { sudo: { approved: boolean | null; output: string; exitCode: number | null } }
   | { server: ServerReply }
   /** The request was withdrawn or the user dismissed it. */
   | { cancelled: true };
@@ -110,6 +114,8 @@ export interface CapySparkConfig {
   thinking?: ThinkingLevel;
   instructions?: { mode: "append" | "replace"; text: string };
   tools?: ToolSelection;
+  /** The dedicated, manually approved sudo tool. */
+  sudo?: boolean;
   /** Skill directories to load (the library's chosen ones), and whether installed skills load too. */
   skills: { dirs: string[]; installed: boolean };
   contextFiles: boolean;

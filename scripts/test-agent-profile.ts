@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
+import { needsRestart, normalizeProfile } from "../lib/agent/agent-config";
 import {
   agentPaths,
   buildCapySparkConfig,
@@ -11,6 +12,7 @@ import {
   isAgentId,
   terminalTitle,
   type AgentProfile,
+  type CapySparkLaunch,
 } from "../lib/agent/profile";
 import { agentSettingsPath, readAgentSettings, writeAgentSettings } from "../lib/agent/settings";
 import { desktopStateDir } from "../lib/desktop/config";
@@ -23,7 +25,7 @@ const SKILLS = `${STATE}/skills`;
 const CWD = "/home/user";
 
 /** The configuration CapySpark gets for this profile, as the bridge builds it. */
-function config(profile: AgentProfile, sessionFile?: string) {
+function config(profile: AgentProfile, sessionFile?: string, options: Pick<CapySparkLaunch, "group" | "selfTest"> = {}) {
   return buildCapySparkConfig({
     profile,
     paths: agentPaths(STATE, profile.id),
@@ -36,6 +38,7 @@ function config(profile: AgentProfile, sessionFile?: string) {
     sessionFile,
     gateway: { socket: "/run/gateway.sock", token: "t" },
     terminalRunner: "/srv/capydesk/capyspark/terminal-runner.sh",
+    ...options,
   });
 }
 
@@ -113,6 +116,36 @@ test("tool presets: what CapySpark gives the model for each (pi's --tools rules)
   assert.deepEqual(names({ tools: { preset: "terminal" } }), ["read", "bash", "edit", "write", "mcp__docs__search"]);
   assert.deepEqual(names({ tools: { preset: "readonly" } }), ["read", "grep", "find", "ls", "screenshot", "mcp__docs__search"]);
   assert.deepEqual(names({ tools: { custom: ["read", "mcp__docs__*"] } }), ["read", "mcp__docs__search"]);
+});
+
+test("sudo is opt-in, needs bash, and is omitted for task, group and test instances", async () => {
+  const { selectTools } = await import("../capyspark/session");
+  const name = "dev";
+  const main = defaultAgentProfile();
+  const disabled = normalizeProfile({ name, sudo: false }, "dev");
+  assert.equal(disabled.sudo, undefined);
+  assert.equal(config(main).sudo, undefined);
+  assert.throws(() => normalizeProfile({ name, sudo: "true" }, "dev"), /sudo/);
+  assert.throws(() => normalizeProfile({ name, sudo: true, tools: { preset: "readonly" } }, "dev"), /bash/);
+  assert.throws(() => normalizeProfile({ name, sudo: true, tools: { custom: ["read", "sudo"] } }, "dev"), /bash/);
+
+  const enabled = normalizeProfile({ name, sudo: true, tools: { custom: ["ba*"] } }, "dev");
+  assert.equal(enabled.sudo, true);
+  assert.equal(config(enabled).sudo, true);
+  assert.equal(config({ ...main, sudo: true }).sudo, true);
+  assert.equal(config({ ...enabled, tools: { preset: "readonly" } }).sudo, undefined);
+  assert.equal(config({ ...enabled, id: "s-0123abcd" }).sudo, undefined);
+  assert.equal(config(enabled, undefined, { group: { id: "group", name: "group" } }).sudo, undefined);
+  assert.equal(config(enabled, undefined, { selfTest: true }).sudo, undefined);
+  assert.equal(needsRestart(enabled, { ...enabled, sudo: false }), true);
+  assert.equal(needsRestart(disabled, { ...disabled, sudo: false }), false);
+
+  const available = ["read", "bash", "sudo"].map((name) => ({ name }) as never);
+  const names = (tools: AgentProfile["tools"]) => selectTools(available, tools).map((tool) => tool.name);
+  assert.deepEqual(names(enabled.tools), ["bash", "sudo"]);
+  assert.deepEqual(names({ preset: "terminal" }), ["read", "bash", "sudo"]);
+  assert.deepEqual(names({ preset: "readonly" }), ["read"]);
+  assert.deepEqual(names({ custom: ["sudo"] }), []);
 });
 
 test("skills load from the library; installed ones only when not excluded", () => {

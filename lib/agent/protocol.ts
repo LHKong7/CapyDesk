@@ -15,6 +15,7 @@ import type { BoundaryMode, WorkspaceSummary } from "../workspace/workspace-conf
 import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-config";
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
+import type { SudoChallenge } from "./sudo-shared";
 import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
@@ -26,7 +27,8 @@ export const AGENT_WEBSOCKET_PATH = "/agent";
  * How tool calls are approved before they run:
  * - `user`  — the user approves risky actions in the chat
  * - `agent` — a reviewer model call judges each risky action
- * - `auto`  — everything runs without review
+ * - `auto`  — ordinary tools run without review
+ * The sudo tool always requires a fresh device signature.
  */
 export type ApprovalMode = "user" | "agent" | "auto";
 export const APPROVAL_MODES: ApprovalMode[] = ["user", "agent", "auto"];
@@ -98,6 +100,8 @@ export interface UIRequest {
     args: Record<string, unknown>;
     /** Long arguments were shortened (agent summaries); approve from the agent's chat instead. */
     truncated?: boolean;
+    /** A one-use, host-issued sudo challenge. Only the enrolled browser can approve it. */
+    sudo?: SudoChallenge;
   };
 }
 
@@ -285,6 +289,7 @@ export type AgentCommand = (
       type: "ui_response";
       id: string;
       value?: string;
+      sudoSignature?: string;
       confirmed?: boolean;
       cancelled?: boolean;
     }

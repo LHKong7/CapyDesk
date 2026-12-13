@@ -556,6 +556,7 @@ function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
         && (data.cursor === undefined || (typeof data.cursor === "string" && data.cursor.length <= 4096))
         ? data as AgentCommand : null;
     case "ui_response":
+      if (data.sudoSignature !== undefined && (typeof data.sudoSignature !== "string" || data.sudoSignature.length > 128)) return null;
       return str(data.id) ? (data as AgentCommand) : null;
     default:
       return null;

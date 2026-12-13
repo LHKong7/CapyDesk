@@ -170,6 +170,7 @@ CapySpark's own:
 A worker asks the server with `host_request` and waits for `host_response`. A `host_cancel` from the worker withdraws one, on an abort, a new session or a shutdown. The server then closes the approval card. Requests:
 
 - `{kind: "permission", toolCallId, toolName, args, reason: "approval" | "boundary" | "app", title, choices}`: shown as an approval card. The reply is `{choice: "allow" | "allow_session" | "deny"}`.
+- `{kind: "sudo", toolCallId, command, reason}` opens a one-time signing card. The worker receives `{sudo: {approved, output, exitCode}}`. If the connection drops after submission, `approved` is null and the worker must check the outcome before retrying.
 - `{kind: "server", request: ServerRequest}`: answered by the registry and never shown. `ServerRequest` (`lib/agent/approval-shared.ts`) covers:
   - the desktop lease (`acquire`, `saw`);
   - file activity (`file_read`, `files_changed`, `check_write`);
@@ -182,6 +183,7 @@ A worker asks the server with `host_request` and waits for `host_response`. A `h
 | Field | Content |
 |---|---|
 | `protocol` | `1` |
+| `sudo` | Optional. Enables the signed command tool in direct chats with `bash` access |
 | `agent` | `{id, name, groupId?}` |
 | `gateway` | `{socket, token}`; the token only travels over stdin |
 | `paths` | `stateDir`, `capySparkDir`, `sessionDir`, `settingsFile` (approval mode), `terminalDir`, `terminalRunner`, `tmuxSocket`, `tmp`, `home` (the sandbox's) |
@@ -328,6 +330,7 @@ Every section except the preamble is wrapped in `<name>…</name>`. As in pi run
   - `never`: never asked;
   - `user`: asked in "我来审批", passes in "智能体自审" (coordinates mean nothing to a reviewer);
   - `review`: asked in "我来审批", checked by the reviewer model in "智能体自审".
+  - `signed` requires the host to verify a fresh device signature on each invocation.
 - `paths(args)`: which paths a call reads or writes.
 - `executionMode: "sequential"`: forces its batch to run one call at a time.
 - `promptSnippet` and `promptGuidelines`: its lines in the system prompt.
@@ -352,6 +355,15 @@ pi's tools (`capyspark/tools/`), in pi's order:
 | `grep` | read / never | ripgrep, or a built-in fallback; 100 matches, lines cut at 500 characters, `.gitignore` respected |
 | `find` | read / never | fd, or a built-in fallback; 1000 results |
 | `ls` | read / never | 500 entries, dotfiles included |
+
+### Administrator commands
+
+The optional `sudo` tool (`exec` / `signed`, `capyspark/modules/sudo.ts`) asks
+the server to open one connection to `/run/capydesk-sudo.sock`. The verifier
+issues a challenge tied to that connection. The browser signs the host ID,
+agent ID, command, reason, nonce and expiry together. The verifier checks the
+signature and runs the signed text under Bash. The worker only gets the result.
+See [host setup and limitations](../README.md#optional-sudo-approvals-on-linux).
 
 ### Desktop tools
 
@@ -403,6 +415,8 @@ pi's tools (`capyspark/tools/`), in pi's order:
 - `readonly` is `read`, `grep`, `find`, `ls`, `screenshot`, `read_document` and the browser tools that only look (`browser_navigate`, `browser_snapshot`, `browser_scroll`, `browser_screenshot`, `browser_tabs`);
 - `custom` is a list with `*` patterns.
 
+The `sudo` tool requires a separate profile opt-in and a selection that allows `bash`.
+
 MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always stays. The set is computed before every request, so MCP tools that appear later are declared with a system message patch.
 
 ## Permission pipeline
@@ -419,7 +433,8 @@ MCP tools stay unless an entry starts with `mcp__`, and `tool_search` always sta
    - If so, the call is refused: "<名称> 在你上次读取之后改过这个文件，请先重新读取". This holds after an out-of-bounds write the user allowed too; the user's answer only stands in for the approval mode.
 3. **Approval mode**, read from the agent's settings file on every call, so a change in the chat applies to the next call:
    - `approval: "never"` tools pass.
-   - `auto` lets everything pass.
+   - `signed` tools request a device signature through the host in every mode.
+   - `auto` lets the remaining tools pass.
    - `user` asks with a card ("允许 Agent 执行这个操作吗？"), unless the tool was allowed for the session.
    - `agent` sends `review` tools to the reviewer: one `complete()` call to the current model with a fixed English prompt, the last three user requests and the arguments, answering with JSON `{decision, reason}`. The reviewer reads every character of the action: arguments longer than one review reads (`reviewPartChars`: a third of what the model's context window leaves after 8000 tokens, from 4000 to 60000 characters of JSON) are split into overlapping parts, each reviewed in full with an outline of the arguments (at most three at a time); the action is allowed only if every part is, and the first denial stops the rest. If a review fails, the user is asked (fail closed).
 
