@@ -75,6 +75,22 @@ test("the UI catalog uses real pi providers with API-key authentication", async 
   }
 });
 
+test("both built-in MiniMax catalogs offer M4 alongside the existing chat models offline", async () => {
+  const providers = ["minimax-cn", "minimax"];
+  for (const provider of providers) saveApiKey(provider, "test-only-api-key", stateDir);
+  const runtime = await loadRuntime();
+  assert.equal(runtime.getError(), undefined);
+  for (const provider of providers) {
+    const ids = (await runtime.getAvailable(provider)).map((model) => model.id);
+    for (const id of ["MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4"]) {
+      assert.ok(ids.includes(id), `Missing ${provider}/${id}`);
+    }
+    const model = runtime.getModel(provider, "MiniMax-M4");
+    assert.equal(model?.provider, provider);
+    assert.ok(model?.input.includes("image"));
+  }
+});
+
 test("adding and updating custom models preserves other models and providers", async () => {
   saveCustomProvider(input(), stateDir);
   saveCustomProvider(input({ modelId: "text-test", supportsImages: false, key: "" }), stateDir);
