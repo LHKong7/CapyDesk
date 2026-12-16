@@ -19,11 +19,13 @@ import {
   Hourglass,
   Keyboard,
   Loader2,
+  MessageSquareShare,
   MousePointer2,
   MousePointerClick,
   Move,
   MoveVertical,
   PanelsTopLeft,
+  Rows3,
   ScanText,
   Search,
   SquareTerminal,
@@ -72,6 +74,8 @@ const ICONS: Record<string, LucideIcon> = {
   knowledge_search: Search,
   knowledge_read: BookOpenText,
   knowledge_compute: Calculator,
+  sessions_list: Rows3,
+  session_send: MessageSquareShare,
 };
 
 /** A knowledge_compute result's value and whether the server attested it (its details). */

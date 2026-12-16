@@ -50,10 +50,23 @@ import {
   normalizeProfile,
   parseTabInstanceId,
   PROFILE_LIMITS,
+  sessionLabel,
   tabInstanceId,
   type AgentProfile,
 } from "./agent-config";
-import type { ActivityReply, ActivityRequest, BrowserReply, BrowserRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
+import type {
+  ActivityReply,
+  ActivityRequest,
+  BrowserReply,
+  BrowserRequest,
+  DesktopReply,
+  DesktopRequest,
+  ServerReply,
+  ServerRequest,
+  SessionsReply,
+  SessionsRequest,
+  SiblingSession,
+} from "./approval-shared";
 import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTab, type BridgeTask } from "./bridge";
 import { AgentTest, type AgentTestHost } from "./agent-test";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
@@ -117,6 +130,7 @@ import { answerKnowledgeTool } from "../knowledge/tools";
 import { validateBundle } from "../knowledge/validate";
 import type { KnowledgeSummary, LaunchKnowledge } from "../knowledge/knowledge-config";
 import { findSession, listSessions, sessionIdFromName } from "./session-list";
+import { describeTool } from "./tool-meta";
 import { TaskManager, type RunOutcome } from "../tasks/manager";
 import { TaskStore } from "../tasks/store";
 import {
@@ -145,6 +159,13 @@ export interface AgentHub {
 const MAX_SUBSCRIPTIONS = 4;
 const MAX_AGENTS = 64;
 const ROSTER_DELAY_MS = 120;
+/** The longest note session_send takes. */
+const NOTE_CHARS = 4000;
+/** One line, at most `max` characters. */
+const shorten = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
 
 interface ClientState {
   /** agentId → the tagged client registered with that bridge, and how to remove it. */
@@ -191,6 +212,8 @@ export class AgentRegistry implements AgentHub {
   readonly lease: DesktopLease;
   /** Turn-taking on each dedicated desktop (by desktop id, its agent's id): the agent and its instances share it. */
   private readonly dedicatedLeases = new Map<string, DesktopLease>();
+  /** The files each chat tab's latest finished run changed, per workspace (for its sibling tabs). */
+  private readonly lastRunFiles = new Map<string, Map<string, string[]>>();
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private readonly idleKeepMs: number;
@@ -488,12 +511,70 @@ export class AgentRegistry implements AgentHub {
     }
     this.bridges.delete(id);
     this.forgetDesktop(id);
+    this.lastRunFiles.delete(id);
     await bridge.shutdown();
     this.activity.forgetReader(id);
     const paths = tabPaths(this.stateDir, tab.agentId, tab.index);
     execFile("tmux", ["-L", paths.tmuxSocket, "kill-server"], () => {});
     // Its Agent Terminal, sandbox /tmp and browser profile; the sessions are the agent's and stay.
     fs.rmSync(path.dirname(paths.instructionsFile), { recursive: true, force: true });
+  }
+
+  /** How a chat tab is named to its siblings and the model: "会话 1" is the agent's own. */
+  private tabLabel(bridge: AgentBridge): string {
+    return sessionLabel(bridge.tab?.index ?? 0);
+  }
+
+  /** A chat tab and the agent's other tabs, as they are now (the `<parallel_sessions>` section, sessions_list). */
+  private sessionsContext(id: string): SessionsReply {
+    const bridge = this.bridges.get(id);
+    // Group members and tasks work in sessions of their own: no siblings.
+    if (!bridge || bridge.isBackground) return { ok: true, self: { id, label: "" }, siblings: [] };
+    const siblings = this.tabsOf(bridge.baseAgentId)
+      .filter((tab) => tab !== bridge)
+      .map((tab) => this.sibling(tab));
+    return { ok: true, self: { id, label: this.tabLabel(bridge) }, siblings };
+  }
+
+  private sibling(tab: AgentBridge): SiblingSession {
+    const summary = tab.summary();
+    const working = summary.status === "running";
+    const status: SiblingSession["status"] = working
+      ? summary.requests.length ? "waiting" : "running"
+      : summary.status === "error" ? "error" : summary.status === "stopped" ? "stopped" : "idle";
+    const step = working && summary.step ? describeTool(summary.step.toolName, summary.step.args) : null;
+    const changes = working ? this.activity.runFiles(tab.id) : this.lastRunFiles.get(tab.id) ?? new Map<string, string[]>();
+    const files: string[] = [];
+    for (const [workspaceId, paths] of changes) {
+      const name = this.workspaces.get(workspaceId)?.name ?? workspaceId;
+      for (const file of paths) if (files.length < 20) files.push(`${name}/${file}`);
+    }
+    return {
+      id: tab.id,
+      label: this.tabLabel(tab),
+      title: summary.sessionTitle ?? null,
+      status,
+      ...(step ? { step: shorten(step.summary ? `${step.label}: ${step.summary}` : step.label, 160) } : {}),
+      files,
+      activeAt: tab.lastActiveAt,
+    };
+  }
+
+  /** session_send: a note from one chat tab into another tab of the same agent. */
+  private async sessionSend(id: string, request: Extract<SessionsRequest, { op: "session_send" }>): Promise<SessionsReply> {
+    const bridge = this.bridges.get(id);
+    if (!bridge || bridge.isBackground) return { ok: false, error: "You have no other sessions open." };
+    const target = this.tabsOf(bridge.baseAgentId).find((tab) => tab.id === request.to);
+    if (!target || target === bridge) return { ok: false, error: `No other session has the id ${JSON.stringify(request.to)}; sessions_list shows their ids.` };
+    const text = request.text.trim();
+    if (!text) return { ok: false, error: "The note is empty." };
+    if (text.length > NOTE_CHARS) return { ok: false, error: `A note may be at most ${NOTE_CHARS} characters; put longer content in a file and name it.` };
+    const label = this.tabLabel(bridge);
+    const title = bridge.summary().sessionTitle ?? null;
+    const content = `[来自「${title ? `${label} · ${title}` : label}」的留言]\n${text}`;
+    const delivered = await target.deliverNote(content, { from: id, label, title });
+    this.log(`agent ${bridge.baseAgentId}: note from ${id} to ${target.id} (${delivered})`);
+    return { ok: true, delivered };
   }
 
   // -------------------------------------------------------------------------
@@ -1774,6 +1855,10 @@ export class AgentRegistry implements AgentHub {
       case "browser_start":
       case "browser_stopped":
         return this.browserRequest(agentId, request);
+      case "sessions_context":
+        return this.sessionsContext(agentId);
+      case "session_send":
+        return this.sessionSend(agentId, request);
       case "group_sync":
       case "group_context": {
         // Only a member instance's own group: the CapySpark process that asks identifies it.
@@ -1879,6 +1964,8 @@ export class AgentRegistry implements AgentHub {
   private async snapshotRun(agentId: string) {
     const changes = this.activity.endRun(agentId);
     const bridge = this.bridges.get(agentId);
+    // What the agent's other chat tabs see of this one's latest run.
+    if (bridge && !bridge.isBackground) this.lastRunFiles.set(agentId, changes);
     // What a task's run wrote in a watched folder never starts that task again.
     if (bridge?.task) for (const [workspaceId, files] of changes) this.tasks.ownChanges(bridge.task.id, workspaceId, files);
     if (!bridge || !changes.size) return;

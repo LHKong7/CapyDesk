@@ -78,6 +78,11 @@ export const BROWSER_READ_TOOLS = ["browser_navigate", "browser_snapshot", "brow
  * (knowledge_compute runs a sanctioned, read-only query, and asks for approval).
  */
 export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge_read", "knowledge_compute"] as const;
+/**
+ * CapySpark's parallel session tools (capyspark/modules/sessions.ts): the agent's
+ * other chat tabs working at the same time; offered only while it has some open.
+ */
+export const SESSION_TOOLS = ["sessions_list", "session_send"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
@@ -176,6 +181,11 @@ export function parseTabInstanceId(id: string): { agentId: string; index: number
 }
 
 /** How many tabs the agent may have open at once. */
+/** How the user sees an agent's chat tab: "会话 1" is the agent's own, its session instances follow. */
+export function sessionLabel(index: number): string {
+  return `会话 ${index + 1}`;
+}
+
 export function maxSessions(profile: Pick<AgentProfile, "limits">): number {
   return Math.min(MAX_SESSIONS, Math.max(1, profile.limits?.maxSessions ?? DEFAULT_MAX_SESSIONS));
 }

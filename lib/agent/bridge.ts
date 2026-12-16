@@ -26,14 +26,14 @@ import {
   type ServerRequest,
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
-import { GROUP_MESSAGE_TYPE, type GroupReply } from "./approval-shared";
-import type { CapySparkCapabilities, HostRequest, HostRequestRecord, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
+import { GROUP_MESSAGE_TYPE, SESSION_NOTE_TYPE, type GroupReply, type SessionNoteDetails } from "./approval-shared";
+import type { CapySparkCapabilities, HostRequest, HostRequestRecord, InjectedMessage, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
 import { CapySparkProcess } from "./capyspark-process";
 import type { ModelGateway } from "./model-gateway";
 import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
-import { agentColor, allowsSudoTool, desktopMode, needsRestart } from "./agent-config";
+import { agentColor, allowsSudoTool, desktopMode, needsRestart, sessionLabel } from "./agent-config";
 import { requestSudo, sudoDenied, sudoUnconfirmed } from "./sudo";
 import { validateSudoInput } from "./sudo-shared";
 import {
@@ -199,6 +199,8 @@ export type UnattendedApproval = (approval: { toolName: string; title: string })
 
 /** Longest string kept in a step's arguments for the agent list and desktop marks. */
 const STEP_ARG_CHARS = 200;
+/** Notes kept for a tab that isn't running (the newest). */
+const MAX_PENDING_NOTES = 20;
 const APPROVE_SUDO = "仅允许这一次";
 
 interface SudoCall {
@@ -247,6 +249,8 @@ export class AgentBridge {
   private usageMark: { sessionId: string; tokens: number; cost: number } | null = null;
   /** Last prompt or agent event; the least recently active idle agent is stopped first. */
   lastActiveAt = Date.now();
+  /** Notes from the agent's other tabs waiting for this one to start (deliverNote). */
+  private pendingNotes: InjectedMessage[] = [];
   private agentProcess: AgentProcess | null = null;
   private starting: Promise<AgentProcess> | null = null;
   /** A detached process being stopped (an idle stop, a new topic): a start waits for it (stopDetached). */
@@ -405,7 +409,7 @@ export class AgentBridge {
   get displayName(): string {
     if (this._group) return `${this._profile.name} · ${this._group.name}`;
     if (this._task) return `${this._profile.name} · 任务「${this._task.name}」`;
-    if (this._tab) return `${this._profile.name} · 会话 ${this._tab.index + 1}`;
+    if (this._tab) return `${this._profile.name} · ${sessionLabel(this._tab.index)}`;
     return this._profile.name;
   }
 
@@ -688,6 +692,13 @@ export class AgentBridge {
 
       await this.refreshFromAgent(agent);
       await this.applySavedModel(agent);
+      // Notes left while it wasn't running (deliverNote).
+      while (this.pendingNotes.length) {
+        const notes = this.pendingNotes;
+        this.pendingNotes = [];
+        await agent.send({ type: "inject", messages: notes, deliver: "context" });
+        stillWanted();
+      }
       void this.refreshUsage();
       this.setMeta({ status: "idle" });
       this.log(`agent ${profile.id} started (${display === undefined ? "no desktop" : `display :${display}`})`);
@@ -1094,7 +1105,8 @@ export class AgentBridge {
   lastPrompt(): string {
     for (let i = this.transcript.messages.length - 1; i >= 0; i--) {
       const message = this.transcript.messages[i];
-      if (message.role !== "user" && !(message.role === "custom" && message.display)) continue;
+      // Notes from other tabs came in along the way; they asked for nothing.
+      if (message.role !== "user" && !(message.role === "custom" && message.display && message.customType !== SESSION_NOTE_TYPE)) continue;
       const text = messageText(message).replace(/\s+/g, " ").trim();
       if (text) return [...text].length > 80 ? `${[...text].slice(0, 80).join("")}…` : text;
     }
@@ -1124,6 +1136,25 @@ export class AgentBridge {
       ...(stopReason ? { stopReason } : {}),
       ...(stopReason === "error" && errorMessage ? { error: errorMessage } : {}),
     }));
+  }
+
+  /**
+   * A note from another tab of the same agent (session_send): into the
+   * conversation as context, steered in before the next model call when it is
+   * working. A note never starts an agent: while it isn't running the note
+   * waits (in memory) and goes in when it next starts.
+   */
+  async deliverNote(content: string, details: SessionNoteDetails): Promise<"now" | "queued"> {
+    const message: InjectedMessage = { customType: SESSION_NOTE_TYPE, content, display: true, details };
+    // Starting, or switching sessions: into the session it has once that is done.
+    while (this.starting) await this.starting.catch(() => {});
+    const agent = this.agentProcess;
+    if (!agent?.alive || this.stopping) {
+      this.pendingNotes = [...this.pendingNotes, message].slice(-MAX_PENDING_NOTES);
+      return "queued";
+    }
+    await agent.send({ type: "inject", messages: [message], deliver: "context" });
+    return "now";
   }
 
   /**

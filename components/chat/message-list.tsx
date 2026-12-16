@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, ClipboardList, History, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, ClipboardList, History, Loader2, MessageSquareShare, TriangleAlert } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 
+import { SESSION_NOTE_TYPE, type SessionNoteDetails } from "@/lib/agent/approval-shared";
 import type { HistoryView } from "@/lib/agent/history-controller";
 import type { ChatMessage, ContentBlock, ReviewRecord, TranscriptState } from "@/lib/agent/protocol";
 import type { StreamingToolCall } from "@/lib/agent/transcript";
@@ -219,6 +220,21 @@ function blocksOf(message: ChatMessage): ContentBlock[] {
     : message.content;
 }
 
+/** A note from another tab of the same agent (session_send): the agent's own message, not the user's. */
+function SessionNote({ text, details }: { text: string; details?: SessionNoteDetails }) {
+  const marker = /^\[来自「([^」]*)」的留言\]\n?/.exec(text);
+  const from = details?.label ? (details.title ? `${details.label} · ${details.title}` : details.label) : marker?.[1] ?? "其他会话";
+  return (
+    <div className="rounded-md border border-violet-400/20 bg-violet-500/[0.06] px-3 py-2 text-xs leading-relaxed">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-violet-300">
+        <MessageSquareShare className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">来自「{from}」的留言</span>
+      </div>
+      <div className="whitespace-pre-wrap break-words text-zinc-300">{marker ? text.slice(marker[0].length) : text}</div>
+    </div>
+  );
+}
+
 function Message({
   message,
   transcript,
@@ -272,6 +288,11 @@ function Message({
         )}
       </div>
     );
+  }
+
+  if (message.role === "custom" && message.customType === SESSION_NOTE_TYPE) {
+    const text = blocks.map((b) => (b.type === "text" ? b.text : "")).join("");
+    return <SessionNote text={text} details={message.details as SessionNoteDetails | undefined} />;
   }
 
   if (message.role !== "assistant") {
