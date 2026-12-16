@@ -135,7 +135,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | `set_model` | `provider`, `modelId` | Fails when unknown or without credentials; clamps the thinking level |
 | `set_thinking_level` | `level` | Clamped to what the model supports |
 | `compact` | `customInstructions?` | Aborts a run, then compacts now. Fails with pi's messages ("Nothing to compact (session too small)", "Already compacted", "Compaction cancelled"); `abort` cancels it, and a `prompt` meanwhile is refused |
-| `configure` | `config: CapySparkConfigPatch` | Changes `model`, `thinking`, `instructions`, `tools`, `skills`, `contextFiles`, `mcp`, `limits`; applies from the next run or turn |
+| `configure` | `config: CapySparkConfigPatch` | Changes `model`, `thinking`, `instructions`, `tools`, `skills`, `contextFiles`, `mcp`, `limits`, `parallelSessions`; applies from the next run or turn (modules hear of it through `onConfigure`) |
 | `get_state` | | `{sessionFile, sessionId, model, thinkingLevel, isStreaming}` |
 | `get_entries` | `since?` | Session entries after an entry id, and the leaf id |
 | `get_session_stats` | | Token and cost totals of the session file, context usage |
@@ -495,6 +495,7 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 | `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff; the document tools too) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
 | `mcp` | MCP servers, their tools, `tool_search`, the resource tools, the `mcp_servers` section |
 | `group` | The `capydesk_group` section (member instances only) |
+| `sessions` | Parallel sessions: while the agent has other chat tabs open (`config.parallelSessions`, switched with `configure` as tabs open and close), the `parallel_sessions` section (each other tab's id, conversation, status, current step and the files its run changed, from the `sessions_context` server request at the run's start) and the tools `sessions_list` and `session_send` (approval `never`; at most 5 notes a run). A note reaches the other tab as a `capydesk-session-note` custom message, injected as `context`: read before its next step, never starting a run, and kept by the server for the next start when that tab isn't running. Never for group members |
 | `workspaces` | The `capydesk_workspaces` section |
 | `desktop` | The desktop tools and the `capydesk_desktop` section |
 
@@ -504,7 +505,7 @@ A module (`CapySparkModule`, `capyspark/modules/types.ts`) may implement these h
 - `beforeRun()`;
 - `beforeToolCall()`: the first block wins; a throw blocks the call;
 - `afterToolCall()`: overrides merge in order;
-- `onSessionStart()`, `onEvent()`, `dispose()`.
+- `onSessionStart()`, `onConfigure(patch)` (`configure` changed these fields; `context.config` keeps the values the process started with), `onEvent()`, `dispose()`.
 
 Its `ModuleContext` gives:
 - the configuration;

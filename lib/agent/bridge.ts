@@ -128,6 +128,8 @@ interface BridgeOptions {
    * newest one as before. The registry answers for agents with several tabs.
    */
   chooseSession?: () => { file?: string; fresh?: boolean } | undefined;
+  /** The agent has other chat tabs open now (capyspark/modules/sessions.ts). */
+  parallelSessions?: () => boolean;
   /** The session the agent works in changed (it started, or opened or began another one). */
   onSessionChanged?: (file: string | undefined) => void;
   /**
@@ -241,6 +243,9 @@ export class AgentBridge {
   private readonly _tab: BridgeTab | undefined;
   private readonly chooseSession?: BridgeOptions["chooseSession"];
   private readonly onSessionChanged?: BridgeOptions["onSessionChanged"];
+  private readonly parallelSessions?: BridgeOptions["parallelSessions"];
+  /** What the running process was last told about other tabs (syncParallelSessions). */
+  private processParallel = false;
   /** While set, permission requests are refused at once and reported here (unattended task runs). */
   private unattended: UnattendedApproval | null = null;
   /** Waiting for the current run to settle (waitSettled). */
@@ -292,6 +297,7 @@ export class AgentBridge {
     this._tab = options.tab;
     this.chooseSession = options.chooseSession;
     this.onSessionChanged = options.onSessionChanged;
+    this.parallelSessions = options.parallelSessions;
     this.onSettled = options.onSettled;
     this.onRunStarted = options.onRunStarted;
     this.onCredentialsSaved = options.onCredentialsSaved;
@@ -656,6 +662,7 @@ export class AgentBridge {
         else newSession = choice?.fresh === true;
       }
 
+      const parallel = this.parallelSessions?.() ?? false;
       if (!this.gateway) throw new Error("模型网关不可用。");
       this.revokeToken();
       const token = await this.gateway.issueToken(profile.id, this._group?.id, profile.mcp?.servers);
@@ -678,6 +685,7 @@ export class AgentBridge {
           group: this._group,
           sessionFile: this.sessionFile,
           newSession,
+          parallelSessions: parallel,
           gateway: { socket: this.gateway.socket, token },
           terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
           selfTest: this.selfTest,
@@ -692,6 +700,10 @@ export class AgentBridge {
 
       await this.refreshFromAgent(agent);
       await this.applySavedModel(agent);
+      // Tabs opened or closed while it started.
+      this.processParallel = parallel;
+      await this.sendParallelSessions(agent);
+      stillWanted();
       // Notes left while it wasn't running (deliverNote).
       while (this.pendingNotes.length) {
         const notes = this.pendingNotes;
@@ -781,6 +793,8 @@ export class AgentBridge {
   useSession(file: string) {
     if (this.agentProcess || this.starting) throw new Error("Agent 已经启动。");
     this.sessionFile = file;
+    // Its tab is named after the conversation before it starts.
+    void this.refreshSessionTitle();
   }
 
   /** Every conversation of the agent, newest first, and which one is open. */
@@ -1136,6 +1150,21 @@ export class AgentBridge {
       ...(stopReason ? { stopReason } : {}),
       ...(stopReason === "error" && errorMessage ? { error: errorMessage } : {}),
     }));
+  }
+
+  /** The agent's tabs changed: tell a running process whether it has other tabs now (the next run asks about them). */
+  syncParallelSessions() {
+    const agent = this.agentProcess;
+    // A start in progress sends it when done.
+    if (!agent?.alive || this.starting) return;
+    void this.sendParallelSessions(agent).catch(() => {});
+  }
+
+  private async sendParallelSessions(agent: AgentProcess) {
+    const value = this.parallelSessions?.() ?? false;
+    if (value === this.processParallel) return;
+    this.processParallel = value;
+    await agent.send({ type: "configure", config: { parallelSessions: value } });
   }
 
   /**

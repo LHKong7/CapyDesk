@@ -3,6 +3,7 @@
 import { AppWindow, BarChart3, BookOpen, Library, CalendarClock, FolderTree, Kanban, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
+import { parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
 import type { GroupSummary } from "@/lib/group/group-config";
 import { describeTool } from "@/lib/agent/tool-meta";
@@ -23,10 +24,32 @@ export function agentActivity(agent: AgentSummary): string {
 
 const MiB = 1024 * 1024;
 
-/** An agent's name as marks and lists show it: a member instance also names its group. */
-export function agentLabel(agent: Pick<AgentSummary, "name" | "group" | "task">): string {
+/** An agent's name as marks and lists show it: a member instance also names its group, a chat tab its conversation. */
+export function agentLabel(agent: Pick<AgentSummary, "name" | "group" | "task" | "tab" | "sessionTitle">): string {
   if (agent.group) return `${agent.name} · 群「${agent.group.name}」`;
-  return agent.task ? `${agent.name} · 任务「${agent.task.name}」` : agent.name;
+  if (agent.task) return `${agent.name} · 任务「${agent.task.name}」`;
+  return agent.tab ? `${agent.name} · ${agent.sessionTitle ? `「${agent.sessionTitle}」` : sessionLabel(agent.tab.index)}` : agent.name;
+}
+
+/** One of the user's agents (not a group member, a task or an extra chat tab). */
+export function isOwnAgent(agent: Pick<AgentSummary, "group" | "task" | "tab">): boolean {
+  return !agent.group && !agent.task && !agent.tab;
+}
+
+/**
+ * An agent as the rail shows it with all its chat tabs: working when any of
+ * them works (with that one's step), and every tab's open requests.
+ */
+export function withTabs(agent: AgentSummary, agents: AgentSummary[]): AgentSummary {
+  const tabs = agents.filter((item) => item.tab?.agentId === agent.id);
+  if (!tabs.length) return agent;
+  const all = [agent, ...tabs];
+  const working = all.find((item) => item.status === "running");
+  return {
+    ...agent,
+    ...(working ? { status: "running" as const, step: working.step } : {}),
+    requests: all.flatMap((item) => item.requests),
+  };
 }
 
 /** The list of agents and groups beside the chat (wide screens). */
@@ -73,7 +96,7 @@ export function AgentRail({
   /** Shown when the server asks for an access code (components/access.ts). */
   onSignOut?: () => void;
 }) {
-  const own = (agents ?? []).filter((agent) => !agent.group && !agent.task);
+  const own = (agents ?? []).filter(isOwnAgent).map((agent) => withTabs(agent, agents ?? []));
   const byId = new Map(own.map((agent) => [agent.id, agent]));
   return (
     <nav aria-label="Agent 列表" className="flex h-full w-full flex-col bg-zinc-900/60">
@@ -92,7 +115,8 @@ export function AgentRail({
       <div className="min-h-0 flex-1 overflow-y-auto">
       <ul className="space-y-0.5 p-2">
         {own.map((agent) => {
-          const selected = !selectedGroupId && agent.id === selectedId;
+          // One of its chat tabs is open.
+          const selected = !selectedGroupId && (agent.id === selectedId || parseTabInstanceId(selectedId)?.agentId === agent.id);
           const [, dot] = STATUS_TEXT[agent.status];
           return (
             <li key={agent.id}>

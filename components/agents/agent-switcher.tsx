@@ -3,11 +3,12 @@
 import { BarChart3, BookOpen, Library, CalendarClock, ChevronDown, FolderTree, Kanban, LogOut, Plus, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { parseTabInstanceId } from "@/lib/agent/agent-config";
 import type { AgentSummary } from "@/lib/agent/protocol";
 import type { GroupSummary } from "@/lib/group/group-config";
 
 import { AgentAvatar } from "./agent-avatar";
-import { agentActivity } from "./agent-rail";
+import { agentActivity, isOwnAgent, withTabs } from "./agent-rail";
 
 /** The selected agent's name in the chat header; on narrow screens it opens the agent list. */
 export function AgentSwitcher({
@@ -65,7 +66,8 @@ export function AgentSwitcher({
   }, [open]);
 
   if (!selected && !selectedGroup) return <span data-chat-title className="block truncate font-semibold tracking-tight">CapyDesk</span>;
-  const others = (agents ?? []).filter((agent) => !agent.group && !agent.task && (selectedGroup || agent.id !== selectedId));
+  const baseId = parseTabInstanceId(selectedId)?.agentId ?? selectedId;
+  const others = (agents ?? []).filter((agent) => isOwnAgent(agent) && (selectedGroup || agent.id !== baseId)).map((agent) => withTabs(agent, agents ?? []));
   const waiting = others.some((agent) => agent.requests.length > 0);
 
   return (

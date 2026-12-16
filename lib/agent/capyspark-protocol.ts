@@ -128,6 +128,11 @@ export interface CapySparkConfig {
   limits: { maxTurnsPerRun?: number };
   /** An agent test's process (lib/agent/agent-test.ts): it also offers the scripted model SELF_TEST_MODEL. */
   selfTest?: boolean;
+  /**
+   * The agent has other chat tabs open (capyspark/modules/sessions.ts): ask the server
+   * about them as each run starts. Changed with `configure` as tabs open and close.
+   */
+  parallelSessions?: boolean;
 }
 
 /** What `get_capabilities` reports: the tools the model is given and the skills it can load. */
@@ -141,7 +146,7 @@ export interface CapySparkCapabilities {
 
 /** Fields `configure` may change while CapySpark runs; they apply from the next turn. */
 export type CapySparkConfigPatch = Partial<
-  Pick<CapySparkConfig, "model" | "thinking" | "instructions" | "tools" | "skills" | "contextFiles" | "mcp" | "limits">
+  Pick<CapySparkConfig, "model" | "thinking" | "instructions" | "tools" | "skills" | "contextFiles" | "mcp" | "limits" | "parallelSessions">
 >;
 
 /** A message `inject` adds to the conversation (group messages). */

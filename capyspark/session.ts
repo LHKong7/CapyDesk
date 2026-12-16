@@ -887,6 +887,13 @@ export class AgentSession implements ModuleSession {
 
   configure(patch: CapySparkConfigPatch) {
     this.config = { ...this.config, ...patch };
+    for (const mod of this.modules) {
+      try {
+        mod.onConfigure?.(patch);
+      } catch (error) {
+        this.moduleError(mod.name, error);
+      }
+    }
   }
 
   state(): Json {

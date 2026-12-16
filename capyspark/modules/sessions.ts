@@ -8,8 +8,10 @@
  * (a `capydesk-session-note` custom message) and starts nothing.
  *
  * The server answers both (`sessions_context`, `session_send`) for the tabs of
- * the asking instance's agent. Without other tabs there is no section and
- * there are no tools; group members, tasks and test instances never have any.
+ * the asking instance's agent. It is asked only while the agent has other tabs
+ * (`config.parallelSessions`, changed with `configure` as tabs open and close);
+ * without them there is no section and there are no tools. Group members,
+ * tasks and test instances never have any.
  */
 import type { SessionsReply, SiblingSession } from "../../lib/agent/approval-shared";
 import type { ToolDef, ToolResult } from "../tools/types";
@@ -63,6 +65,7 @@ const text = (value: string): ToolResult => ({ content: [{ type: "text", text: v
 export function sessionsModule(context: ModuleContext): CapySparkModule | null {
   // A group member works in the group's own sessions: no tabs.
   if (context.config.agent.groupId) return null;
+  let enabled = context.config.parallelSessions === true;
   let current: Context | null = null;
   let sent = 0;
 
@@ -137,8 +140,14 @@ export function sessionsModule(context: ModuleContext): CapySparkModule | null {
     beforeRun() {
       sent = 0;
     },
+    onConfigure(patch) {
+      if (!("parallelSessions" in patch)) return;
+      enabled = patch.parallelSessions === true;
+      // The tools go now; the section with the next run.
+      if (!enabled) current = null;
+    },
     async promptSections() {
-      current = await ask();
+      current = enabled ? await ask() : null;
       return { parallel_sessions: current ? parallelSessionsGuide(current) : null };
     },
   };
