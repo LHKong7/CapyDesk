@@ -20,6 +20,7 @@ import { AgentRegistry } from "../lib/agent/registry";
 import { newestFreeSession, readTabs, tabsFile } from "../lib/agent/tabs";
 
 const GiB = 1024 ** 3;
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 function tempState(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "capydesk-sessions-"));
@@ -319,4 +320,22 @@ test("sessions_context and session_send: a tab sees and leaves notes for the age
 
   // Group members and tasks have no siblings.
   assert.deepEqual(await server("nobody", { op: "sessions_context" }), { ok: true, self: { id: "nobody", label: "" }, siblings: [] });
+});
+
+test("a running tab is told when the agent gets other tabs and when it has none left", async (t) => {
+  const { dir } = setup(t);
+  const agents = registry(t, dir);
+  const { bridges } = internals(agents);
+  const sent: unknown[] = [];
+  Object.assign(bridges.get("dev")!, { agentProcess: { alive: true, send: async (message: unknown) => { sent.push(message); return {}; }, stop: async () => {} } });
+  await ask(agents, { type: "open_tab", agentId: "dev" });
+  await ask(agents, { type: "open_tab", agentId: "dev" });
+  await ask(agents, { type: "close_tab", instanceId: "c-1-dev" });
+  await ask(agents, { type: "close_tab", instanceId: "c-2-dev" });
+  await tick();
+  assert.deepEqual(sent, [
+    { type: "configure", config: { parallelSessions: true } },
+    { type: "configure", config: { parallelSessions: false } },
+  ]);
+  Object.assign(bridges.get("dev")!, { agentProcess: null });
 });

@@ -21,7 +21,7 @@ const sibling = (fields: Partial<SiblingSession> = {}): SiblingSession => ({
   ...fields,
 });
 
-function context(answer: (request: SessionsRequest) => SessionsReply | null, groupId?: string) {
+function context(answer: (request: SessionsRequest) => SessionsReply | null, groupId?: string, parallelSessions = true) {
   const requests: SessionsRequest[] = [];
   const host = {
     request: async () => ({}),
@@ -30,7 +30,8 @@ function context(answer: (request: SessionsRequest) => SessionsReply | null, gro
       return answer(request) ?? fallback;
     },
   };
-  return { requests, context: { config: { agent: { id: "c-1-dev", name: "开发者", ...(groupId ? { groupId } : {}) } }, host } as unknown as ModuleContext };
+  const config = { agent: { id: "c-1-dev", name: "开发者", ...(groupId ? { groupId } : {}) }, ...(parallelSessions ? { parallelSessions } : {}) };
+  return { requests, context: { config, host } as unknown as ModuleContext };
 }
 
 const run = (tool: ToolDef, args: Record<string, unknown>) =>
@@ -87,6 +88,27 @@ test("the module: no section and no tools without other tabs, none at all for gr
   const unknown = sessionsModule(context(() => ({ ok: false, error: "unknown request" })).context)!;
   assert.deepEqual(await unknown.promptSections!(), { parallel_sessions: null });
   assert.deepEqual(unknown.tools!(), []);
+});
+
+test("the server is asked only while the agent has other tabs (configure turns it on and off)", async () => {
+  const { context: ctx, requests } = context(() => ({ ok: true, self: { id: "dev", label: "会话 1" }, siblings: [sibling({ id: "c-1-dev", label: "会话 2" })] }), undefined, false);
+  const mod = sessionsModule(ctx)!;
+  assert.deepEqual(await mod.promptSections!(), { parallel_sessions: null });
+  assert.deepEqual(requests, [], "a lone tab's runs ask nothing");
+  mod.onConfigure!({ model: { provider: "x", id: "y" } } as never);
+  assert.deepEqual(await mod.promptSections!(), { parallel_sessions: null });
+  assert.deepEqual(requests, []);
+
+  mod.onConfigure!({ parallelSessions: true });
+  assert.match(String((await mod.promptSections!()).parallel_sessions), /- id "c-1-dev" \(会话 2/);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(mod.tools!().map((tool) => tool.name), ["sessions_list", "session_send"]);
+
+  // The other tabs closed: the tools go at once, the section with the next run.
+  mod.onConfigure!({ parallelSessions: false });
+  assert.deepEqual(mod.tools!(), []);
+  assert.deepEqual(await mod.promptSections!(), { parallel_sessions: null });
+  assert.equal(requests.length, 1);
 });
 
 test("sessions_list asks again; session_send passes the note on and keeps to the limit per run", async () => {

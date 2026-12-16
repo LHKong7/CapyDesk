@@ -4,7 +4,7 @@
  * desktop tools, workspaces, groups, MCP — compiled in, with only the hooks
  * they use. A module that throws in `beforeToolCall` blocks the call.
  */
-import type { HostReply, HostRequest, CapySparkConfig } from "../../lib/agent/capyspark-protocol";
+import type { HostReply, HostRequest, CapySparkConfig, CapySparkConfigPatch } from "../../lib/agent/capyspark-protocol";
 import type { ServerReply, ServerRequest } from "../../lib/agent/approval-shared";
 import type { LoopEvent, ToolCallInfo } from "../loop";
 import type { AgentMessage } from "../messages";
@@ -52,6 +52,8 @@ export interface CapySparkModule {
   afterToolCall?(call: ToolCallInfo, result: ToolResult, isError: boolean): Promise<(Partial<ToolResult> & { isError?: boolean }) | undefined>;
   /** A new session started (or the first one opened). */
   onSessionStart?(): void;
+  /** `configure` changed these fields (`context.config` keeps the values the process started with). */
+  onConfigure?(patch: CapySparkConfigPatch): void;
   onEvent?(event: LoopEvent): void;
   dispose?(): Promise<void> | void;
 }

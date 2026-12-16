@@ -1,6 +1,6 @@
 # 设计说明：多会话、智能体记忆、用户资料和梦境
 
-本文设计五件相关的事，**尚未实现**：
+本文设计五件相关的事。第一部分（并行会话）和第二部分里“同时进行的会话”已经实现（实施阶段 0 和 1，和设计不同的地方在各节写明）；其余**尚未实现**：
 
 1. **并行会话**：用户可以和同一个 agent 同时开多个会话，各自独立运行；
 2. **多会话之间的记忆**：同时进行的会话彼此知道对方在做什么；新会话记得以前的会话做过什么；
@@ -102,20 +102,22 @@
 
 ```json
 { "tabs": [
-  { "instance": "main", "session": "<session id>", "file": "<会话文件>" },
-  { "instance": "c-1-main", "session": "<session id>", "file": "<会话文件>", "openedAt": 1765700000000 }
+  { "instance": "main", "file": "<会话文件>", "openedAt": 0 },
+  { "instance": "c-1-main", "file": "<会话文件>", "openedAt": 1765700000000 }
 ] }
 ```
 
-- **启动**：每个实例都用 `open` 打开记录里的文件。记录里没有（旧状态、文件已删）时，由服务器选“最新的、没被其他标签页打开的”会话，或者新建；不再让 CapySpark 自己 `continue`，否则主实例可能接上附加实例的会话。
+实现：`agents/<id>/tabs.json`（`lib/agent/tabs.ts`），只有附加标签页时才有；记录里只接受这个 agent 的实例、会话目录里的文件。
+
+- **启动**：每个实例都用 `open` 打开记录里的文件。记录里没有（旧状态、文件已删）时，由服务器选（`chooseSession`）：新标签页新建会话；主实例在没有其他标签页时照旧 `continue`（`main` 的行为不变），有其他标签页时取“最新的、没被其他标签页打开的”会话，没有就新建。
 - **会话锁**：注册表维护 `会话文件 → 实例 id`。打开一个已经在别的标签页里的会话，不报错，直接切到那个标签页。删除会话仍然不能删正在打开的。
 - **服务器重启**：按记录重建附加实例（不启动进程），用户发消息时才启动，和普通 agent 一样。
-- **关闭标签页**：正在运行时先确认；停止实例、从记录里删掉；会话文件留在会话列表里。
+- **关闭标签页**：正在运行时先确认；停止实例、从记录里删掉、删掉 `tabs/<n>/`；会话文件留在会话列表里。
 
 ### 资源
 
 - **上限**：配置里加 `limits.maxSessions`（每个 agent 同时打开的标签页数，默认 4，最大 9）。真正占内存的是**运行中的**实例：空闲实例照常被空闲回收（10/30 分钟），标签页还在，下次发消息再启动。
-- **运行名额**：附加实例和普通 agent 一样经过 `admit`；机器满时先停最久没活动的空闲 agent（以及正在做梦的实例，见第五部分），还不够就像现在一样报“没有运行名额”。不像成员实例那样排队等待：用户正看着这个标签页，立即告诉他比静默等待好。
+- **运行名额**：附加实例和普通 agent 一样经过 `admit`；机器满时先停最久没活动的空闲 agent（以及正在做梦的实例，见第五部分），还不够就像现在一样报“没有运行名额”。不像成员实例那样排队等待：用户正看着这个标签页，立即告诉用户比静默等待好。
 - **桌面**：共享桌面上，各实例按 bridge id 排队，和不同 agent 一样。独占桌面上，租约改为按桌面算，只在同一个桌面的 bridge 之间轮流（见“现状”表）。窗口标记和终端标题用 `displayName`：“名称 · 会话 2”。
 - **浏览器**：每个实例一个 Chrome，和成员实例一样受 `maxBrowsers` 限制；登录状态不共享（Chrome 不能两个进程共用一个配置目录）。以后浏览器服务（[browser-service-design.md](browser-service-design.md)）做成“每个 agent 一个浏览器”后，会话实例改为同一个浏览器里的不同标签页，登录就共享了。使用 browser-harness 的 agent，附加实例和成员实例一样去掉 `browser` 设置，改用浏览器工具（网关只服务一个客户端）。
 - **预算**：所有会话共用 agent 的每日/每月预算（`agentBudget(base)` 已经如此）。
@@ -130,9 +132,10 @@
 
 ### 协议和界面
 
-- `AgentSummary` 加 `session?: { agentId: string; index: number; title?: string }`，标出附加实例；主实例的 summary 加 `tabs`（各标签页的实例 id、会话标题、状态、待回答的请求数）。agent 列表的状态是各标签页的汇总（任何一个在运行就显示运行中）。
-- 新消息（都要在 `protocol.ts` 定义、在 `agent-ws.ts` 的 `parseClientMessage` 里检查）：`open_tab { agentId, sessionId? }`（新开或在新标签页打开某个会话；回复实例 id）、`close_tab { agentId, instanceId }`。其余命令照旧带 `agentId` = 实例 id，订阅也按实例 id。
-- 聊天头部加一排标签页：会话标题、运行/等待审批的小圆点、“+”新会话、关闭按钮。历史会话对话框的“继续”：当前标签页空闲时在当前标签页打开，否则在新标签页打开。
+- `AgentSummary` 加 `tab?: { agentId: string; index: number }`，标出附加实例，每个实例（主实例也是）加 `sessionTitle`。界面从 roster 里自己把一个 agent 的标签页凑起来（`tabsOf`），agent 列表的状态是各标签页的汇总（`withTabs`：任何一个在运行就显示运行中，请求数相加）。
+- 新消息（在 `protocol.ts` 定义为 `TabRequest`、在 `agent-ws.ts` 的 `parseClientMessage` 里检查）：`open_tab { agentId, sessionId? }`（新开或在新标签页打开某个会话；回复 `{ instanceId }`，会话已经在别的标签页就回那个标签页）、`close_tab { instanceId }`。其余命令照旧带 `agentId` = 实例 id，订阅也按实例 id。`list_sessions` 的回复多了 `open`（会话 id → 打开它的标签页），`open_session` 在别的标签页已打开或当前标签页在工作时回复 `{ tab }`。
+- 聊天头部下面一排标签页（有两个以上标签页时显示；只有一个时头部有“新标签页”按钮）：会话标题、运行/等待审批的小圆点、“+”新会话、关闭按钮（运行中要点两次）。历史会话对话框的“继续”：当前标签页空闲时在当前标签页打开，否则在新标签页打开；另有“在新标签页打开”，已在别的标签页打开的会话标出来、点了切过去、不能删。
+- Agent 设置和测试属于 agent：从附加标签页打开时先切回主标签页。
 - 审批收件箱和桌面标记写成“名称 · 会话标题”。
 - 运行报告、撤销、用量都按实例的会话文件工作，不用改。
 
@@ -142,14 +145,14 @@
 
 ### 同时进行的会话
 
-**兄弟会话段落**。agent 有其他打开的标签页时，每轮开始（CapySpark 在 run 开始时重算段落，`refreshSections`）系统提示词里多一段 `<parallel_sessions>`：每个兄弟会话的标题、状态（运行中/空闲/等待审批）、当前步骤，以及它这一轮改过的文件（`WorkspaceActivity.beginRun` 已经按实例收集）。没有兄弟会话时没有这一段。段落变化按补丁消息发送（`prompt.ts` 的 `systemUpdate`），不重写前面的提示词，提示词缓存不受影响。
+**兄弟会话段落**。agent 有其他打开的标签页时（注册表在启动时和标签页增减时用 `configure` 设置 `parallelSessions`；只有一个标签页时不向服务器发请求，CapySpark 和 pi 的一致性测试不受影响），每轮开始（CapySpark 在 run 开始时重算段落，`refreshSections`）系统提示词里多一段 `<parallel_sessions>`：每个兄弟会话的标题、状态（运行中/空闲/等待审批）、当前步骤，以及它这一轮改过的文件（`WorkspaceActivity.beginRun` 已经按实例收集）。没有兄弟会话时没有这一段。段落变化按补丁消息发送（`prompt.ts` 的 `systemUpdate`），不重写前面的提示词，提示词缓存不受影响。
 
 **工具**（新的 `sessions` 模块，通过 `server` 请求由注册表回答）：
 
 | 工具 | 作用 | 审批 |
 |---|---|---|
 | `sessions_list` | 兄弟会话此刻的状态、步骤、最近修改的文件 | 不需要 |
-| `session_send` | 给某个兄弟会话留言。服务器用 `inject`（`context`）放进对方的会话，作为 `capydesk-session-note` 自定义消息：对方下一轮看到，不会因此开始运行；对方的标签页里显示一张留言卡片 | 不需要；每轮最多 5 条 |
+| `session_send` | 给某个兄弟会话留言。服务器用 `inject`（`context`）放进对方的会话，作为 `capydesk-session-note` 自定义消息：对方在工作就在下一步之前看到，空闲就在下一轮看到，不会因此开始运行；对方没在运行时留言先放在服务器内存里，下次启动时放进去（服务器重启会丢）；对方的标签页里显示一张留言卡片；留言不当会话标题，也不算一轮的提示词 | 不需要；每轮最多 5 条，每条最多 4000 字 |
 
 留言是 **agent 消息，不是用户消息**：提示词里注明“来自同一个 agent 的另一个会话，不代表用户的新要求”，和群消息的处理一样。
 
@@ -549,8 +552,8 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 
 | 阶段 | 内容 |
 |---|---|
-| 0 前置 | 会话的选择挪到服务器（`tabs.json`，启动一律 `open`）、会话锁；租约按桌面算（顺带修正独占桌面上成员/任务实例不排队的问题）；`AgentPaths` 能单独指定沙盒 home |
-| 1 并行会话 | 会话实例 `c-<n>-<id>`、`open_tab`/`close_tab`、标签页界面、历史会话忙时在新标签页打开、`limits.maxSessions`、收件箱和桌面标记的名称；`<parallel_sessions>`、`sessions_list`/`session_send` |
+| 0 前置（已实现） | 会话的选择挪到服务器（`tabs.json`，启动一律 `open`）、会话锁；租约按桌面算（顺带修正独占桌面上成员/任务实例不排队的问题）；`AgentPaths` 能单独指定沙盒 home |
+| 1 并行会话（已实现） | 会话实例 `c-<n>-<id>`、`open_tab`/`close_tab`、标签页界面、历史会话忙时在新标签页打开、`limits.maxSessions`、收件箱和桌面标记的名称；`<parallel_sessions>`、`sessions_list`/`session_send` |
 | 2 记忆 | `MemoryStore`、记忆条目、版本、`memory_save`/`memory_forget`/`memory_search`、写入检查、`<agent_memory>` 与预算、轻摘要和压缩摘要、`<recent_sessions>`、`session_search`/`session_read`、BM25 索引、实例的读写规则、记忆面板、工具卡片的撤销 |
 | 3 用户资料 | `ProfileStore`、`profile` 模块（段落、`user_profile_read`、`user_profile_propose`）、权限、设置页面、待确认的提议、“移到用户资料”。不依赖阶段 2，可以先做 |
 | 4 梦境 | `ModelGateway.complete`、用量来源 `dream`、调度（cron、空闲、让路）、阶段一流水线、梦境实例和它的配置、写入规则、醒来报告和整次撤销、设置 |
@@ -572,7 +575,8 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 
 ## 测试
 
-- `scripts/test-agent-sessions.ts`（`test:agents`）：会话实例的创建、会话锁、`tabs.json` 和服务器重启后的恢复、上限、关闭标签页、独占桌面的租约。
+- `scripts/test-agent-sessions.ts`（`test:agents`）：会话实例的创建、会话锁、`tabs.json` 和服务器重启后的恢复、上限、关闭标签页、独占桌面的租约、`sessions_context`/`session_send`、`parallelSessions` 的同步。
+- `scripts/test-capyspark-sessions.ts`（`test:capyspark`）：`sessions` 模块的段落、工具、每轮上限、只在有兄弟会话时请求服务器。
 - `scripts/test-agent-memory.ts`（`test:agents`）：`MemoryStore`（格式、并发修订、密钥检查、查重、归档）、常驻段落的排序和预算、BM25（含中文）、轻摘要、实例的读写规则。
 - `scripts/test-agent-user-profile.ts`（`test:agents`）：`ProfileStore`、各权限生成的段落、按需读取的审批（各审批模式、无人值守）、提议的去重、合并和已拒绝内容的抑制、版本。
 - `scripts/test-agent-dreaming.ts`（`test:agents`）：调度（cron、空闲、推迟、让路、跳过）、阶段一的增量和中断续做、梦境实例只有规定的工具、写入规则（`trust` 和 `apply`）、醒来报告和整次撤销、预算。

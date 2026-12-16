@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { DEFAULT_AGENT_ID, type AgentProfileInput } from "@/lib/agent/agent-config";
+import { DEFAULT_AGENT_ID, parseTabInstanceId, type AgentProfileInput } from "@/lib/agent/agent-config";
 import { createHistoryController, EMPTY_HISTORY_VIEW, type HistoryView } from "@/lib/agent/history-controller";
 import { createAgentMessageBatcher } from "@/lib/agent/message-batcher";
 import {
@@ -292,8 +292,12 @@ export function useAgents(): AgentsConnection {
           case "agents":
             setAgents(message.agents);
             setResources(message.resources);
-            // The selected agent was deleted (here or in another tab): fall back to the default one.
-            if (!message.agents.some((agent) => agent.id === selectedRef.current)) select(DEFAULT_AGENT_ID);
+            // The selected agent was deleted (here or in another tab): fall back to the default one;
+            // a closed chat tab to its agent.
+            if (!message.agents.some((agent) => agent.id === selectedRef.current)) {
+              const base = parseTabInstanceId(selectedRef.current)?.agentId;
+              select(base && message.agents.some((agent) => agent.id === base) ? base : DEFAULT_AGENT_ID);
+            }
             return;
           case "agent_created":
             if (pendingCreates.current.delete(message.requestId)) select(message.agentId);

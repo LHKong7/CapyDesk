@@ -371,6 +371,7 @@ export class AgentRegistry implements AgentHub {
         ? {
             chooseSession: () => this.chooseSession(id),
             onSessionChanged: () => this.saveTabs(base),
+            parallelSessions: () => this.tabsOf(base).length > 1,
           }
         : {}),
     });
@@ -484,9 +485,15 @@ export class AgentRegistry implements AgentHub {
     const bridge = this.add(this.tabProfile(agent.profile, index), undefined, undefined, false, { agentId, index, openedAt: Date.now() });
     if (file) bridge.useSession(file);
     this.saveTabs(agentId);
+    this.syncParallel(agentId);
     this.log(`agent ${agentId}: opened tab ${index}${sessionId ? ` on session ${sessionId}` : ""}`);
     this.scheduleRoster();
     return { instanceId: bridge.id };
+  }
+
+  /** Tell the agent's running tabs whether they have others now (the parallel_sessions section and tools). */
+  private syncParallel(agentId: string) {
+    for (const tab of this.tabsOf(agentId)) tab.syncParallelSessions();
   }
 
   /** Close one of the agent's extra tabs: stop it; its conversation stays in the list. */
@@ -496,6 +503,7 @@ export class AgentRegistry implements AgentHub {
     if (!bridge || !tab) throw new Error("这个标签页已经关闭了。");
     await this.dropTab(bridge);
     this.saveTabs(tab.agentId);
+    this.syncParallel(tab.agentId);
     this.log(`agent ${tab.agentId}: closed tab ${tab.index}`);
     this.scheduleRoster();
   }

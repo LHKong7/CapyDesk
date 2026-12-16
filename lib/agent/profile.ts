@@ -239,6 +239,8 @@ export interface CapySparkLaunch {
   builtinSkillsDir?: string;
   /** An agent test's process: it also offers the scripted test model. */
   selfTest?: boolean;
+  /** The agent has other chat tabs open (capyspark/modules/sessions.ts). */
+  parallelSessions?: boolean;
 }
 
 /** An agent profile as CapySpark's configuration (sent with `init`). */
@@ -293,5 +295,6 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     ...(harness ? { browser: { mode: "harness" as const } } : {}),
     limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
     ...(launch.selfTest ? { selfTest: true } : {}),
+    ...(launch.parallelSessions ? { parallelSessions: true } : {}),
   };
 }

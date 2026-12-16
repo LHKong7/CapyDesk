@@ -1,13 +1,13 @@
 "use client";
 
-import { ArrowLeft, FlaskConical, FolderTree, Inbox, Monitor, Settings2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { ArrowLeft, FlaskConical, FolderTree, Inbox, Monitor, Settings2, SquarePlus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { signOut, useAccessStatus } from "@/components/access";
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
-import { agentActivity, agentLabel, AgentRail } from "@/components/agents/agent-rail";
+import { agentActivity, agentLabel, AgentRail, isOwnAgent } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
 import { AgentTestDialog } from "@/components/agents/agent-test-dialog";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
@@ -28,6 +28,7 @@ import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
+import { SessionTabs, tabsOf, tabTitle } from "@/components/chat/session-tabs";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
 import { BoardDialog } from "@/components/tasks/board-dialog";
 import { TasksDialog } from "@/components/tasks/tasks-dialog";
@@ -36,6 +37,7 @@ import type { ReportTarget } from "@/lib/agent/protocol";
 import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
+import { maxSessions, parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -89,6 +91,17 @@ export function Workspace() {
     select(id);
     setMobileView("chat");
   };
+  // The tab last open for each agent: choosing the agent again (rail, switcher) goes back to it.
+  const lastTabs = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const base = parseTabInstanceId(selectedId)?.agentId;
+    if (base) lastTabs.current[base] = selectedId;
+    else lastTabs.current[selectedId] = selectedId;
+  }, [selectedId]);
+  const chooseAgent = (id: string) => {
+    const last = lastTabs.current[id];
+    selectAgent(last && agents?.some((item) => item.id === last && item.tab?.agentId === id) ? last : id);
+  };
   const openGroup = (id: string) => {
     hub.openGroup(id);
     setMemberView(null);
@@ -117,7 +130,12 @@ export function Workspace() {
   const bounded = inGroup && !showingMember
     ? (agents ?? []).some((item) => item.group?.id === hub.group?.id && item.boundary !== "off")
     : summary?.boundary !== undefined && summary.boundary !== "off";
-  const own = (agents ?? []).filter((item) => !item.group && !item.task);
+  const own = (agents ?? []).filter(isOwnAgent);
+  // The agent's chat tabs (its own and its session instances), when an agent of the user's is open.
+  const baseId = summary?.tab?.agentId ?? (summary && isOwnAgent(summary) ? summary.id : null);
+  const agentTabs = baseId ? tabsOf(agents, baseId) : [];
+  const tabLimit = state?.profile ? maxSessions(state.profile) : agentTabs.length + 1;
+  const [tabError, setTabError] = useState<string | null>(null);
   const panelWorkspaces = useMemo(() => {
     if (groupSummary && !showingMember) {
       // The group's own workspaces: the group workspace (NOTES.md first) and the others.
@@ -186,7 +204,7 @@ export function Workspace() {
     <AgentSwitcher
       agents={agents}
       selectedId={selectedId}
-      onSelect={selectAgent}
+      onSelect={chooseAgent}
       onCreate={() => setDialog("create")}
       onOpenSkills={() => setDialog("skills")}
       onOpenKnowledge={() => setDialog("knowledge")}
@@ -206,6 +224,24 @@ export function Workspace() {
     excludeId: inGroup && !showingMember ? "" : selectedId,
     onRespond: (agentId, id, response) => hub.sendRaw({ type: "ui_response", agentId, id, ...response }),
     onOpen: selectAgent,
+  };
+
+  /** Another chat tab for the open agent: a new conversation, or `sessionId`; it opens once the server confirms. */
+  const openTab = (sessionId?: string) => {
+    if (!baseId) return;
+    setTabError(null);
+    request<{ instanceId: string }>({ type: "open_tab", agentId: baseId, ...(sessionId ? { sessionId } : {}) })
+      .then(({ instanceId }) => selectAgent(instanceId), (error: Error) => setTabError(error.message));
+  };
+  const closeTab = (id: string) => {
+    setTabError(null);
+    // Closing the open tab: the one before it opens.
+    if (id === selectedId) {
+      const at = agentTabs.findIndex((tab) => tab.id === id);
+      const next = agentTabs[at - 1] ?? agentTabs[at + 1];
+      if (next) selectAgent(next.id);
+    }
+    request({ type: "close_tab", instanceId: id }).catch((error: Error) => setTabError(error.message));
   };
 
   let chat: ReactNode;
@@ -239,7 +275,12 @@ export function Workspace() {
     const taskOf = summary?.task;
     const waiting = pendingAgents(agents, inbox.excludeId);
     const count = waiting.reduce((sum, item) => sum + item.requests.length, 0);
-    const testing = hub.agentTests[selectedId]?.state === "running";
+    const testing = hub.agentTests[baseId ?? selectedId]?.state === "running";
+    // Settings and tests are the agent's: from one of its extra tabs they open on the agent's own.
+    const openAgentDialog = (which: "settings" | "test") => {
+      if (summary?.tab) selectAgent(summary.tab.agentId);
+      setDialog(which);
+    };
     const headerActions: ChatHeaderAction[] = [{
       id: "approvals",
       label: count ? `其他 Agent 有 ${count} 个请求待处理` : "其他 Agent 的请求",
@@ -248,17 +289,27 @@ export function Workspace() {
       renderPanel: (close) => <ApprovalInboxContent waiting={waiting} onRespond={inbox.onRespond} onOpen={inbox.onOpen} onClose={close} />,
     }];
     if (!member && !taskOf) {
+      // With one tab, a button for another; with several, the tab row has "+".
+      if (agentTabs.length === 1) {
+        headerActions.push({
+          id: "new-tab",
+          label: "新标签页：同时开始另一个对话",
+          icon: <SquarePlus className="size-4" />,
+          onClick: () => openTab(),
+          disabled: !agent.connected || agentTabs.length >= tabLimit,
+        });
+      }
       headerActions.push({
         id: "test",
         label: testing ? "正在测试这个 Agent" : "测试 Agent",
         icon: <FlaskConical className={`size-4 ${testing ? "animate-pulse text-sky-300" : ""}`} />,
-        onClick: () => setDialog("test"),
+        onClick: () => openAgentDialog("test"),
         disabled: !profile,
       }, {
         id: "settings",
         label: "Agent 设置",
         icon: <Settings2 className="size-4" />,
-        onClick: () => setDialog("settings"),
+        onClick: () => openAgentDialog("settings"),
         disabled: !profile,
       });
     }
@@ -299,6 +350,18 @@ export function Workspace() {
           </span>
         ) : switcher}
         headerActions={headerActions}
+        tabs={!member && !taskOf && (agentTabs.length > 1 || tabError) ? (
+          <SessionTabs
+            tabs={agentTabs}
+            selectedId={selectedId}
+            canAdd={agent.connected && agentTabs.length < tabLimit}
+            onSelect={selectAgent}
+            onNew={() => openTab()}
+            onClose={closeTab}
+            error={tabError}
+            onDismissError={() => setTabError(null)}
+          />
+        ) : undefined}
       />
       </RunReportContext.Provider>
       </PathLabelContext.Provider>
@@ -313,7 +376,7 @@ export function Workspace() {
           agents={agents}
           selectedId={selectedId}
           resources={hub.resources}
-          onSelect={selectAgent}
+          onSelect={chooseAgent}
           onCreate={() => setDialog("create")}
           onOpenSkills={() => setDialog("skills")}
           onOpenKnowledge={() => setDialog("knowledge")}
@@ -373,7 +436,7 @@ export function Workspace() {
         </>
       )}
     >
-      {dialog === "settings" && profile && !summary?.group && (
+      {dialog === "settings" && profile && !summary?.group && !summary?.tab && (
         <AgentSettingsDialog
           key={profile.id}
           profile={profile}
@@ -413,7 +476,13 @@ export function Workspace() {
           agentName={summary.name}
           request={hub.request}
           busy={summary.status === "running" || summary.requests.length > 0}
-          onOpened={agent.returnToLatest}
+          tabNames={Object.fromEntries(agentTabs.map((tab) => [tab.id, `${sessionLabel(tab.tab?.index ?? 0)} · ${tabTitle(tab)}`]))}
+          canOpenTab={agentTabs.length < tabLimit}
+          onOpened={(tab) => {
+            if (tab && tab !== summary.id) selectAgent(tab);
+            else agent.returnToLatest();
+          }}
+          onOpenInTab={(sessionId) => openTab(sessionId)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -450,13 +519,13 @@ export function Workspace() {
           request={hub.request}
           onClose={() => setDialog(null)}
           onEditAgent={(agentId) => {
-            if (!agents?.some((item) => item.id === agentId && !item.group && !item.task)) return;
+            if (!agents?.some((item) => item.id === agentId && isOwnAgent(item))) return;
             selectAgent(agentId);
             setDialog("settings");
           }}
         />
       )}
-      {dialog === "test" && profile && !summary?.group && (
+      {dialog === "test" && profile && !summary?.group && !summary?.tab && (
         <AgentTestDialog
           key={profile.id}
           agentName={profile.name}
@@ -645,7 +714,7 @@ function groupInputOf(group: GroupSummary): GroupInput {
 function uniqueDesktops(agents: AgentSummary[]): AgentSummary[] {
   const seen = new Set<string>();
   return agents
-    .filter((agent) => !agent.group && !agent.task)
+    .filter(isOwnAgent)
     .filter((agent) => agent.desktop.id && !seen.has(agent.desktop.id) && seen.add(agent.desktop.id));
 }
 
