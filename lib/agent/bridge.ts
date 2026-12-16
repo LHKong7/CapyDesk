@@ -69,7 +69,7 @@ import {
   writeAgentSettings,
 } from "./settings";
 import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from "./transcript";
-import { findSession, listSessions, searchSessions, setSessionTitle, type SessionInfo, type SessionMatch } from "./session-list";
+import { findSession, listSessions, searchSessions, sessionTitle, setSessionTitle, titleOf, type SessionInfo, type SessionMatch } from "./session-list";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
 import type { RunUsage } from "../group/group-config";
@@ -120,6 +120,16 @@ interface BridgeOptions {
   group?: BridgeGroup;
   /** For a task instance: the scheduled task it runs and the agent it is. */
   task?: BridgeTask;
+  /** For a session instance (one of an agent's extra chat tabs): the agent and the tab. */
+  tab?: BridgeTab;
+  /**
+   * Which session to start in when none is set yet (useSession, an earlier
+   * start): a file, a new session (`fresh`), or undefined to continue the
+   * newest one as before. The registry answers for agents with several tabs.
+   */
+  chooseSession?: () => { file?: string; fresh?: boolean } | undefined;
+  /** The session the agent works in changed (it started, or opened or began another one). */
+  onSessionChanged?: (file: string | undefined) => void;
   /**
    * The agent finished working (its run settled), with its last answer and what
    * the run used (null when unknown); for group replies and round budgets.
@@ -160,6 +170,13 @@ export interface BridgeTask {
   id: string;
   name: string;
   agentId: string;
+}
+
+/** One of an agent's extra chat tabs (`c-<index>-<agent id>`); the agent's own is tab 0. */
+export interface BridgeTab {
+  agentId: string;
+  index: number;
+  openedAt: number;
 }
 
 /** How a run ended: its last answer and what it used (null when unknown). */
@@ -219,6 +236,9 @@ export class AgentBridge {
   private gatewayToken: string | null = null;
   private _group: BridgeGroup | undefined;
   private _task: BridgeTask | undefined;
+  private readonly _tab: BridgeTab | undefined;
+  private readonly chooseSession?: BridgeOptions["chooseSession"];
+  private readonly onSessionChanged?: BridgeOptions["onSessionChanged"];
   /** While set, permission requests are refused at once and reported here (unattended task runs). */
   private unattended: UnattendedApproval | null = null;
   /** Waiting for the current run to settle (waitSettled). */
@@ -265,6 +285,9 @@ export class AgentBridge {
     this.paths = options.paths ?? agentPaths(this.stateDir, this._profile.id);
     this._group = options.group;
     this._task = options.task;
+    this._tab = options.tab;
+    this.chooseSession = options.chooseSession;
+    this.onSessionChanged = options.onSessionChanged;
     this.onSettled = options.onSettled;
     this.onRunStarted = options.onRunStarted;
     this.onCredentialsSaved = options.onCredentialsSaved;
@@ -355,20 +378,34 @@ export class AgentBridge {
     this.onChange?.();
   }
 
-  /** The agent this bridge works as: itself, or the agent of a member or task instance. */
-  get baseAgentId(): string {
-    return this._group?.agentId ?? this._task?.agentId ?? this._profile.id;
+  /** For a session instance: its agent and tab. */
+  get tab(): BridgeTab | undefined {
+    return this._tab;
   }
 
-  /** A member or task instance rather than one of the user's agents. */
+  /** The agent this bridge works as: itself, or the agent of a member, task or session instance. */
+  get baseAgentId(): string {
+    return this._group?.agentId ?? this._task?.agentId ?? this._tab?.agentId ?? this._profile.id;
+  }
+
+  /** A member, task or session instance rather than one of the user's agents. */
   get isInstance(): boolean {
+    return Boolean(this._group || this._task || this._tab);
+  }
+
+  /** Works without the user watching (a group member or a scheduled task), unlike the agent's own chat tabs. */
+  get isBackground(): boolean {
     return Boolean(this._group || this._task);
   }
 
-  /** The name its Agent Terminal shows: a member instance says which group it works for, a task instance which task. */
+  /**
+   * The name its Agent Terminal shows: a member instance says which group it
+   * works for, a task instance which task, a session instance which tab.
+   */
   get displayName(): string {
     if (this._group) return `${this._profile.name} · ${this._group.name}`;
     if (this._task) return `${this._profile.name} · 任务「${this._task.name}」`;
+    if (this._tab) return `${this._profile.name} · 会话 ${this._tab.index + 1}`;
     return this._profile.name;
   }
 
@@ -426,6 +463,8 @@ export class AgentBridge {
       },
       ...(this._group ? { group: { ...this._group } } : {}),
       ...(this._task ? { task: { ...this._task } } : {}),
+      ...(this._tab ? { tab: { agentId: this._tab.agentId, index: this._tab.index } } : {}),
+      ...(meta.sessionTitle ? { sessionTitle: meta.sessionTitle } : {}),
       workspaces: profile.workspaces
         ? [{ id: profile.workspaces.primary, access: "write" as const, primary: true }, ...(profile.workspaces.extra ?? [])]
         : profile.cwd ? [] : [{ id: HOME_WORKSPACE_ID, access: "write" as const, primary: true }],
@@ -605,6 +644,14 @@ export class AgentBridge {
         DISPLAY: display === undefined ? undefined : `:${display}`,
       };
 
+      // With several tabs the server says which session to open, so two never continue the same file.
+      let newSession = false;
+      if (!this.sessionFile) {
+        const choice = this.chooseSession?.();
+        if (choice?.file) this.sessionFile = choice.file;
+        else newSession = choice?.fresh === true;
+      }
+
       if (!this.gateway) throw new Error("模型网关不可用。");
       this.revokeToken();
       const token = await this.gateway.issueToken(profile.id, this._group?.id, profile.mcp?.servers);
@@ -626,6 +673,7 @@ export class AgentBridge {
           display,
           group: this._group,
           sessionFile: this.sessionFile,
+          newSession,
           gateway: { socket: this.gateway.socket, token },
           terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
           selfTest: this.selfTest,
@@ -709,9 +757,19 @@ export class AgentBridge {
     return defaultSessionDir(capySparkDir(this.stateDir), this.cwdOf(this.launchWorkspaces?.(this.profile)));
   }
 
-  /** The session file the agent works in (once it has started), for run reports. */
+  /** The session file the agent works in (once it has started, or chosen for its next start), for run reports and tabs. */
   get currentSessionFile(): string | undefined {
     return this.sessionFile;
+  }
+
+  /**
+   * Start in this session (a tab restored after a server restart, or opened
+   * on a conversation): only before the process has started; later, use
+   * openSession.
+   */
+  useSession(file: string) {
+    if (this.agentProcess || this.starting) throw new Error("Agent 已经启动。");
+    this.sessionFile = file;
   }
 
   /** Every conversation of the agent, newest first, and which one is open. */
@@ -725,6 +783,7 @@ export class AgentBridge {
 
   renameSession(sessionId: string, title: string) {
     setSessionTitle(this.sessionDirectory(), sessionId, title);
+    if (sessionId === this.meta.sessionId) void this.refreshSessionTitle();
   }
 
   /** Move a conversation (not the open one) to the trash. */
@@ -836,6 +895,7 @@ export class AgentBridge {
     const history = sessionFile && sessionId ? new SessionHistory(sessionFile, sessionId) : null;
     const page = history ? await this.latestHistoryPage(agent, history) : emptyHistoryPage();
     if (this.agentProcess !== agent || this.refreshRevision !== refresh) return;
+    const sessionChanged = this.sessionFile !== sessionFile;
     this.sessionFile = sessionFile;
     this.history = history;
     const modelRefs = (models ?? []).map(toModelRef);
@@ -855,6 +915,16 @@ export class AgentBridge {
     };
     this.pruneReviews();
     this.broadcast({ type: "snapshot", snapshot: this.snapshot() });
+    if (sessionChanged) this.onSessionChanged?.(sessionFile);
+    void this.refreshSessionTitle();
+  }
+
+  /** The open session's title, for the chat's tabs. */
+  private async refreshSessionTitle() {
+    const file = this.sessionFile;
+    const title = file ? await sessionTitle(file).catch(() => null) : null;
+    if (this.sessionFile !== file) return;
+    if (title !== (this.meta.sessionTitle ?? null)) this.setMeta({ sessionTitle: title });
   }
 
   private projectPage(page: HistoryPage): HistoryPage {
@@ -1089,6 +1159,8 @@ export class AgentBridge {
     if (!text && !images?.length) return;
     const budget = this.runBudget(roundBudget);
     const agent = await this.ensureStarted();
+    // A new conversation is named after its first message, as the conversation list names it.
+    if (!this.meta.sessionTitle && text && !this._group) this.setMeta({ sessionTitle: titleOf(text) });
     if (this.meta.userControl) {
       this.interruptedByTakeOver = false;
       this.setMeta({ userControl: false });

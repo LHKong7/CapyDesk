@@ -19,7 +19,7 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { BoardRequest, KnowledgeRequest, ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, KnowledgeRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { BoardCard } from "@/lib/tasks/board-types";
@@ -40,6 +40,7 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "usage_report" }>
   | Extract<ClientMessage, { type: "browser_gate" }>
   | SessionRequest
+  | TabRequest
   | ReportRequest
   | TaskRequest
   | BoardRequest

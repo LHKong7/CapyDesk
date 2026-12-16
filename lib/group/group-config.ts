@@ -3,7 +3,7 @@
  * types, validation, member instance ids and @mention parsing. Client-safe.
  * See docs/agent-team-design.md.
  */
-import { isAgentId, isSkillName } from "../agent/agent-config";
+import { isAgentId, isSkillName, parseTabInstanceId } from "../agent/agent-config";
 import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
 import {
   BOUNDARY_MODES,
@@ -184,7 +184,7 @@ export function parseMemberInstanceId(id: string): { groupId: string; agentId: s
 
 /** An agent id or a member instance id: anything an agent command may address. */
 export function isInstanceId(id: unknown): id is string {
-  return typeof id === "string" && (isAgentId(id) || MEMBER_INSTANCE.test(id));
+  return typeof id === "string" && (isAgentId(id) || MEMBER_INSTANCE.test(id) || parseTabInstanceId(id) !== null);
 }
 
 export function hostOf(group: Pick<GroupProfile, "host" | "members">): string {

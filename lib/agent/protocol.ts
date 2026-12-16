@@ -121,6 +121,8 @@ export interface AgentMeta {
   /** Editable endpoint/model metadata; never includes credentials. */
   customProviders: CustomProviderConfig[];
   sessionId?: string;
+  /** The open session's title (the user's, or its first message); null while it has none. */
+  sessionTitle?: string | null;
   history?: { epoch: string; hasEarlier: boolean };
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
   /** The agent's configuration. */
@@ -177,6 +179,10 @@ export interface AgentSummary {
   group?: { id: string; name: string; agentId: string };
   /** A task instance: the agent `agentId` running scheduled task `id`. */
   task?: { id: string; name: string; agentId: string };
+  /** A session instance: extra chat tab `index` (1–8) of the agent `agentId`; the agent's own tab has none. */
+  tab?: { agentId: string; index: number };
+  /** The title of the conversation it has open, once it has one. */
+  sessionTitle?: string;
   /** The workspaces it works with (the primary one first). */
   workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
   /** How strictly it is kept to its workspaces. */
@@ -333,6 +339,7 @@ export type ClientMessage =
    */
   | { type: "browser_gate"; requestId: string; agentId: string; op: "login" | "login_done" }
   | SessionRequest
+  | TabRequest
   | ReportRequest
   | TaskRequest
   | BoardRequest
@@ -495,19 +502,31 @@ export interface SessionMatch {
 
 /**
  * One agent's conversations (its session files; lib/agent/session-list.ts).
- * Each gets a `reply`: `list_sessions` → `{ sessions: SessionInfo[]; current: string | null }`,
- * `search_sessions` → `{ matches: SessionMatch[] }`, the others `{}`.
- * `agentId` may name a member instance too.
+ * Each gets a `reply`: `list_sessions` → `{ sessions: SessionInfo[]; current: string | null; open: Record<session id, tab id> }`
+ * (`open`: the sessions the agent's chat tabs have open), `search_sessions` → `{ matches: SessionMatch[] }`,
+ * `open_session` → `{ tab?: string }` (the session is open in, or was opened in, that tab rather
+ * than this one: in another tab already, or in a new one because this one is working),
+ * the others `{}`. `agentId` may name a member, task or session instance too.
  */
 export type SessionRequest =
   | { type: "list_sessions"; requestId: string; agentId: string }
   | { type: "search_sessions"; requestId: string; agentId: string; query: string }
-  /** Continue that conversation (the agent must not be working). */
+  /** Continue that conversation here; while this tab works, in a new tab. */
   | { type: "open_session"; requestId: string; agentId: string; sessionId: string }
   /** The user's title for it ("" goes back to its first message). */
   | { type: "rename_session"; requestId: string; agentId: string; sessionId: string; title: string }
   /** Move it to the trash (not the open one). */
   | { type: "delete_session"; requestId: string; agentId: string; sessionId: string };
+
+/**
+ * An agent's chat tabs (parallel sessions; docs/multi-session-memory-design.md).
+ * `open_tab` → `{ instanceId }`: a new tab (`c-<n>-<agent id>`), on a new
+ * conversation or on `sessionId` (already open in a tab: that tab's id).
+ * `close_tab` → `{}`: stops the tab; its conversation stays in the list.
+ */
+export type TabRequest =
+  | { type: "open_tab"; requestId: string; agentId: string; sessionId?: string }
+  | { type: "close_tab"; requestId: string; instanceId: string };
 
 export const SESSION_REQUEST_TYPES = [
   "list_sessions", "search_sessions", "open_session", "rename_session", "delete_session",

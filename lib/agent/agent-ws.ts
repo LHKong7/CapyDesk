@@ -10,7 +10,7 @@ import { WebSocketServer } from "ws";
 import { isDesktopId } from "../desktop/config";
 import { keepAlive } from "../desktop/heartbeat";
 import { isAllowedOrigin } from "../desktop/origin";
-import { isAgentId } from "./agent-config";
+import { isAgentId, parseTabInstanceId } from "./agent-config";
 import type { AgentHub } from "./registry";
 import {
   AGENT_WEBSOCKET_PATH,
@@ -91,6 +91,16 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case "cancel_agent_test":
       return isId(data.agentId) ? { type: "cancel_agent_test", agentId: data.agentId } : null;
+    case "open_tab": {
+      if (!isRequestId(data.requestId) || !isId(data.agentId)) return null;
+      const base = { type: "open_tab", requestId: data.requestId as string, agentId: data.agentId } as const;
+      if (data.sessionId === undefined) return base;
+      return typeof data.sessionId === "string" && /^[0-9a-f-]{36}$/.test(data.sessionId) ? { ...base, sessionId: data.sessionId } : null;
+    }
+    case "close_tab":
+      return isRequestId(data.requestId) && typeof data.instanceId === "string" && parseTabInstanceId(data.instanceId)
+        ? { type: "close_tab", requestId: data.requestId as string, instanceId: data.instanceId }
+        : null;
     case "list_sessions":
     case "search_sessions":
     case "open_session":

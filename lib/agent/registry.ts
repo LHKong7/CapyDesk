@@ -46,15 +46,19 @@ import {
   DEFAULT_AGENT_ID,
   desktopMode,
   isAgentId,
+  maxSessions,
   normalizeProfile,
+  parseTabInstanceId,
   PROFILE_LIMITS,
+  tabInstanceId,
   type AgentProfile,
 } from "./agent-config";
 import type { ActivityReply, ActivityRequest, BrowserReply, BrowserRequest, DesktopReply, DesktopRequest, ServerReply, ServerRequest } from "./approval-shared";
-import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTask } from "./bridge";
+import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTab, type BridgeTask } from "./bridge";
 import { AgentTest, type AgentTestHost } from "./agent-test";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
-import { agentDir, agentPaths, taskPaths, terminalTitle } from "./profile";
+import { agentDir, agentPaths, tabPaths, taskPaths, terminalTitle } from "./profile";
+import { newestFreeSession, readTabs, writeTabs } from "./tabs";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
   type AgentMeta,
@@ -112,7 +116,7 @@ import { KnowledgeService } from "../knowledge/service";
 import { answerKnowledgeTool } from "../knowledge/tools";
 import { validateBundle } from "../knowledge/validate";
 import type { KnowledgeSummary, LaunchKnowledge } from "../knowledge/knowledge-config";
-import { findSession, listSessions } from "./session-list";
+import { findSession, listSessions, sessionIdFromName } from "./session-list";
 import { TaskManager, type RunOutcome } from "../tasks/manager";
 import { TaskStore } from "../tasks/store";
 import {
@@ -185,6 +189,8 @@ export class AgentRegistry implements AgentHub {
   private boardChanged = false;
   /** Turn-taking on the shared desktop. */
   readonly lease: DesktopLease;
+  /** Turn-taking on each dedicated desktop (by desktop id, its agent's id): the agent and its instances share it. */
+  private readonly dedicatedLeases = new Map<string, DesktopLease>();
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private readonly idleKeepMs: number;
@@ -277,11 +283,16 @@ export class AgentRegistry implements AgentHub {
       onChange: () => this.scheduleRoster(),
     });
     for (const profile of listProfiles(this.stateDir, this.log)) {
-      if (parseMemberInstanceId(profile.id) || parseTaskInstanceId(profile.id)) continue; // reserved for instances
-      this.gates?.set(this.add(this.upgrade(profile)).profile);
+      // reserved for instances
+      if (parseMemberInstanceId(profile.id) || parseTaskInstanceId(profile.id) || parseTabInstanceId(profile.id)) continue;
+      // Not inside `gates?.set(…)`: without gates, optional chaining would skip adding the agent.
+      const agent = this.add(this.upgrade(profile));
+      this.gates?.set(agent.profile);
       const report = readTestReport(this.stateDir, profile.id);
       if (report) this.testReports.set(profile.id, report);
     }
+    // The chat tabs each agent had open, each with its own conversation.
+    for (const agent of this.agentBridges()) this.restoreTabs(agent);
     this.groups = new GroupManager(new GroupStore(this.stateDir, this.log), this.groupHost(), this.log);
     this.groups.upgrade();
     for (const group of this.groups.groups()) void this.syncInstances(group, []);
@@ -290,10 +301,12 @@ export class AgentRegistry implements AgentHub {
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
 
-  private add(profile: AgentProfile, member?: { group: BridgeGroup }, task?: BridgeTask, board = false): AgentBridge {
+  private add(profile: AgentProfile, member?: { group: BridgeGroup }, task?: BridgeTask, board = false, tab?: BridgeTab): AgentBridge {
     const { id } = profile;
-    /** The agent it works as: itself, or a member's or task's agent. */
-    const base = member?.group.agentId ?? task?.agentId ?? id;
+    /** The agent it works as: itself, or a member's, task's or tab's agent. */
+    const base = member?.group.agentId ?? task?.agentId ?? tab?.agentId ?? id;
+    /** One of the agent's own chat tabs (not a group member or task): its sessions are the agent's. */
+    const chat = !member && !task;
     const bridge = new AgentBridge({
       log: this.log,
       stateDir: this.stateDir,
@@ -312,14 +325,14 @@ export class AgentRegistry implements AgentHub {
         }
       },
       onRunEnded: () => {
-        this.lease.release(id);
+        this.releaseDesktop(id);
         void this.snapshotRun(id);
       },
       onCredentialsSaved: () => this.credentialsSaved(),
       gateway: this.gateway,
       onUsage: (usage) => this.recordUsage(base, member ? "group" : task ? "task" : "chat", usage),
       agentBudget: () => this.budgetCheck(base),
-      prepareDesktop: (current) => this.prepareDesktop(current, member || task ? base : current.id),
+      prepareDesktop: (current) => this.prepareDesktop(current, member || task || tab ? base : current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
       launchKnowledge: (current) => this.launchKnowledge(current),
       ...(member
@@ -330,14 +343,157 @@ export class AgentRegistry implements AgentHub {
           }
         : {}),
       ...(task ? { paths: taskPaths(this.stateDir, task.id, task.agentId, board), task } : {}),
+      ...(tab ? { paths: tabPaths(this.stateDir, tab.agentId, tab.index), tab } : {}),
+      ...(chat
+        ? {
+            chooseSession: () => this.chooseSession(id),
+            onSessionChanged: () => this.saveTabs(base),
+          }
+        : {}),
     });
     this.bridges.set(id, bridge);
     return bridge;
   }
 
-  /** The agents the user has (not member or task instances). */
+  /** The agents the user has (not member, task or session instances). */
   private agentBridges(): AgentBridge[] {
     return [...this.bridges.values()].filter((bridge) => !bridge.isInstance);
+  }
+
+  // -------------------------------------------------------------------------
+  // Parallel sessions: an agent's chat tabs (docs/multi-session-memory-design.md)
+  // -------------------------------------------------------------------------
+
+  /** An agent's chat tabs: the agent's own bridge first, then its session instances by index. */
+  private tabsOf(agentId: string): AgentBridge[] {
+    const agent = this.bridges.get(agentId);
+    if (!agent || agent.isInstance) return [];
+    const tabs = [...this.bridges.values()].filter((bridge) => bridge.tab?.agentId === agentId);
+    return [agent, ...tabs.sort((a, b) => a.tab!.index - b.tab!.index)];
+  }
+
+  /** How a session instance works: its agent's profile with the tab's id (the gated browser and sudo stay with the agent's own tab). */
+  private tabProfile(agent: AgentProfile, index: number): AgentProfile {
+    const profile: AgentProfile = { ...agent, id: tabInstanceId(agent.id, index) };
+    delete profile.browser;
+    delete profile.sudo;
+    return profile;
+  }
+
+  /** The tab of the agent that has this session file open (or will open it when it starts). */
+  private holderOf(agentId: string, file: string): AgentBridge | undefined {
+    const target = path.resolve(file);
+    return this.tabsOf(agentId).find((bridge) => bridge.currentSessionFile && path.resolve(bridge.currentSessionFile) === target);
+  }
+
+  /**
+   * The session a chat tab starts in when it has none yet. A new tab begins
+   * a new one. The agent's own tab continues the newest as it always has,
+   * except that with other tabs open it takes the newest none of them has.
+   */
+  private chooseSession(id: string): { file?: string; fresh?: boolean } | undefined {
+    const bridge = this.bridges.get(id);
+    if (!bridge) return undefined;
+    if (bridge.tab) return { fresh: true };
+    const others = this.tabsOf(bridge.baseAgentId).filter((tab) => tab !== bridge);
+    if (!others.length) return undefined;
+    const taken = new Set(others.flatMap((tab) => (tab.currentSessionFile ? [path.resolve(tab.currentSessionFile)] : [])));
+    const file = newestFreeSession(bridge.sessionDirectory(), taken);
+    return file ? { file } : { fresh: true };
+  }
+
+  /** Record the agent's tabs and their sessions (lib/agent/tabs.ts). */
+  private saveTabs(agentId: string) {
+    const tabs = this.tabsOf(agentId);
+    if (!tabs.length) return;
+    try {
+      writeTabs(this.stateDir, agentId, tabs.map((bridge) => ({
+        instance: bridge.id,
+        ...(bridge.currentSessionFile ? { file: bridge.currentSessionFile } : {}),
+        openedAt: bridge.tab?.openedAt ?? 0,
+      })));
+    } catch (error) {
+      this.log(`could not save the tabs of ${agentId}: ${(error as Error).message}`);
+    }
+  }
+
+  /** After a server restart: the agent's tabs again, each to reopen its own session when it starts. */
+  private restoreTabs(agent: AgentBridge) {
+    const records = readTabs(this.stateDir, agent.id);
+    if (!records.length) return;
+    const dir = path.resolve(agent.sessionDirectory());
+    const ours = (file: string | undefined) => (file && path.dirname(path.resolve(file)) === dir ? file : undefined);
+    for (const record of records) {
+      const file = ours(record.file);
+      if (record.instance === agent.id) {
+        if (file) agent.useSession(file);
+        continue;
+      }
+      const index = parseTabInstanceId(record.instance)?.index;
+      if (!index || this.bridges.has(record.instance)) continue;
+      const tab = this.add(this.tabProfile(agent.profile, index), undefined, undefined, false, { agentId: agent.id, index, openedAt: record.openedAt });
+      if (file) tab.useSession(file);
+    }
+  }
+
+  /**
+   * Open another chat tab for the agent: a new conversation, or `sessionId`.
+   * A session already open in one of its tabs is not opened twice: that tab
+   * is the answer.
+   */
+  private async openTab(agentId: string, sessionId?: string): Promise<{ instanceId: string }> {
+    const agent = this.bridges.get(agentId);
+    if (!agent || agent.isInstance) throw new Error("这个 agent 已不存在。");
+    let file: string | undefined;
+    if (sessionId) {
+      file = (await findSession(agent.sessionDirectory(), sessionId)) ?? undefined;
+      if (!file) throw new Error("这个会话已不存在。");
+      const holder = this.holderOf(agentId, file);
+      if (holder) return { instanceId: holder.id };
+    }
+    const tabs = this.tabsOf(agentId);
+    const limit = maxSessions(agent.profile);
+    if (tabs.length >= limit) throw new Error(`这个 agent 最多同时打开 ${limit} 个会话，请先关闭一个标签页。`);
+    const used = new Set(tabs.map((bridge) => bridge.tab?.index ?? 0));
+    let index = 1;
+    while (used.has(index)) index++;
+    if (index > 8) throw new Error("打开的会话太多了，请先关闭一个标签页。");
+    const bridge = this.add(this.tabProfile(agent.profile, index), undefined, undefined, false, { agentId, index, openedAt: Date.now() });
+    if (file) bridge.useSession(file);
+    this.saveTabs(agentId);
+    this.log(`agent ${agentId}: opened tab ${index}${sessionId ? ` on session ${sessionId}` : ""}`);
+    this.scheduleRoster();
+    return { instanceId: bridge.id };
+  }
+
+  /** Close one of the agent's extra tabs: stop it; its conversation stays in the list. */
+  private async closeTab(instanceId: string) {
+    const bridge = this.bridges.get(instanceId);
+    const tab = bridge?.tab;
+    if (!bridge || !tab) throw new Error("这个标签页已经关闭了。");
+    await this.dropTab(bridge);
+    this.saveTabs(tab.agentId);
+    this.log(`agent ${tab.agentId}: closed tab ${tab.index}`);
+    this.scheduleRoster();
+  }
+
+  private async dropTab(bridge: AgentBridge) {
+    const tab = bridge.tab;
+    if (!tab) return;
+    const { id } = bridge;
+    for (const state of this.clients.values()) {
+      state.subscriptions.get(id)?.();
+      state.subscriptions.delete(id);
+      state.tagged.delete(id);
+    }
+    this.bridges.delete(id);
+    this.forgetDesktop(id);
+    await bridge.shutdown();
+    this.activity.forgetReader(id);
+    const paths = tabPaths(this.stateDir, tab.agentId, tab.index);
+    execFile("tmux", ["-L", paths.tmuxSocket, "kill-server"], () => {});
+    // Its Agent Terminal, sandbox /tmp and browser profile; the sessions are the agent's and stay.
+    fs.rmSync(path.dirname(paths.instructionsFile), { recursive: true, force: true });
   }
 
   // -------------------------------------------------------------------------
@@ -413,7 +569,7 @@ export class AgentRegistry implements AgentHub {
       state.tagged.delete(id);
     }
     this.bridges.delete(id);
-    this.lease.forget(id);
+    this.forgetDesktop(id);
     // A member waiting for a run slot stops waiting, so it never starts after this.
     this.cancelWait(id);
     await bridge.shutdown();
@@ -609,11 +765,12 @@ export class AgentRegistry implements AgentHub {
   }
 
   private roster(): ServerMessage {
-    const lease = this.lease.info();
     const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
       const gate = bridge.isInstance ? undefined : this.gates?.state(bridge.id);
       const summary = { ...bridge.summary(), ...(this.waiting.has(bridge.id) ? { running: false } : {}), ...(gate ? { browserGate: gate } : {}) };
-      if (summary.desktop.mode !== "shared") return summary;
+      if (summary.desktop.mode === "none") return summary;
+      const lease = summary.desktop.mode === "shared" ? this.lease.info() : this.dedicatedLeases.get(bridge.desktopOwner)?.info();
+      if (!lease) return summary;
       const waiting = lease.queue.indexOf(bridge.id);
       return {
         ...summary,
@@ -817,10 +974,13 @@ export class AgentRegistry implements AgentHub {
               .map((bridge) => bridge.handle(command)),
           );
         } else {
-          // A dedicated desktop: its agent and the agent's member instances.
+          // A dedicated desktop: its agent and the agent's instances (tabs, group members, tasks).
           const bridges = [...this.bridges.values()]
             .filter((bridge) => bridge.desktopOwner === desktopId && desktopMode(bridge.profile) === "dedicated");
           if (!bridges.length) throw new Error("这个桌面已不存在。");
+          const lease = this.dedicatedLease(desktopId);
+          if (message.type === "take_over") lease.pauseForUser();
+          else lease.resumeFromUser();
           await Promise.all(bridges.map((bridge) => bridge.handle(command)));
         }
         return;
@@ -883,6 +1043,16 @@ export class AgentRegistry implements AgentHub {
       case "cancel_agent_test":
         await this.tests.get(message.agentId)?.cancel();
         return;
+      case "open_tab":
+      case "close_tab": {
+        try {
+          const data = message.type === "open_tab" ? await this.openTab(message.agentId, message.sessionId) : await this.closeTab(message.instanceId).then(() => ({}));
+          client?.send({ type: "reply", requestId: message.requestId, data });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "list_sessions":
       case "search_sessions":
       case "open_session":
@@ -1024,6 +1194,7 @@ export class AgentRegistry implements AgentHub {
     }
     const agent = this.bridges.get(agentId);
     if (!agent) return;
+    for (const tab of this.tabsOf(agentId).slice(1)) await tab.updateProfile(this.tabProfile(agent.profile, tab.tab!.index));
     for (const task of this.tasks.tasks()) {
       if (task.agentId !== agentId) continue;
       for (const board of [false, true]) {
@@ -1048,6 +1219,7 @@ export class AgentRegistry implements AgentHub {
     this.gates?.set(profile);
     await this.refreshInstancesOf(id);
     if (wasDedicated && desktopMode(profile) !== "dedicated") {
+      this.dropDedicatedLease(id);
       await removeDedicatedDesktop(id, this.stateDir).catch((error) => this.log(`could not stop desktop of ${id}: ${error.message}`));
     }
     this.broadcastSkills();
@@ -1063,13 +1235,15 @@ export class AgentRegistry implements AgentHub {
     // It leaves every group; its member instances' sessions go to the trash. Its tasks are switched off.
     await this.groups.agentRemoved(id);
     await this.tasks.agentRemoved(id);
+    for (const tab of this.tabsOf(id).slice(1)) await this.dropTab(tab);
     for (const state of this.clients.values()) {
       state.subscriptions.get(id)?.();
       state.subscriptions.delete(id);
       state.tagged.delete(id);
     }
     this.bridges.delete(id);
-    this.lease.forget(id);
+    this.forgetDesktop(id);
+    this.dropDedicatedLease(id);
     this.cancelWait(id);
     // A test in progress stops first: its instance works in the agent's directory.
     await this.tests.get(id)?.cancel();
@@ -1620,7 +1794,8 @@ export class AgentRegistry implements AgentHub {
     if (!bridge) return { kind: "agent", id: agentId, name: agentId };
     if (bridge.group) return { kind: "agent", id: bridge.group.agentId, name: bridge.profile.name, group: bridge.group.name };
     if (bridge.task) return { kind: "agent", id: bridge.task.agentId, name: bridge.profile.name };
-    return { kind: "agent", id: bridge.id, name: bridge.profile.name };
+    // Each chat tab is an actor of its own ("名称 · 会话 2"), so the read-before-write check holds between tabs.
+    return { kind: "agent", id: bridge.id, name: bridge.displayName };
   }
 
   /** The workspace and relative path of an absolute path, if it lies in one. */
@@ -1735,26 +1910,64 @@ export class AgentRegistry implements AgentHub {
     }
   }
 
-  /** An agent's CapySpark process asks about the shared desktop. */
+  /** The lease of the desktop a bridge works on: the shared desktop's, or its dedicated desktop's. */
+  private leaseOf(id: string): DesktopLease {
+    const bridge = this.bridges.get(id);
+    return bridge && desktopMode(bridge.profile) === "dedicated" ? this.dedicatedLease(bridge.desktopOwner) : this.lease;
+  }
+
+  private dedicatedLease(desktopId: string): DesktopLease {
+    let lease = this.dedicatedLeases.get(desktopId);
+    if (!lease) {
+      lease = new DesktopLease({ onChange: () => this.scheduleRoster() });
+      this.dedicatedLeases.set(desktopId, lease);
+    }
+    return lease;
+  }
+
+  /** A dedicated desktop went away (its agent was deleted or now shares the desktop). */
+  private dropDedicatedLease(desktopId: string) {
+    this.dedicatedLeases.get(desktopId)?.dispose();
+    this.dedicatedLeases.delete(desktopId);
+  }
+
+  /** Give up a bridge's turn (its run ended), on whichever desktop it was. */
+  private releaseDesktop(id: string) {
+    this.lease.release(id);
+    for (const lease of this.dedicatedLeases.values()) lease.release(id);
+  }
+
+  /** A bridge was removed: give up its turn and forget what it saw, on every desktop. */
+  private forgetDesktop(id: string) {
+    this.lease.forget(id);
+    for (const lease of this.dedicatedLeases.values()) lease.forget(id);
+  }
+
+  /**
+   * An agent's CapySpark process asks about its desktop. The shared desktop
+   * and each dedicated one have their own turn-taking: on a dedicated desktop
+   * the agent takes turns with its own instances (tabs, group members, tasks),
+   * and never waits when it is alone there.
+   */
   private async desktopRequest(agentId: string, request: DesktopRequest, signal?: AbortSignal): Promise<DesktopReply> {
-    const bridge = this.bridges.get(agentId);
-    // An agent alone on its own desktop never waits for anyone.
-    if (bridge && desktopMode(bridge.profile) === "dedicated") return { ok: true };
+    const lease = this.leaseOf(agentId);
+    const shared = lease === this.lease;
     switch (request.op) {
       case "acquire": {
-        const grant = await this.lease.acquire(agentId, { force: request.force === true, signal });
+        const grant = await lease.acquire(agentId, { force: request.force === true, signal });
         if (grant.stale) {
-          const by = grant.lastActor === USER_ACTOR ? "用户" : this.bridges.get(grant.lastActor ?? "")?.profile.name ?? "另一个 agent";
+          const by = grant.lastActor === USER_ACTOR ? "用户" : this.bridges.get(grant.lastActor ?? "")?.displayName ?? "另一个 agent";
           return { ok: true, stale: true, by };
         }
-        void this.windows.acted(agentId);
+        // Windows are tracked (and marked in the browser) on the shared desktop only.
+        if (shared) void this.windows.acted(agentId);
         return { ok: true };
       }
       case "saw":
-        this.lease.saw(agentId);
+        lease.saw(agentId);
         return { ok: true };
       case "opened":
-        if (Number.isInteger(request.pid) && request.pid > 0) this.windows.opened(agentId, request.pid);
+        if (shared && Number.isInteger(request.pid) && request.pid > 0) this.windows.opened(agentId, request.pid);
         return { ok: true };
       default:
         return { ok: false, error: "unknown desktop request" };
@@ -1776,7 +1989,7 @@ export class AgentRegistry implements AgentHub {
       try {
         return await this.admitNow(id);
       } catch (error) {
-        if (!(error instanceof CapacityError) || !this.bridges.get(id)?.isInstance) throw error;
+        if (!(error instanceof CapacityError) || !this.bridges.get(id)?.isBackground) throw error;
         await new Promise<void>((resolve, reject) => {
           this.waiting.set(id, { resolve, reject });
           this.scheduleRoster();
@@ -1828,7 +2041,7 @@ export class AgentRegistry implements AgentHub {
     const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
     // Group members and tasks never take the last slot: a private chat with the user can always start.
     const max = this.limits.maxRunningAgents;
-    const limit = self?.isInstance && max > 1 ? max - 1 : max;
+    const limit = self?.isBackground && max > 1 ? max - 1 : max;
     const full = () => others().length >= limit || !hasRoomFor(budget);
     while (full()) {
       const idle = idleOthers();
@@ -1983,20 +2196,45 @@ export class AgentRegistry implements AgentHub {
   private async sessionRequest(message: SessionRequest): Promise<unknown> {
     const bridge = this.bridges.get(message.agentId);
     if (!bridge) throw new Error("这个 agent 已不存在。");
+    // The agent's chat tabs share its conversations; group members and tasks have their own.
+    const tabs = bridge.isBackground ? [bridge] : this.tabsOf(bridge.baseAgentId);
     switch (message.type) {
-      case "list_sessions":
-        return bridge.listSessions();
+      case "list_sessions": {
+        const list = await bridge.listSessions();
+        const open: Record<string, string> = {};
+        for (const tab of tabs) {
+          // A tab that hasn't started yet has its file (restored, or opened on a conversation).
+          const file = tab.currentSessionFile;
+          const sessionId = (file ? sessionIdFromName(path.basename(file)) : null) ?? tab.snapshot().sessionId;
+          if (sessionId) open[sessionId] = tab.id;
+        }
+        return { ...list, open };
+      }
       case "search_sessions":
         return { matches: await bridge.searchSessions(message.query) };
-      case "open_session":
+      case "open_session": {
+        if (!bridge.isBackground) {
+          const file = await findSession(bridge.sessionDirectory(), message.sessionId);
+          if (!file) throw new Error("这个会话已不存在。");
+          // Open in one tab only; while this tab works, in a new one.
+          const holder = this.holderOf(bridge.baseAgentId, file);
+          if (holder) return { tab: holder.id };
+          if (bridge.status === "running" || bridge.hasPendingRequests) return { tab: (await this.openTab(bridge.baseAgentId, message.sessionId)).instanceId };
+        }
         await bridge.openSession(message.sessionId);
         return {};
+      }
       case "rename_session":
         bridge.renameSession(message.sessionId, message.title);
+        for (const tab of tabs) if (tab !== bridge) tab.renameSession(message.sessionId, message.title);
         return {};
-      case "delete_session":
+      case "delete_session": {
+        const file = await findSession(bridge.sessionDirectory(), message.sessionId);
+        const holder = file ? tabs.find((tab) => tab.currentSessionFile && path.resolve(tab.currentSessionFile) === path.resolve(file)) : undefined;
+        if (holder && holder !== bridge) throw new Error(`这个会话正在「${holder.displayName}」里打开，请先关闭那个标签页或在其中切换到别的会话。`);
         await bridge.deleteSession(message.sessionId);
         return {};
+      }
     }
   }
 
@@ -2056,7 +2294,7 @@ export class AgentRegistry implements AgentHub {
       state.tagged.delete(id);
     }
     this.bridges.delete(id);
-    this.lease.forget(id);
+    this.forgetDesktop(id);
     this.cancelWait(id);
     await bridge.shutdown();
     this.activity.forgetReader(id);
@@ -2344,7 +2582,7 @@ export class AgentRegistry implements AgentHub {
       admit: (id) => this.admitNow(id),
       prepareDesktop: (profile) => this.prepareDesktop(profile),
       desktop: (id, request, signal) => this.desktopRequest(id, request, signal),
-      releaseDesktop: (id) => this.lease.release(id),
+      releaseDesktop: (id) => this.releaseDesktop(id),
       skillExists: (name) => skillExists(this.stateDir, name),
       sandboxAvailable,
       recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
@@ -2383,6 +2621,7 @@ export class AgentRegistry implements AgentHub {
     await Promise.all([...this.tests.values()].map((test) => test.cancel()));
     this.tasks.dispose();
     this.lease.dispose();
+    for (const lease of this.dedicatedLeases.values()) lease.dispose();
     this.windows.dispose();
     await Promise.all([...this.bridges.values()].map((bridge) => bridge.shutdown()));
     await this.gates?.shutdown();
