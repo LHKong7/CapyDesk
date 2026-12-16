@@ -117,8 +117,12 @@ export interface AgentProfile {
   allowedApps?: string[];
   /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
-  /** Limits for one run; unset means none (CapySpark only). */
-  limits?: { maxTurnsPerRun?: number };
+  /**
+   * `maxTurnsPerRun`: turns in one run, unset means none (CapySpark only).
+   * `maxSessions`: chat tabs open at once, the agent's own one included
+   * (parallel sessions; default DEFAULT_MAX_SESSIONS).
+   */
+  limits?: { maxTurnsPerRun?: number; maxSessions?: number };
   /**
    * How much the agent may use per day and month, over all its work (chat,
    * groups, scheduled tasks; lib/usage/usage-config.ts). Checked before each
@@ -147,6 +151,33 @@ export type AgentProfileInput = Omit<AgentProfile, "id">;
 
 export function isAgentId(id: string): boolean {
   return AGENT_ID.test(id);
+}
+
+// ---------------------------------------------------------------------------
+// Parallel sessions (docs/multi-session-memory-design.md): an agent's chat
+// can have several tabs. The first is the agent itself; each further one is
+// a session instance `c-<n>-<agent id>` (n 1–8) with its own CapySpark process.
+// ---------------------------------------------------------------------------
+
+/** Tabs an agent may have open at once, its own included. */
+export const MAX_SESSIONS = 9;
+export const DEFAULT_MAX_SESSIONS = 4;
+
+const TAB_INSTANCE = /^c-([1-8])-(.+)$/;
+
+/** The id of an agent's `index`th extra tab (1–8). */
+export function tabInstanceId(agentId: string, index: number): string {
+  return `c-${index}-${agentId}`;
+}
+
+export function parseTabInstanceId(id: string): { agentId: string; index: number } | null {
+  const match = TAB_INSTANCE.exec(id);
+  return match && isAgentId(match[2]) ? { agentId: match[2], index: Number(match[1]) } : null;
+}
+
+/** How many tabs the agent may have open at once. */
+export function maxSessions(profile: Pick<AgentProfile, "limits">): number {
+  return Math.min(MAX_SESSIONS, Math.max(1, profile.limits?.maxSessions ?? DEFAULT_MAX_SESSIONS));
 }
 
 export function isSkillName(name: string): boolean {
@@ -319,10 +350,19 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
   if (input.limits !== undefined && input.limits !== null) {
     if (!isObject(input.limits)) throw new Error("运行限制无效。");
     const turns = input.limits.maxTurnsPerRun;
+    const limits: NonNullable<AgentProfile["limits"]> = {};
     if (turns !== undefined && turns !== null && turns !== "") {
       if (!Number.isInteger(turns) || (turns as number) < 1 || (turns as number) > 10_000) throw new Error("每次运行的轮数上限需为 1 到 10000 的整数。");
-      profile.limits = { maxTurnsPerRun: turns as number };
+      limits.maxTurnsPerRun = turns as number;
     }
+    const sessions = input.limits.maxSessions;
+    if (sessions !== undefined && sessions !== null && sessions !== "") {
+      if (!Number.isInteger(sessions) || (sessions as number) < 1 || (sessions as number) > MAX_SESSIONS) {
+        throw new Error(`同时打开的会话数需为 1 到 ${MAX_SESSIONS} 的整数。`);
+      }
+      limits.maxSessions = sessions as number;
+    }
+    if (Object.keys(limits).length) profile.limits = limits;
   }
 
   const budget = normalizeBudget(input.budget);
@@ -371,7 +411,7 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.sudo === true, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
-    p.limits ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
+    p.limits?.maxTurnsPerRun ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
   ]);
   return launch(before) !== launch(after);
 }

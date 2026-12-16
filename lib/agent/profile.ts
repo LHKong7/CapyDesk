@@ -23,6 +23,7 @@ import {
   desktopMode,
   isAgentId,
   isSkillName,
+  tabInstanceId,
   THINKING_LEVELS,
   type AgentProfile,
 } from "./agent-config";
@@ -48,8 +49,10 @@ export interface AgentPaths {
   settingsFile: string;
   /** The agent's session directory; undefined: the default agent's, in the CapySpark directory (pi's layout). */
   sessionDir?: string;
-  /** Its directory holds the agent's sandbox tmp/ and home/. */
+  /** Its directory holds the agent's sandbox tmp/ and home/ (and its browser profile). */
   instructionsFile: string;
+  /** The sandbox home, when not next to instructionsFile (a tab shares its agent's). */
+  sandboxHome?: string;
   /** Job files and FIFO of the Agent Terminal. */
   terminalDir: string;
   /** tmux `-L` socket name of the Agent Terminal. */
@@ -114,6 +117,29 @@ export function taskPaths(stateDir: string, taskId: string, agentId: string, boa
     settingsFile: agentPaths(stateDir, agentId).settingsFile,
     sessionDir: path.join(root, "sessions"),
     instructionsFile: path.join(root, "instructions.md"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `capydesk-agent-${id}`,
+  };
+}
+
+/**
+ * One of an agent's extra chat tabs (a session instance, `c-<n>-<agent id>`;
+ * docs/multi-session-memory-design.md): the agent's settings file and session
+ * directory (every tab shows the same conversations) and its sandbox home,
+ * but its own Agent Terminal, sandbox tmp/ and browser profile under
+ * `agents/<id>/tabs/<n>/`.
+ */
+export function tabPaths(stateDir: string, agentId: string, index: number): AgentPaths {
+  if (!isAgentId(agentId) || !Number.isInteger(index) || index < 1 || index > 8) throw new Error("Invalid session instance.");
+  const agent = agentPaths(stateDir, agentId);
+  const root = path.join(agentDir(stateDir, agentId), "tabs", String(index));
+  const id = tabInstanceId(agentId, index);
+  return {
+    id,
+    settingsFile: agent.settingsFile,
+    sessionDir: agent.sessionDir,
+    instructionsFile: path.join(root, "instructions.md"),
+    sandboxHome: path.join(path.dirname(agent.instructionsFile), "home"),
     terminalDir: path.join(root, "agent-terminal"),
     tmuxSocket: `capydesk-agent-${id}`,
   };
@@ -203,8 +229,10 @@ export interface CapySparkLaunch {
   /** The X display number, when the agent has a desktop. */
   display?: number;
   group?: { id: string; name: string };
-  /** Reopen this session (after a restart); otherwise continue the latest one. */
+  /** Reopen this session (after a restart); otherwise continue the latest one (or start one, `newSession`). */
   sessionFile?: string;
+  /** Without `sessionFile`: begin a new session rather than continue the latest (a new tab). */
+  newSession?: boolean;
   gateway: { socket: string; token: string };
   terminalRunner: string;
   /** CapyDesk's own skills (builtinSkillsDir()); the default when omitted. */
@@ -243,9 +271,9 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
       terminalRunner: launch.terminalRunner,
       tmuxSocket: paths.tmuxSocket,
       tmp: path.join(sandboxBase, "tmp"),
-      home: path.join(sandboxBase, "home"),
+      home: paths.sandboxHome ?? path.join(sandboxBase, "home"),
     },
-    session: launch.sessionFile ? { mode: "open", file: launch.sessionFile } : { mode: "continue" },
+    session: launch.sessionFile ? { mode: "open", file: launch.sessionFile } : { mode: launch.newSession ? "new" : "continue" },
     cwd: launch.cwd,
     workspaces: launch.workspaces,
     boundary: { mode: boundary, allowedApps: profile.allowedApps ?? [], sandbox: boundary !== "off" && launch.sandbox },

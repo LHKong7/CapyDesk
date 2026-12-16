@@ -200,6 +200,19 @@ export async function listSessions(dir: string): Promise<SessionInfo[]> {
   return sessions;
 }
 
+/** The title a session is listed with (the user's, or its first message); null while nothing was said or the file is missing. */
+export async function sessionTitle(file: string): Promise<string | null> {
+  let info: fs.Stats;
+  try {
+    info = await stat(file);
+  } catch {
+    return null;
+  }
+  const head = await headOf(file, info);
+  const named = head.id ? readTitles(path.dirname(file))[head.id] : undefined;
+  return named ?? head.title;
+}
+
 /** The file of a session in the directory. */
 export async function findSession(dir: string, sessionId: string): Promise<string | null> {
   if (!/^[0-9a-f-]{36}$/.test(sessionId)) return null;
