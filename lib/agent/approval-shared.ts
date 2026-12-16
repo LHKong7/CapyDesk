@@ -83,8 +83,52 @@ export type KnowledgeToolRequest =
 /** The text the model reads, and what the tool card shows. */
 export type KnowledgeToolReply = { ok: true; text: string; details?: Record<string, unknown> } | { ok: false; error: string };
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest;
-export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply;
+/**
+ * An agent's other chat tabs working at the same time (capyspark/modules/sessions.ts,
+ * docs/multi-session-memory-design.md, "同时进行的会话"); the registry answers
+ * for the tabs of the asking instance's agent. Group members and tasks have none.
+ */
+export type SessionsRequest =
+  /** This tab and its siblings, for the `<parallel_sessions>` section and `sessions_list`. */
+  | { op: "sessions_context" }
+  /** Leave a note in a sibling's conversation (`to`: its id as sessions_context gives it). */
+  | { op: "session_send"; to: string; text: string };
+
+export interface SiblingSession {
+  /** The tab's instance id (the agent's own id for its first tab): what session_send takes. */
+  id: string;
+  /** How the user sees the tab, e.g. "会话 2". */
+  label: string;
+  /** The conversation's title, once it has one. */
+  title: string | null;
+  /** `waiting`: working, but waiting for the user to answer an approval. */
+  status: "running" | "waiting" | "idle" | "stopped" | "error";
+  /** What it is doing now, e.g. "终端命令: npm test". */
+  step?: string;
+  /** Files it changed in its current or latest run ("<workspace>/<path>"), at most 20. */
+  files: string[];
+  /** When it last worked (ms since the epoch). */
+  activeAt?: number;
+}
+
+export type SessionsReply =
+  | { ok: true; self: { id: string; label: string }; siblings: SiblingSession[] }
+  /** `queued`: the sibling isn't running; the note waits for its next start. */
+  | { ok: true; delivered: "now" | "queued" }
+  | { ok: false; error: string };
+
+/** Custom message type of a note from another session of the same agent (session_send). */
+export const SESSION_NOTE_TYPE = "capydesk-session-note";
+
+export interface SessionNoteDetails {
+  /** The sending tab's instance id and label. */
+  from: string;
+  label: string;
+  title: string | null;
+}
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";

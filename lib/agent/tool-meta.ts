@@ -122,6 +122,10 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
         : "";
       return { label: "运行计算", summary: `${str(args.kb, 30)} / ${str(args.concept, 50)}${params ? `（${str(params, 60)}）` : ""}` };
     }
+    case "sessions_list":
+      return { label: "查看其他会话", summary: "其他标签页在做什么" };
+    case "session_send":
+      return { label: "给其他会话留言", summary: `${str(args.to, 30)}：${str(args.text, 60)}` };
     default:
       return { label: name, summary: str(args, 60) };
   }

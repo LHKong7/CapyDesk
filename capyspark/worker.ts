@@ -30,6 +30,7 @@ import { documentsModule } from "./modules/documents";
 import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
 import { permissionModule } from "./modules/permission";
+import { sessionsModule } from "./modules/sessions";
 import { sudoModule } from "./modules/sudo";
 import type { HostClient, ModuleFactory } from "./modules/types";
 import { preferOomKill } from "./oom";
@@ -146,6 +147,8 @@ async function init(config: CapySparkConfig) {
     (context) => activityModule(context, terminal),
     (context) => mcpModule(context),
     (context) => groupModule(context),
+    // The agent's other chat tabs: the parallel_sessions section, sessions_list and session_send.
+    (context) => sessionsModule(context),
     (context) => workspacesModule(context),
     (context) => desktopModule(context),
   ];

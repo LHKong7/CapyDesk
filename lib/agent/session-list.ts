@@ -9,6 +9,7 @@ import fs from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
+import { SESSION_NOTE_TYPE } from "./approval-shared";
 import { splitAttachments } from "./attachments";
 import type { SessionInfo, SessionMatch } from "./protocol";
 
@@ -108,6 +109,11 @@ function entryText(entry: Json): { role: "user" | "assistant" | "custom"; text: 
   return null;
 }
 
+function isSessionNote(entry: Json): boolean {
+  const message = entry.message as Json | undefined;
+  return (entry.type === "custom_message" ? entry.customType : message?.customType) === SESSION_NOTE_TYPE;
+}
+
 /** The session's id, start time and first user message (cached: none of them change once written). */
 async function headOf(file: string, info: fs.Stats): Promise<{ id: string | null; createdAt: number; title: string | null }> {
   const cached = titleCache.get(file);
@@ -125,7 +131,8 @@ async function headOf(file: string, info: fs.Stats): Promise<{ id: string | null
       return;
     }
     const shown = entryText(value);
-    if (shown && (shown.role === "user" || shown.role === "custom") && shown.text.trim()) {
+    // A note from another tab (session_send) doesn't name the conversation.
+    if (shown && (shown.role === "user" || (shown.role === "custom" && !isSessionNote(value))) && shown.text.trim()) {
       title = titleOf(shown.text);
       return false;
     }

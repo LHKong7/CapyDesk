@@ -14,6 +14,7 @@ import {
   DEFAULT_AGENT_ID,
   DESKTOP_TOOLS,
   PROFILE_LIMITS,
+  SESSION_TOOLS,
   THINKING_LEVELS,
   type AgentProfile,
   type AgentProfileInput,
@@ -43,6 +44,8 @@ const TOOL_GROUPS: { label: string; tools: readonly string[]; desktop?: boolean 
   { label: "文件和终端", tools: BUILTIN_TOOLS },
   { label: "Office 文档", tools: DOCUMENT_TOOLS },
   { label: "浏览器", tools: BROWSER_TOOLS },
+  // Offered only while the agent has several chat tabs open.
+  { label: "并行会话", tools: SESSION_TOOLS },
   { label: "桌面", tools: DESKTOP_TOOLS, desktop: true },
 ];
 

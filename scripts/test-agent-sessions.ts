@@ -275,3 +275,48 @@ test("dedicated desktop: the agent and its tabs take turns; an agent alone never
   await request("c-1-solo", "saw");
   assert.deepEqual(await request("c-1-solo"), { ok: true });
 });
+
+test("sessions_context and session_send: a tab sees and leaves notes for the agent's other tabs only", async (t) => {
+  const { dir } = setup(t);
+  saveProfile(dir, { id: "other", name: "别的", desktop: { mode: "none" } });
+  const agents = registry(t, dir);
+  const { bridges } = internals(agents);
+  const server = (id: string, request: Record<string, unknown>) =>
+    (agents as unknown as { serverRequest(id: string, request: unknown): Promise<Record<string, unknown>> }).serverRequest(id, request);
+
+  // Alone: no siblings, and nobody to write to.
+  assert.deepEqual(await server("dev", { op: "sessions_context" }), { ok: true, self: { id: "dev", label: "会话 1" }, siblings: [] });
+  assert.equal((await server("dev", { op: "session_send", to: "other", text: "hi" })).ok, false);
+
+  await ask(agents, { type: "open_tab", agentId: "dev" });
+  await ask(agents, { type: "open_tab", agentId: "other" });
+  const context = await server("c-1-dev", { op: "sessions_context" });
+  assert.deepEqual(context.self, { id: "c-1-dev", label: "会话 2" });
+  const siblings = context.siblings as { id: string; label: string; status: string; files: string[] }[];
+  assert.deepEqual(siblings.map((sibling) => [sibling.id, sibling.label, sibling.status, sibling.files]), [["dev", "会话 1", "stopped", []]]);
+
+  // Another agent's tab is not a sibling.
+  assert.match(String((await server("c-1-dev", { op: "session_send", to: "c-1-other", text: "hi" })).error), /No other session/);
+  assert.match(String((await server("c-1-dev", { op: "session_send", to: "c-1-dev", text: "hi" })).error), /No other session/);
+  assert.match(String((await server("c-1-dev", { op: "session_send", to: "dev", text: "  " })).error), /empty/);
+  assert.match(String((await server("c-1-dev", { op: "session_send", to: "dev", text: "x".repeat(4001) })).error), /at most 4000/);
+
+  // Not running: the note waits for its next start.
+  assert.deepEqual(await server("c-1-dev", { op: "session_send", to: "dev", text: "我在改 a.ts" }), { ok: true, delivered: "queued" });
+  const waiting = (bridges.get("dev") as unknown as { pendingNotes: { customType: string; content: string; details: unknown }[] }).pendingNotes;
+  assert.deepEqual(waiting, [{ customType: "capydesk-session-note", content: "[来自「会话 2」的留言]\n我在改 a.ts", display: true, details: { from: "c-1-dev", label: "会话 2", title: null } }]);
+
+  // Running: into its conversation as context at once.
+  const sent: unknown[] = [];
+  Object.assign(bridges.get("c-1-dev")!, { agentProcess: { alive: true, send: async (message: unknown) => { sent.push(message); return {}; } } });
+  assert.deepEqual(await server("dev", { op: "session_send", to: "c-1-dev", text: "好的" }), { ok: true, delivered: "now" });
+  assert.deepEqual(sent, [{
+    type: "inject",
+    messages: [{ customType: "capydesk-session-note", content: "[来自「会话 1」的留言]\n好的", display: true, details: { from: "dev", label: "会话 1", title: null } }],
+    deliver: "context",
+  }]);
+  Object.assign(bridges.get("c-1-dev")!, { agentProcess: null });
+
+  // Group members and tasks have no siblings.
+  assert.deepEqual(await server("nobody", { op: "sessions_context" }), { ok: true, self: { id: "nobody", label: "" }, siblings: [] });
+});
