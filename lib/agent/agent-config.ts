@@ -6,6 +6,7 @@
 import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type BoundaryMode } from "../workspace/workspace-config";
 import { normalizeBudget, type AgentBudget } from "../usage/usage-config";
 import { normalizeKnowledgeGrants, type KnowledgeGrant } from "../knowledge/knowledge-config";
+import { normalizeMemorySettings, type MemorySettings } from "../memory/memory-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -83,6 +84,14 @@ export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge
  * other chat tabs working at the same time; offered only while it has some open.
  */
 export const SESSION_TOOLS = ["sessions_list", "session_send"] as const;
+/**
+ * CapySpark's memory tools (capyspark/modules/memory.ts): the agent's notes,
+ * offered only with memory on (`profile.memory`). In a group or a scheduled
+ * task it only has memory_search.
+ */
+export const MEMORY_TOOLS = ["memory_save", "memory_forget", "memory_search"] as const;
+/** Looking back at earlier conversations (capyspark/modules/memory.ts), also only with memory on. */
+export const RECALL_TOOLS = ["session_search", "session_read"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
@@ -148,6 +157,12 @@ export interface AgentProfile {
    * Only with a workspace boundary, never for the default agent.
    */
   browser?: { mode: "harness" };
+  /**
+   * The agent's memory (lib/memory/, docs/multi-session-memory-design.md): its
+   * notes in the system prompt and the memory tools, summaries of its
+   * conversations and the tools to look back at them. Off unless set.
+   */
+  memory?: MemorySettings;
   createdAt?: number;
 }
 
@@ -180,12 +195,12 @@ export function parseTabInstanceId(id: string): { agentId: string; index: number
   return match && isAgentId(match[2]) ? { agentId: match[2], index: Number(match[1]) } : null;
 }
 
-/** How many tabs the agent may have open at once. */
 /** How the user sees an agent's chat tab: "会话 1" is the agent's own, its session instances follow. */
 export function sessionLabel(index: number): string {
   return `会话 ${index + 1}`;
 }
 
+/** How many tabs the agent may have open at once. */
 export function maxSessions(profile: Pick<AgentProfile, "limits">): number {
   return Math.min(MAX_SESSIONS, Math.max(1, profile.limits?.maxSessions ?? DEFAULT_MAX_SESSIONS));
 }
@@ -412,6 +427,9 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     }
   }
 
+  const memory = normalizeMemorySettings(input.memory);
+  if (memory) profile.memory = memory;
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
@@ -422,6 +440,8 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.sudo === true, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
     p.limits?.maxTurnsPerRun ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
+    // Memory on or off (and in groups) changes the tools; its budgets are read as each run starts.
+    p.memory?.enabled === true, p.memory?.inGroups !== false,
   ]);
   return launch(before) !== launch(after);
 }

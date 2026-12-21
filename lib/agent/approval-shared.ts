@@ -127,8 +127,33 @@ export interface SessionNoteDetails {
   title: string | null;
 }
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest;
-export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply;
+/**
+ * The agent's memory and its earlier conversations (capyspark/modules/memory.ts,
+ * docs/multi-session-memory-design.md, parts 2 and 3); the registry answers
+ * from the agent's MemoryStore. `session`: the asking conversation's id.
+ */
+export type MemoryRequest =
+  /** The `<agent_memory>` and `<recent_sessions>` sections for a run starting in `session`. */
+  | { op: "memory_context"; session: string }
+  /** Add an entry, or change one (`id` with the `revision` read); `web`: the conversation read web pages. */
+  | {
+      op: "memory_save"; session: string; id?: string; revision?: number; kind: string; title: string; body: string;
+      pinned?: boolean; scope?: string; expires?: string | null; web?: boolean;
+    }
+  /** Archive an entry. */
+  | { op: "memory_forget"; session: string; id: string; revision?: number; reason?: string }
+  | { op: "memory_search"; session: string; query?: string; kinds?: string[]; limit?: number }
+  | { op: "session_search"; session: string; query: string }
+  /** Read an earlier conversation (`target`: its id), from a turn, a match or the start or end. */
+  | { op: "session_read"; session: string; target: string; turn?: number; query?: string; from?: "start" | "end" };
+
+export type MemoryReply =
+  /** `revisions`: of the entries the section shows, so a change can name the revision the agent saw. */
+  | { ok: true; memory: string | null; recent: string | null; writable: boolean; revisions: Record<string, number> }
+  | KnowledgeToolReply;
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest | MemoryRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply | MemoryReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";

@@ -37,7 +37,9 @@ import { checkDependencies, which, type DesktopStatus } from "../desktop/manager
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
-import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
+import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, MEMORY_TOOLS, RECALL_TOOLS, type AgentProfile } from "./agent-config";
+import type { MemoryStore } from "../memory/store";
+import { answerMemoryTool } from "../memory/tools";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
 import type {
   BrowserReply,
@@ -79,6 +81,8 @@ export interface AgentTestHost {
   browserGate?: (agentId: string) => BrowserGateState | undefined;
   /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
+  /** Where memories are kept; the test's memory is a throwaway one in its own directory. */
+  memory?: MemoryStore;
   /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
   knowledge?: {
     answer: (mounts: LaunchKnowledge[], request: KnowledgeToolRequest) => Promise<KnowledgeToolReply>;
@@ -627,6 +631,26 @@ export class AgentTest {
       case "kb_search":
       case "kb_read":
         return this.host.knowledge?.answer(this.input.knowledge ?? [], request) ?? { ok: false, error: "no knowledge bases" };
+      case "memory_context":
+      case "memory_save":
+      case "memory_forget":
+      case "memory_search":
+      case "session_search":
+      case "session_read": {
+        // A throwaway memory in the test's directory: the agent's own is never read or changed.
+        const settings = this.input.profile.memory;
+        if (!this.host.memory || !settings?.enabled) return { ok: false, error: "Memory is off." };
+        return answerMemoryTool({
+          store: this.host.memory,
+          dir: this.memoryDir,
+          writable: true,
+          settings,
+          workspaces: this.workspaces.map((workspace) => workspace.id),
+          sessionDir: this.paths.sessionDir!,
+          summaries: true,
+          author: `${this.input.profile.name}（测试）`,
+        }, request);
+      }
       default:
         return { ok: false, error: "unknown request" };
     }
@@ -779,6 +803,7 @@ export class AgentTest {
     }
     await this.browserChecks(has);
     await this.knowledgeChecks(has);
+    await this.memoryChecks(has);
     // MCP servers connect for the first run: ask again now that runs happened.
     const later = await this.bridge!.capabilities().catch(() => caps);
     const mcpTools = later.tools.filter((tool) => tool.name.startsWith("mcp__") || tool.name === "tool_search");
@@ -788,10 +813,63 @@ export class AgentTest {
     const known = new Set([
       "write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait",
       "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS), ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS,
+      ...MEMORY_TOOLS, ...RECALL_TOOLS,
     ]);
     const others = later.tools.filter((tool) => !known.has(tool.name) && !mcpTools.includes(tool));
     if (others.length) {
       this.add("tool:others", "tools", "其他工具", skip(`${others.map((tool) => tool.name).join("、")}：测试不调用。`));
+    }
+  }
+
+  /** The test's throwaway memory (removed with the test's directory). */
+  private get memoryDir(): string {
+    return path.join(this.paths.root, "memory");
+  }
+
+  /**
+   * The memory tools, on the test's throwaway memory: a note saved and found
+   * again; then, in a new conversation, the note in its system prompt and
+   * the earlier conversation found and read.
+   */
+  private async memoryChecks(has: (name: string) => boolean) {
+    if (!has("memory_search")) return;
+    // Not "口令" (a password): memory refuses to keep those.
+    const title = "能力测试的编号";
+    if (has("memory_save")) {
+      await this.scripted("tool:memory_save", "memory_save · 记住", [{ tool: "memory_save", args: { kind: "fact", title, text: `这次能力测试的编号是 ${this.token}。` } }], ([end]) =>
+        /^Saved m-[a-z0-9]{6}/.test(textOf(end.content)) ? pass("记下了一条（在测试自己的临时记忆里）。") : fail(shorten(textOf(end.content), 200)));
+    }
+    await this.scripted("tool:memory_search", "memory_search · 搜索记忆", [{ tool: "memory_search", args: { query: "能力测试 编号" } }], ([end]) =>
+      !has("memory_save") ? pass("搜索可用（这里只能读记忆）。")
+        : textOf(end.content).includes(this.token) ? pass("搜到了刚记下的内容。") : fail(`没有搜到：${shorten(textOf(end.content), 200)}`));
+    if (!has("memory_save") || !has("session_search") || this.find("tool:memory_save")?.status !== "pass") return;
+
+    await this.bridge!.handle({ type: "new_session" });
+    let earlier: string | null = null;
+    await this.scripted("tool:session_search", "session_search · 找以前的会话", [{ tool: "session_search", args: { query: this.token } }], ([end]) => {
+      earlier = /session ([0-9a-f-]{36})/.exec(textOf(end.content))?.[1] ?? null;
+      return earlier ? pass("在新会话里找到了上一个会话。") : fail(`没有找到：${shorten(textOf(end.content), 200)}`);
+    });
+    const latest = this.latestSessionFile();
+    const prompt = latest ? fs.readFileSync(latest, "utf8") : "";
+    this.add("memory:prompt", "tools", "新会话记得", prompt.includes("<agent_memory>") && prompt.includes(this.token)
+      ? pass("新会话的系统提示词里有刚记下的内容。")
+      : fail("新会话的系统提示词里没有刚记下的内容。"));
+    if (has("session_read") && earlier) {
+      await this.scripted("tool:session_read", "session_read · 读以前的会话", [{ tool: "session_read", args: { session: earlier, from: "start" } }], ([end]) =>
+        textOf(end.content).includes("memory_save") ? pass("读到了上一个会话的内容。") : fail(shorten(textOf(end.content), 200)));
+    }
+  }
+
+  /** The test instance's newest session file. */
+  private latestSessionFile(): string | null {
+    const dir = this.paths.sessionDir;
+    if (!dir) return null;
+    try {
+      const files = fs.readdirSync(dir).filter((name) => name.endsWith(".jsonl")).map((name) => path.join(dir, name));
+      return files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null;
+    } catch {
+      return null;
     }
   }
 

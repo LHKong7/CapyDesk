@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, FlaskConical, FolderTree, Inbox, Monitor, Settings2, SquarePlus } from "lucide-react";
+import { ArrowLeft, Brain, FlaskConical, FolderTree, Inbox, Monitor, Settings2, SquarePlus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { signOut, useAccessStatus } from "@/components/access";
@@ -16,7 +16,7 @@ import { ApprovalInbox, ApprovalInboxContent, pendingAgents } from "@/components
 import { FileLinkContext, toBase64, type UploadFiles } from "@/components/chat/attachments";
 import { VoiceContext } from "@/components/chat/voice";
 import { ChatPanel, IconButton, type ChatHeaderAction } from "@/components/chat/chat-panel";
-import { PathLabelContext } from "@/components/chat/tool-card";
+import { MemoryUndoContext, PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
 import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
@@ -28,6 +28,7 @@ import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
+import { MemoryDialog } from "@/components/memory/memory-dialog";
 import { SessionTabs, tabsOf, tabTitle } from "@/components/chat/session-tabs";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
 import { BoardDialog } from "@/components/tasks/board-dialog";
@@ -38,6 +39,7 @@ import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
 import { maxSessions, parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
+import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -49,7 +51,7 @@ export function Workspace() {
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | "board" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "memory" | "tasks" | "board" | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** The run report shown, if any. */
@@ -179,6 +181,10 @@ export function Workspace() {
 
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
+  // A memory_save card's 撤销 (the memory is the agent's, whichever tab asks).
+  const undoMemory = useCallback(async (change: { id: string; commit: string; revision: number }) => {
+    await hub.request({ type: "memory_undo", agentId: selectedId, ...change });
+  }, [hub, selectedId]);
   const { request } = hub;
   const spent = useAgentSpent(request, dialog === "settings" ? profile?.id ?? null : null);
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
@@ -299,6 +305,14 @@ export function Workspace() {
           disabled: !agent.connected || agentTabs.length >= tabLimit,
         });
       }
+      if (profile?.memory?.enabled) {
+        headerActions.push({
+          id: "memory",
+          label: "记忆",
+          icon: <Brain className="size-4" />,
+          onClick: () => setDialog("memory"),
+        });
+      }
       headerActions.push({
         id: "test",
         label: testing ? "正在测试这个 Agent" : "测试 Agent",
@@ -315,6 +329,7 @@ export function Workspace() {
     }
     chat = (
       <PathLabelContext.Provider value={pathLabel}>
+      <MemoryUndoContext.Provider value={undoMemory}>
       <RunReportContext.Provider value={openReport}>
       <ChatPanel
         agent={agent}
@@ -364,6 +379,7 @@ export function Workspace() {
         ) : undefined}
       />
       </RunReportContext.Provider>
+      </MemoryUndoContext.Provider>
       </PathLabelContext.Provider>
     );
   }
@@ -483,6 +499,25 @@ export function Workspace() {
             else agent.returnToLatest();
           }}
           onOpenInTab={(sessionId) => openTab(sessionId)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "memory" && summary && profile && baseId && (
+        <MemoryDialog
+          key={baseId}
+          agentId={summary.id}
+          agentName={profile.name}
+          coreTokens={profile.memory?.coreTokens ?? MEMORY_LIMITS.coreTokens.default}
+          workspaces={(summary.workspaces ?? []).flatMap((grant) => {
+            const workspace = hub.workspaces.find((item) => item.id === grant.id);
+            return workspace ? [{ id: workspace.id, name: workspace.name }] : [];
+          })}
+          tick={hub.memoryTicks[baseId] ?? 0}
+          request={hub.request}
+          onOpenSettings={() => {
+            if (summary.tab) selectAgent(summary.tab.agentId);
+            setDialog("settings");
+          }}
           onClose={() => setDialog(null)}
         />
       )}

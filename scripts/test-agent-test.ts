@@ -181,7 +181,7 @@ after(async () => {
 });
 
 test("a full test of an agent without a desktop: every tool, then its own model does a task", { timeout: 180_000 }, async () => {
-  const id = await createAgent({ name: "Tester", desktop: { mode: "none" }, tools: { preset: "full" }, boundary: "confirm" });
+  const id = await createAgent({ name: "Tester", desktop: { mode: "none" }, tools: { preset: "full" }, boundary: "confirm", memory: { enabled: true } });
   const report = await request<AgentTestReport>({ type: "test_agent", agentId: id, options: { model: true } });
   const checks = byId(report);
   const status = statusOf(report);
@@ -214,6 +214,12 @@ test("a full test of an agent without a desktop: every tool, then its own model 
   }
   // The MCP server's tools, listed once it connected for the first run (and not called).
   assert.match(checks["tool:mcp"].detail ?? "", /^4 个可用（mcp__fixture__echo/);
+  // Memory: saved, found, in a new conversation's prompt, and that conversation finds and reads the first;
+  // all in the test's throwaway memory, never the agent's own.
+  for (const name of ["tool:memory_save", "tool:memory_search", "tool:session_search", "memory:prompt", "tool:session_read"]) {
+    assert.equal(status[name], "pass", `${name}: ${checks[name]?.detail}`);
+  }
+  assert.equal(fs.existsSync(path.join(root, "agents", id, "memory")), false);
   // No desktop: no desktop tools at all.
   assert.ok(!report.checks.some((check) => check.id === "tool:screenshot" || check.id === "tool:acting"));
   // The model test, done by the mock as a real model would.

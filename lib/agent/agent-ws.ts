@@ -26,6 +26,7 @@ import {
 import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
+import { isMemoryId, MEMORY_STATUSES, type MemoryStatus } from "../memory/memory-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 import { isDay } from "../usage/usage-config";
 import { isBoardCardId } from "../tasks/board-types";
@@ -101,6 +102,47 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return isRequestId(data.requestId) && typeof data.instanceId === "string" && parseTabInstanceId(data.instanceId)
         ? { type: "close_tab", requestId: data.requestId as string, instanceId: data.instanceId }
         : null;
+    case "memory_list":
+    case "memory_edit":
+    case "memory_set_status":
+    case "memory_pin":
+    case "memory_delete":
+    case "memory_undo":
+    case "memory_history":
+    case "memory_read_version":
+    case "memory_restore_version":
+    case "memory_export":
+    case "memory_clear": {
+      if (!isRequestId(data.requestId) || !isTarget(data.agentId)) return null;
+      const base = { requestId: data.requestId as string, agentId: data.agentId };
+      const id = isMemoryId(data.id) ? data.id : null;
+      const commit = typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit) ? data.commit : null;
+      const revision = Number.isInteger(data.revision) && (data.revision as number) > 0 ? (data.revision as number) : undefined;
+      switch (data.type) {
+        case "memory_list":
+        case "memory_export":
+        case "memory_clear":
+          return { type: data.type, ...base };
+        case "memory_edit":
+          // The entry's fields are checked by the registry (checkEntryInput).
+          if (!isObject(data.entry) || (data.id !== undefined && !id)) return null;
+          return { type: "memory_edit", ...base, entry: data.entry as never, ...(id ? { id } : {}), ...(revision ? { revision } : {}) };
+        case "memory_set_status":
+          return id && MEMORY_STATUSES.includes(data.status as MemoryStatus)
+            ? { type: "memory_set_status", ...base, id, status: data.status as MemoryStatus, ...(revision ? { revision } : {}) }
+            : null;
+        case "memory_pin":
+          return id && typeof data.pinned === "boolean" ? { type: "memory_pin", ...base, id, pinned: data.pinned } : null;
+        case "memory_delete":
+          return id ? { type: "memory_delete", ...base, id } : null;
+        case "memory_undo":
+          return id && commit && revision ? { type: "memory_undo", ...base, id, commit, revision } : null;
+        case "memory_history":
+          return data.id === undefined ? { type: "memory_history", ...base } : id ? { type: "memory_history", ...base, id } : null;
+        default:
+          return id && commit ? { type: data.type, ...base, id, commit } : null;
+      }
+    }
     case "list_sessions":
     case "search_sessions":
     case "open_session":

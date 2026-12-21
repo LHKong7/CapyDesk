@@ -126,6 +126,20 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
       return { label: "查看其他会话", summary: "其他标签页在做什么" };
     case "session_send":
       return { label: "给其他会话留言", summary: `${str(args.to, 30)}：${str(args.text, 60)}` };
+    case "memory_save":
+      return { label: args.id ? "修改记忆" : "记住", summary: str(args.title, 60) };
+    case "memory_forget":
+      return { label: "忘记", summary: `${str(args.id, 20)}${args.reason ? `：${str(args.reason, 50)}` : ""}` };
+    case "memory_search":
+      return { label: "查找记忆", summary: args.query ? `“${str(args.query, 50)}”` : "最近用过的" };
+    case "session_search":
+      return { label: "查找以前的会话", summary: `“${str(args.query, 50)}”` };
+    case "session_read": {
+      const where = typeof args.query === "string" && args.query ? `提到“${str(args.query, 30)}”处`
+        : args.turn !== undefined ? `第 ${num(args.turn)} 轮起`
+        : args.from === "start" ? "开头" : "结尾";
+      return { label: "阅读以前的会话", summary: `${str(args.session, 13)} · ${where}` };
+    }
     default:
       return { label: name, summary: str(args, 60) };
   }

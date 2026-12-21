@@ -61,6 +61,8 @@ import type {
   BrowserRequest,
   DesktopReply,
   DesktopRequest,
+  MemoryReply,
+  MemoryRequest as AgentMemoryRequest,
   ServerReply,
   ServerRequest,
   SessionsReply,
@@ -71,6 +73,7 @@ import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, t
 import { AgentTest, type AgentTestHost } from "./agent-test";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import { agentDir, agentPaths, tabPaths, taskPaths, terminalTitle } from "./profile";
+import type { RunReport } from "./capyspark-protocol";
 import { newestFreeSession, readTabs, writeTabs } from "./tabs";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
@@ -80,6 +83,8 @@ import {
   type BoardRequest,
   type ClientMessage,
   type LaterChange,
+  type MemoryOverview,
+  type MemoryRequest,
   type ReportRequest,
   type ReportTarget,
   type TaskRequest,
@@ -129,7 +134,11 @@ import { KnowledgeService } from "../knowledge/service";
 import { answerKnowledgeTool } from "../knowledge/tools";
 import { validateBundle } from "../knowledge/validate";
 import type { KnowledgeSummary, LaunchKnowledge } from "../knowledge/knowledge-config";
-import { findSession, listSessions, sessionIdFromName } from "./session-list";
+import { findSession, listSessions, sessionIdFromName, sessionTitle } from "./session-list";
+import { checkEntryInput, memoryEnabled, MEMORY_LIMITS, MEMORY_STATUSES } from "../memory/memory-config";
+import { compactionSummary, lightSummary } from "../memory/recall";
+import { MemoryError, MemoryStore } from "../memory/store";
+import { answerMemoryTool } from "../memory/tools";
 import { describeTool } from "./tool-meta";
 import { TaskManager, type RunOutcome } from "../tasks/manager";
 import { TaskStore } from "../tasks/store";
@@ -166,6 +175,23 @@ const shorten = (text: string, max: number) => {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
+
+/** When a session file's conversation started (its header's timestamp), or null. */
+function sessionStarted(file: string): string | null {
+  try {
+    const handle = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(4096);
+      const read = fs.readSync(handle, buffer, 0, buffer.length, 0);
+      const header = JSON.parse(buffer.subarray(0, read).toString("utf8").split("\n")[0]) as { type?: string; timestamp?: unknown };
+      return header.type === "session" && typeof header.timestamp === "string" && !Number.isNaN(Date.parse(header.timestamp)) ? header.timestamp : null;
+    } finally {
+      fs.closeSync(handle);
+    }
+  } catch {
+    return null;
+  }
+}
 
 interface ClientState {
   /** agentId → the tagged client registered with that bridge, and how to remove it. */
@@ -252,6 +278,8 @@ export class AgentRegistry implements AgentHub {
   readonly tasks: TaskManager;
   /** Knowledge bases (OKF bundles) agents mount and read (lib/knowledge/). */
   readonly knowledge: KnowledgeService;
+  /** Agents' memories: their notes and the summaries of their conversations (lib/memory/). */
+  readonly memory: MemoryStore;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -293,6 +321,7 @@ export class AgentRegistry implements AgentHub {
       usedBy: (id) => this.knowledgeUsers(id),
       broadcast: (message) => this.broadcast(message),
     });
+    this.memory = new MemoryStore({ log: this.log });
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
     this.usage = new UsageLedger(this.stateDir, this.log);
@@ -347,9 +376,9 @@ export class AgentRegistry implements AgentHub {
           if (grant.access === "write") void this.ensureVersions(grant.id);
         }
       },
-      onRunEnded: () => {
+      onRunEnded: (report) => {
         this.releaseDesktop(id);
-        void this.snapshotRun(id);
+        void this.snapshotRun(id, report);
       },
       onCredentialsSaved: () => this.credentialsSaved(),
       gateway: this.gateway,
@@ -372,6 +401,7 @@ export class AgentRegistry implements AgentHub {
             chooseSession: () => this.chooseSession(id),
             onSessionChanged: () => this.saveTabs(base),
             parallelSessions: () => this.tabsOf(base).length > 1,
+            onCompacted: (summary: string) => void this.summarizeCompaction(id, summary),
           }
         : {}),
     });
@@ -583,6 +613,165 @@ export class AgentRegistry implements AgentHub {
     const delivered = await target.deliverNote(content, { from: id, label, title });
     this.log(`agent ${bridge.baseAgentId}: note from ${id} to ${target.id} (${delivered})`);
     return { ok: true, delivered };
+  }
+
+  // -------------------------------------------------------------------------
+  // Memory (docs/multi-session-memory-design.md, parts 2 and 3): one per agent,
+  // shared by its chat tabs; group members and tasks only read it.
+  // -------------------------------------------------------------------------
+
+  /** An agent's memory directory. */
+  private memoryDir(agentId: string): string {
+    return path.join(agentDir(this.stateDir, agentId), "memory");
+  }
+
+  private memoryChanged(agentId: string) {
+    this.broadcast({ type: "memory_changed", agentId });
+  }
+
+  /** The memory module's sections and tools, for the asking instance. */
+  private async memoryTool(id: string, request: AgentMemoryRequest): Promise<MemoryReply> {
+    const bridge = this.bridges.get(id);
+    if (!bridge || !memoryEnabled(bridge.profile)) return { ok: false, error: "Memory is off for you." };
+    if (bridge.group && bridge.profile.memory?.inGroups === false) return { ok: false, error: "Memory is off in groups." };
+    // Only the agent's own chats change memory and look back at its conversations.
+    const chat = !bridge.group && !bridge.task;
+    const base = bridge.baseAgentId;
+    return answerMemoryTool({
+      store: this.memory,
+      dir: this.memoryDir(base),
+      writable: chat,
+      settings: bridge.profile.memory!,
+      workspaces: this.launchWorkspaces(bridge.profile).map((workspace) => workspace.id),
+      sessionDir: bridge.sessionDirectory(),
+      summaries: chat,
+      author: actorName(this.actor(id)),
+      web: bridge.readWeb(request.session),
+      changed: () => this.memoryChanged(base),
+    }, request);
+  }
+
+  /** After a chat run, the conversation's light summary: what it did, from what the server saw (no model call). */
+  private async summarizeRun(bridge: AgentBridge, changes: Map<string, string[]>, report: RunReport) {
+    if (bridge.group || bridge.task || !memoryEnabled(bridge.profile) || !report.sessionId) return;
+    const base = bridge.baseAgentId;
+    const dir = this.memoryDir(base);
+    try {
+      const file = bridge.currentSessionFile;
+      const files: string[] = [];
+      for (const [workspaceId, paths] of changes) {
+        const name = this.workspaces.get(workspaceId)?.name ?? workspaceId;
+        for (const item of paths) files.push(`${name}/${item}`);
+      }
+      const now = new Date().toISOString();
+      const previous = this.memory.summary(dir, report.sessionId);
+      await this.memory.writeSummary(dir, lightSummary(previous, {
+        session: report.sessionId,
+        title: (file ? await sessionTitle(file).catch(() => null) : null) ?? "",
+        started: (file && sessionStarted(file)) || now,
+        now,
+        files,
+        workspaces: this.launchWorkspaces(bridge.profile).map((workspace) => workspace.id),
+        stopReason: report.stopReason,
+        lastRequest: bridge.lastPrompt(),
+        lastAnswer: report.lastAssistantText,
+        web: bridge.readWeb(report.sessionId),
+      }));
+      this.memoryChanged(base);
+    } catch (error) {
+      this.log(`agent ${base}: could not write the summary of session ${report.sessionId}: ${(error as Error).message}`);
+    }
+  }
+
+  /** A chat conversation was compacted: its summary becomes the conversation's. */
+  private async summarizeCompaction(id: string, text: string) {
+    const bridge = this.bridges.get(id);
+    if (!bridge || bridge.group || bridge.task || !memoryEnabled(bridge.profile)) return;
+    const sessionId = bridge.snapshot().sessionId;
+    if (!sessionId) return;
+    const base = bridge.baseAgentId;
+    const dir = this.memoryDir(base);
+    try {
+      const file = bridge.currentSessionFile;
+      const now = new Date().toISOString();
+      await this.memory.writeSummary(dir, compactionSummary(this.memory.summary(dir, sessionId), {
+        session: sessionId,
+        title: (file ? await sessionTitle(file).catch(() => null) : null) ?? "",
+        started: (file && sessionStarted(file)) || now,
+        now,
+        summary: text,
+      }));
+      this.memoryChanged(base);
+    } catch (error) {
+      this.log(`agent ${base}: could not keep the compaction summary of ${sessionId}: ${(error as Error).message}`);
+    }
+  }
+
+  /** The memory panel's requests (an agent's memory, whichever of its tabs or instances asks). */
+  private async memoryRequest(message: MemoryRequest): Promise<unknown> {
+    const bridge = this.bridges.get(message.agentId);
+    if (!bridge) throw new Error("这个 agent 已不存在。");
+    const base = bridge.baseAgentId;
+    const agent = this.bridges.get(base) ?? bridge;
+    const dir = this.memoryDir(base);
+    const meta = { by: "user" as const, author: "用户" };
+    let result: unknown = {};
+    try {
+      switch (message.type) {
+        case "memory_list": {
+          const { entries, broken } = this.memory.list(dir);
+          return {
+            enabled: memoryEnabled(agent.profile),
+            entries,
+            broken,
+            summaries: this.memory.recentSummaries(dir, { limit: 200 }),
+            shown: this.memory.shownCount(dir, {
+              tokens: agent.profile.memory?.coreTokens ?? MEMORY_LIMITS.coreTokens.default,
+              workspaces: this.launchWorkspaces(agent.profile).map((workspace) => workspace.id),
+            }),
+            versions: versionsAvailable(),
+          } satisfies MemoryOverview;
+        }
+        case "memory_edit": {
+          const input = checkEntryInput(message.entry);
+          const outcome = await this.memory.save(dir, { ...input, ...(message.id ? { id: message.id, revision: message.revision } : {}) }, meta);
+          result = { entry: outcome.entry, similar: outcome.similar };
+          break;
+        }
+        case "memory_set_status": {
+          if (!MEMORY_STATUSES.includes(message.status)) throw new Error("状态无效。");
+          result = { entry: (await this.memory.setStatus(dir, message.id, message.status, meta, message.revision)).entry };
+          break;
+        }
+        case "memory_pin":
+          result = { entry: await this.memory.setPinned(dir, message.id, message.pinned === true, meta) };
+          break;
+        case "memory_delete":
+          await this.memory.remove(dir, message.id, meta);
+          break;
+        case "memory_undo":
+          result = { entry: await this.memory.undo(dir, message.id, message.commit, message.revision, meta) };
+          break;
+        case "memory_history":
+          return { versions: await this.memory.history(dir, message.id) };
+        case "memory_read_version":
+          return { text: await this.memory.readVersion(dir, message.id, message.commit) };
+        case "memory_restore_version":
+          result = { entry: await this.memory.restoreVersion(dir, message.id, message.commit, meta) };
+          break;
+        case "memory_export":
+          return { markdown: this.memory.exportMarkdown(dir, agent.profile.name) };
+        case "memory_clear":
+          await this.memory.clear(dir);
+          this.log(`agent ${base}: memory cleared by the user`);
+          break;
+      }
+    } catch (error) {
+      // The store's errors carry the user's wording; git's and the file system's are shown as they are.
+      throw error instanceof MemoryError ? new Error(error.message) : error;
+    }
+    this.memoryChanged(base);
+    return result;
   }
 
   // -------------------------------------------------------------------------
@@ -1142,6 +1331,24 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "memory_list":
+      case "memory_edit":
+      case "memory_set_status":
+      case "memory_pin":
+      case "memory_delete":
+      case "memory_undo":
+      case "memory_history":
+      case "memory_read_version":
+      case "memory_restore_version":
+      case "memory_export":
+      case "memory_clear": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.memoryRequest(message) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "list_sessions":
       case "search_sessions":
       case "open_session":
@@ -1345,6 +1552,7 @@ export class AgentRegistry implements AgentHub {
     // The agent's Agent Terminal (its own tmux server) outlives the agent process; close it too.
     execFile("tmux", ["-L", agentPaths(this.stateDir, id).tmuxSocket, "kill-server"], () => {});
     const trashed = trashAgentFiles(this.stateDir, id);
+    this.memory.drop(this.memoryDir(id));
     this.log(`deleted agent ${id}${trashed ? `; files moved to ${trashed}` : ""}`);
     if (deleteWorkspace) {
       for (const workspace of this.workspaces.list()) {
@@ -1867,6 +2075,13 @@ export class AgentRegistry implements AgentHub {
         return this.sessionsContext(agentId);
       case "session_send":
         return this.sessionSend(agentId, request);
+      case "memory_context":
+      case "memory_save":
+      case "memory_forget":
+      case "memory_search":
+      case "session_search":
+      case "session_read":
+        return this.memoryTool(agentId, request);
       case "group_sync":
       case "group_context": {
         // Only a member instance's own group: the CapySpark process that asks identifies it.
@@ -1969,9 +2184,10 @@ export class AgentRegistry implements AgentHub {
   }
 
   /** An agent's run ended: the files it changed become one version per workspace ("撤销这一轮的修改"). */
-  private async snapshotRun(agentId: string) {
+  private async snapshotRun(agentId: string, report?: RunReport) {
     const changes = this.activity.endRun(agentId);
     const bridge = this.bridges.get(agentId);
+    if (bridge && report) void this.summarizeRun(bridge, changes, report);
     // What the agent's other chat tabs see of this one's latest run.
     if (bridge && !bridge.isBackground) this.lastRunFiles.set(agentId, changes);
     // What a task's run wrote in a watched folder never starts that task again.
@@ -2328,6 +2544,11 @@ export class AgentRegistry implements AgentHub {
         const holder = file ? tabs.find((tab) => tab.currentSessionFile && path.resolve(tab.currentSessionFile) === path.resolve(file)) : undefined;
         if (holder && holder !== bridge) throw new Error(`这个会话正在「${holder.displayName}」里打开，请先关闭那个标签页或在其中切换到别的会话。`);
         await bridge.deleteSession(message.sessionId);
+        // Its summary goes with it (the agent's own chats have one).
+        if (!bridge.isBackground && this.memory.summary(this.memoryDir(bridge.baseAgentId), message.sessionId)) {
+          await this.memory.removeSummary(this.memoryDir(bridge.baseAgentId), message.sessionId);
+          this.memoryChanged(bridge.baseAgentId);
+        }
         return {};
       }
     }
@@ -2683,6 +2904,7 @@ export class AgentRegistry implements AgentHub {
       recordUsage: (agentId, usage) => this.recordUsage(agentId, "test", usage),
       browser: (instanceId, request) => this.browserRequest(instanceId, request),
       browserGate: (agentId) => this.gates?.state(agentId),
+      memory: this.memory,
       knowledge: {
         answer: (mounts, request) => answerKnowledgeTool(this.knowledge, mounts, request),
         check: (id) => {

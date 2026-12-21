@@ -259,6 +259,11 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const sudo = profile.sudo === true && allowsSudoTool(profile.tools)
     && !launch.group && !launch.selfTest && !parseTaskInstanceId(profile.id);
   const skillDirs = skills.map((name) => path.join(launch.skillsDir, name));
+  // Memory: read and written in chats (and a test's throwaway memory); only read in groups and scheduled tasks.
+  const task = parseTaskInstanceId(profile.id) !== null;
+  const memory = profile.memory?.enabled !== true || (launch.group && profile.memory.inGroups === false)
+    ? undefined
+    : { writable: !launch.group && !task };
   if (harness) skillDirs.push(path.join(launch.builtinSkillsDir ?? builtinSkillsDir(), BROWSER_HARNESS_SKILL));
   return {
     protocol: 1,
@@ -296,5 +301,6 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
     ...(launch.selfTest ? { selfTest: true } : {}),
     ...(launch.parallelSessions ? { parallelSessions: true } : {}),
+    ...(memory ? { memory } : {}),
   };
 }

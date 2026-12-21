@@ -554,7 +554,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 |---|---|
 | 0 前置（已实现） | 会话的选择挪到服务器（`tabs.json`，启动一律 `open`）、会话锁；租约按桌面算（顺带修正独占桌面上成员/任务实例不排队的问题）；`AgentPaths` 能单独指定沙盒 home |
 | 1 并行会话（已实现） | 会话实例 `c-<n>-<id>`、`open_tab`/`close_tab`、标签页界面、历史会话忙时在新标签页打开、`limits.maxSessions`、收件箱和桌面标记的名称；`<parallel_sessions>`、`sessions_list`/`session_send` |
-| 2 记忆 | `MemoryStore`、记忆条目、版本、`memory_save`/`memory_forget`/`memory_search`、写入检查、`<agent_memory>` 与预算、轻摘要和压缩摘要、`<recent_sessions>`、`session_search`/`session_read`、BM25 索引、实例的读写规则、记忆面板、工具卡片的撤销 |
+| 2 记忆（已实现） | `MemoryStore`、记忆条目、版本、`memory_save`/`memory_forget`/`memory_search`、写入检查、`<agent_memory>` 与预算、轻摘要和压缩摘要、`<recent_sessions>`、`session_search`/`session_read`、BM25 索引、实例的读写规则、记忆面板、工具卡片的撤销 |
 | 3 用户资料 | `ProfileStore`、`profile` 模块（段落、`user_profile_read`、`user_profile_propose`）、权限、设置页面、待确认的提议、“移到用户资料”。不依赖阶段 2，可以先做 |
 | 4 梦境 | `ModelGateway.complete`、用量来源 `dream`、调度（cron、空闲、让路）、阶段一流水线、梦境实例和它的配置、写入规则、醒来报告和整次撤销、设置 |
 | 5 子会话（以后） | `session_spawn`/`session_wait`、子标签页、预算拆分 |
@@ -572,6 +572,17 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - **梦境的改动**：私聊得出的直接生效（醒来报告里可撤销），群、任务、含网页内容的会话得出的待确认（`dreaming.apply` 默认 `auto`）。
 - **用户资料的默认权限**：`full`（资料是空的就不会出现，不影响现有 agent）。
 - **按需条目**（手机号、地址这类，读取要用户同意）：第一版就做。
+
+阶段 2 实现时和上文不同或补充的地方：
+
+- **只给私聊会话写摘要**：轻摘要和压缩摘要只在主实例和附加实例（私聊）的运行之后写；成员实例和任务实例的会话暂时没有摘要（`trust: group`/`task` 的摘要留给阶段 4 的梦境回顾），它们的 `session_search` 只在自己的会话正文里按原话找，`<recent_sessions>` 也没有。
+- **修订号由 CapySpark 记**：模型只给条目 id；`memory` 模块记下段落和工具结果里出现过的每条的 `revision`，修改时带上。没见过的 id 不能改（“先用 memory_search 读到它”）。
+- **`<recent_sessions>` 每个会话只取一次**：会话已经有这一段就沿用，不随后来的会话变化，避免每轮改提示词；`<agent_memory>` 每轮重算，只在变了时发补丁。
+- **每轮最多改 10 次**（`memory_save` 和 `memory_forget` 合计）。
+- **撤销不让修订号倒退**：撤销一次修改是把修改前的内容作为新修订写回（新增的撤销就是删除），恢复旧版本同样；都是一个新版本，可以再撤销。撤销前条目又被改过就拒绝。
+- **查重只对记忆本身**：和用户资料的重复提示等阶段 3。“沉淀到知识库”“移到用户资料”也还没有。
+- **删除会话时摘要直接删除**（不进回收站）：轻摘要随时能从会话文件重建。
+- **测试实例**的临时记忆在 `agents/<id>/test/memory/`，随测试目录一起删除。
 
 ## 测试
 

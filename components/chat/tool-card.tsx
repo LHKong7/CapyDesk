@@ -2,6 +2,8 @@
 
 import {
   AppWindow,
+  Archive,
+  Brain,
   Camera,
   Check,
   ChevronRight,
@@ -15,6 +17,7 @@ import {
   Calculator,
   FolderOpen,
   Globe,
+  History,
   Library,
   Hourglass,
   Keyboard,
@@ -27,9 +30,11 @@ import {
   PanelsTopLeft,
   Rows3,
   ScanText,
+  ScrollText,
   Search,
   SquareTerminal,
   TextCursorInput,
+  Undo2,
   Wrench,
   X,
   type LucideIcon,
@@ -76,7 +81,45 @@ const ICONS: Record<string, LucideIcon> = {
   knowledge_compute: Calculator,
   sessions_list: Rows3,
   session_send: MessageSquareShare,
+  memory_save: Brain,
+  memory_forget: Archive,
+  memory_search: Search,
+  session_search: History,
+  session_read: ScrollText,
 };
+
+/**
+ * Undoes one change to the agent's memory (memory_save's result names the
+ * entry, the version and the revision it made). Given by the page for the
+ * agent in the chat; without it no undo is offered.
+ */
+export const MemoryUndoContext = createContext<((change: { id: string; commit: string; revision: number }) => Promise<void>) | null>(null);
+
+/** "撤销" on a memory_save card: the entry goes back to how it was (or away, if this created it). */
+function MemoryUndo({ details }: { details: unknown }) {
+  const undo = useContext(MemoryUndoContext);
+  const [state, setState] = useState<"idle" | "working" | "done" | string>("idle");
+  const change = details as { id?: unknown; commit?: unknown; revision?: unknown; created?: unknown } | undefined;
+  if (!undo || typeof change?.id !== "string" || typeof change.commit !== "string" || typeof change.revision !== "number") return null;
+  if (state === "done") return <span className="shrink-0 px-2 text-[11px] text-zinc-500">已撤销</span>;
+  const failed = state !== "idle" && state !== "working";
+  return (
+    <button
+      type="button"
+      disabled={state === "working"}
+      title={failed ? state : change.created ? "撤销：删掉这条记忆" : "撤销：这条记忆恢复成修改前的样子"}
+      onClick={() => {
+        setState("working");
+        undo({ id: change.id as string, commit: change.commit as string, revision: change.revision as number })
+          .then(() => setState("done"), (error: Error) => setState(error.message || "撤销失败"));
+      }}
+      className={`mr-2 flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-white/10 ${failed ? "text-red-300" : "text-zinc-400 hover:text-white"}`}
+    >
+      {state === "working" ? <Loader2 className="size-3 animate-spin" /> : <Undo2 className="size-3" />}
+      {failed ? "撤销失败" : "撤销"}
+    </button>
+  );
+}
 
 /** A knowledge_compute result's value and whether the server attested it (its details). */
 function ComputedValue({ details }: { details: unknown }) {
@@ -169,10 +212,11 @@ export function ToolCard({
         status === "error" ? "border-red-500/30 bg-red-500/5" : "border-white/10 bg-white/[0.03]"
       }`}
     >
+      <div className="flex items-center hover:bg-white/[0.04]">
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-white/[0.04]"
+        className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left"
       >
         <ChevronRight
           className={`size-3.5 shrink-0 text-zinc-500 transition-transform ${open ? "rotate-90" : ""}`}
@@ -189,6 +233,8 @@ export function ToolCard({
         {duration && <span className="shrink-0 text-xs text-zinc-500">{duration}</span>}
         <StatusIcon status={status} />
       </button>
+      {call.name === "memory_save" && status === "done" && <MemoryUndo details={result?.details ?? run?.result?.details} />}
+      </div>
 
       {open && (
         <div className="space-y-2 border-t border-white/10 px-3 py-2">

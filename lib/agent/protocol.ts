@@ -20,6 +20,7 @@ import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
 import type { ConceptInput, KnowledgeSettings, KnowledgeSummary } from "../knowledge/knowledge-config";
+import type { BrokenEntry, MemoryEntry, MemoryEntryInput, MemoryStatus, SessionSummary } from "../memory/memory-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -340,6 +341,7 @@ export type ClientMessage =
   | { type: "browser_gate"; requestId: string; agentId: string; op: "login" | "login_done" }
   | SessionRequest
   | TabRequest
+  | MemoryRequest
   | ReportRequest
   | TaskRequest
   | BoardRequest
@@ -527,6 +529,50 @@ export type SessionRequest =
 export type TabRequest =
   | { type: "open_tab"; requestId: string; agentId: string; sessionId?: string }
   | { type: "close_tab"; requestId: string; instanceId: string };
+
+/**
+ * An agent's memory, from the memory panel (lib/memory/, docs/multi-session-memory-design.md).
+ * `agentId` may be one of its tabs or instances: the memory is the agent's. Replies:
+ * `memory_list` → `MemoryOverview`; `memory_edit`, `memory_set_status`, `memory_pin`,
+ * `memory_undo`, `memory_restore_version` → `{ entry: MemoryEntry | null }`;
+ * `memory_history` → `{ versions: VersionInfo[] }`; `memory_read_version` → `{ text: string | null }`;
+ * `memory_export` → `{ markdown: string }`; the others `{}`. Every change sends
+ * `memory_changed` to every tab.
+ */
+export type MemoryRequest =
+  | { type: "memory_list"; requestId: string; agentId: string }
+  /** Add an entry (no `id`) or change one (`id` with the `revision` the panel shows). */
+  | { type: "memory_edit"; requestId: string; agentId: string; id?: string; revision?: number; entry: MemoryEntryInput }
+  /** Archive, restore, or confirm a pending entry. */
+  | { type: "memory_set_status"; requestId: string; agentId: string; id: string; status: MemoryStatus; revision?: number }
+  | { type: "memory_pin"; requestId: string; agentId: string; id: string; pinned: boolean }
+  /** Delete an entry for good. */
+  | { type: "memory_delete"; requestId: string; agentId: string; id: string }
+  /** Undo the change `commit` made to entry `id` (a tool card's 撤销), if it is still at `revision`. */
+  | { type: "memory_undo"; requestId: string; agentId: string; id: string; commit: string; revision: number }
+  | { type: "memory_history"; requestId: string; agentId: string; id?: string }
+  | { type: "memory_read_version"; requestId: string; agentId: string; id: string; commit: string }
+  | { type: "memory_restore_version"; requestId: string; agentId: string; id: string; commit: string }
+  | { type: "memory_export"; requestId: string; agentId: string }
+  /** Delete every entry, summary and version of the agent's memory. */
+  | { type: "memory_clear"; requestId: string; agentId: string };
+
+export const MEMORY_REQUEST_TYPES = [
+  "memory_list", "memory_edit", "memory_set_status", "memory_pin", "memory_delete", "memory_undo",
+  "memory_history", "memory_read_version", "memory_restore_version", "memory_export", "memory_clear",
+] as const satisfies readonly MemoryRequest["type"][];
+
+/** What the memory panel shows of an agent's memory. */
+export interface MemoryOverview {
+  enabled: boolean;
+  entries: MemoryEntry[];
+  broken: BrokenEntry[];
+  summaries: SessionSummary[];
+  /** How many active entries the agent's system prompt shows now (within its budget). */
+  shown: number;
+  /** Versions are kept (git is installed). */
+  versions: boolean;
+}
 
 export const SESSION_REQUEST_TYPES = [
   "list_sessions", "search_sessions", "open_session", "rename_session", "delete_session",
@@ -726,6 +772,8 @@ export type ServerMessage =
   | { type: "knowledge"; bases: KnowledgeSummary[]; identity: string | null; versions: boolean }
   /** Files changed in a knowledge base, so open knowledge pages refresh. */
   | { type: "knowledge_changed"; knowledgeId: string; paths: string[] }
+  /** An agent's memory changed (by the agent, the user or a dream), so open memory panels refresh. */
+  | { type: "memory_changed"; agentId: string }
   /** Every group's summary, sent on connect and whenever one changes. */
   | { type: "groups"; groups: GroupSummary[] }
   /** Every scheduled task's summary, sent on connect and whenever one changes. */

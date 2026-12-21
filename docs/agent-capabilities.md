@@ -53,6 +53,7 @@ npm run agent:test -- --json main      # 输出完整的 JSON 报告
 | | browser_navigate、browser_snapshot、browser_click、browser_type、browser_press、browser_select、browser_scroll、browser_screenshot、browser_tabs | agent 有的每个浏览器工具都真的执行：在测试副本自己的浏览器里打开测试服务的一个本机网页（127.0.0.1），读到口令和元素编号，点按钮后文字变化，输入、按键、选择后的值正确，能滚动、截图、列出标签页。输入只送到这个网页，不碰桌面的鼠标键盘 |
 | | knowledge_load、knowledge_search、knowledge_read | 在第一个挂载的知识库上真的调用：加载它、列出根目录、读第一个概念（结果里要有信任等级） |
 | | knowledge_compute | 只列出不运行（会真的查询计算指向的数据库） |
+| | memory_save、memory_search、session_search、session_read | 打开了记忆的 agent：在一份临时记忆里记下一个随机编号、搜到它；开一个新会话，提示词里的记忆有这个编号，`session_search` 找到、`session_read` 读到上一个会话。测试结束时临时记忆一起删除 |
 | | MCP 工具 | 列出数量，不调用（可能有副作用） |
 | 模型实测（可选） | 切换到 agent 的模型 | 新会话里换成 agent 自己的模型 |
 | | 模型回复 / 调用工具 / 完成任务 | 让模型在工作目录创建一个含随机口令的文件、读回并只回复口令；核对文件和回答。只读 agent 改为读一个文件、没有文件工具的只回复口令 |
@@ -164,10 +165,13 @@ Office 文档和 PDF（`capyspark/modules/documents.ts`，格式代码在 `lib/d
 
 - **知识库**（OKF 格式，`docs/okf-knowledge-design.md`）：在知识库页面新建、上传（Word、PowerPoint、Excel、PDF 转成参考资料）、编辑、校验；在 agent 或群组设置里挂载：一般只读，打开了工作区边界的 agent 可以“可维护”，用写文件和编辑工具改它（不能确认内容、改复核日期或计算证明，改动记在它名下、留版本；命令里仍然只读）。系统提示词只列出名称和说明，agent 用 `knowledge_load` 加载，`knowledge_search` 查找，`knowledge_read` 阅读；信任等级、状态、是否过期由服务器算好。`knowledge_compute` 运行计算证明（sqlite），服务器校验结果，工具卡片显示数值和“已证明/未证明”。知识库页面的“维护”可以让可维护的 agent 整理上传的资料，或建一个每周复核的定时任务；“关系图”画出概念之间的链接。
 
+- **记忆**（在 agent 设置里打开，默认关闭；`docs/multi-session-memory-design.md`）：agent 用 `memory_save` 记下以后用得着的东西（你的偏好、项目里的事实、经验、答应过的待办），新对话开始时带上其中最重要的一部分（有预算），其余用 `memory_search` 找；`session_search`、`session_read` 查找和阅读以前的对话，新对话的提示词里列出最近几次对话做了什么（每轮结束时由服务器记下，不调用模型）。不记密码和密钥；每次修改都有版本，工具卡片上可以「撤销」；聊天顶部的「记忆」里可以查看、新建、修改、置顶、归档、看历史版本、导出和清空。一个 agent 的所有标签页共用一份记忆；群组和定时任务里只读。
+
 ### 8. 多个 agent 一起工作
 
 - **自定义 agent**：从模板创建（桌面助手、网页研究员、开发者、只读顾问、空白），各有自己的对话、模型、审批模式、指令、工具、桌面、技能和工作区；可以复制、删除。
 - **并行和资源**：同时运行的 agent 数量按内存决定（2 GiB 机器 4 个），满了会先停最久没动的空闲 agent；空闲 10 或 30 分钟自动停止（内存充裕时最多保留到 40 分钟或 2 小时；可用内存不到 512 MiB 时立刻停止空闲的 agent），下次发消息接着之前的对话。
+- **并行会话**：一个 agent 可以同时开几个标签页，每个是一个独立的对话、同时工作（默认最多 4 个）；有其他标签页时，agent 能看到它们在做什么、改了哪些文件，并用 `session_send` 给另一个标签页留言。
 - **群组**：用户和几个 agent 在一个群里聊天；`@名称` 指定谁回答，否则主持人回答，或者每个成员轮流回答；成员之间可以互相 `@` 交接（每轮最多 6 次回答，`@` 链最多 4 层，可设每轮 token 或金额预算）；成员共享群工作区和 `NOTES.md`；「新话题」让每个成员重新开始；模板有「调研写作」「开发小组」「方案评审」。
 
 ## 测试结果（2026-11-22）

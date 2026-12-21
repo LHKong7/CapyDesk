@@ -133,6 +133,12 @@ export interface CapySparkConfig {
    * about them as each run starts. Changed with `configure` as tabs open and close.
    */
   parallelSessions?: boolean;
+  /**
+   * The agent's memory (capyspark/modules/memory.ts): its sections and tools,
+   * asked from the server. `writable`: memory_save and memory_forget too (not
+   * in a group or a scheduled task, which only read it).
+   */
+  memory?: { writable: boolean };
 }
 
 /** What `get_capabilities` reports: the tools the model is given and the skills it can load. */

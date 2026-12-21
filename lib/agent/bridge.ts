@@ -72,6 +72,7 @@ import { applyEvent, emptyTranscript, messageText, transcriptFromMessages } from
 import { findSession, listSessions, searchSessions, sessionTitle, setSessionTitle, titleOf, type SessionInfo, type SessionMatch } from "./session-list";
 import { HOME_WORKSPACE_ID, type LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
+import { isWebTool } from "../memory/memory-config";
 import type { RunUsage } from "../group/group-config";
 import { sandboxAvailable } from "../workspace/sandbox";
 import { AdmitCancelled } from "../system/memory";
@@ -102,8 +103,13 @@ interface BridgeOptions {
   /** Answers the agent's requests to the server: the shared desktop (its turn, screenshots, launches) and its group. */
   /** A server request from the agent; `signal` aborts when the agent withdraws it (host_cancel). */
   onServerRequest?: (request: ServerRequest, signal?: AbortSignal) => Promise<ServerReply>;
-  /** The agent stopped working (its run ended, or its process stopped): it gives up its desktop turn. */
-  onRunEnded?: () => void;
+  /**
+   * The agent stopped working (its run ended, or its process stopped): it gives
+   * up its desktop turn. `report`: CapySpark's report when a run settled.
+   */
+  onRunEnded?: (report?: RunReport) => void;
+  /** The conversation was compacted into this summary (docs/multi-session-memory-design.md, "压缩摘要"). */
+  onCompacted?: (summary: string) => void;
   /** Start the desktop this agent works on (null: it has none). Default: the shared desktop. */
   prepareDesktop?: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   /**
@@ -223,7 +229,10 @@ export class AgentBridge {
   private readonly admit?: () => Promise<void> | void;
   private readonly onChange?: () => void;
   private readonly onServerRequest?: BridgeOptions["onServerRequest"];
-  private readonly onRunEnded?: () => void;
+  private readonly onRunEnded?: (report?: RunReport) => void;
+  private readonly onCompacted?: (summary: string) => void;
+  /** Conversations (session ids) in which the agent used a tool that reads the web, since the server started. */
+  private readonly webSessions = new Set<string>();
   private readonly prepareDesktop: (profile: AgentProfile) => Promise<DesktopStatus | null>;
   private readonly launchWorkspaces?: (profile: AgentProfile) => LaunchWorkspace[];
   private readonly launchKnowledge?: (profile: AgentProfile) => LaunchKnowledge[];
@@ -309,6 +318,7 @@ export class AgentBridge {
     this.onChange = options.onChange;
     this.onServerRequest = options.onServerRequest;
     this.onRunEnded = options.onRunEnded;
+    this.onCompacted = options.onCompacted;
     this.prepareDesktop = options.prepareDesktop
       ?? ((profile) => (desktopMode(profile) === "none" ? Promise.resolve(null) : startDesktop({ stateDir: this.stateDir })));
     this.launchWorkspaces = options.launchWorkspaces;
@@ -1091,13 +1101,21 @@ export class AgentBridge {
       case "auto_retry_start":
         this.notify("warning", `模型请求失败，正在重试：${event.errorMessage}`);
         break;
+      case "tool_execution_start":
+        if (typeof event.toolName === "string" && isWebTool(event.toolName) && this.meta.sessionId) this.webSessions.add(this.meta.sessionId);
+        break;
+      case "compaction_end": {
+        const summary = (event.result as Json | undefined)?.summary;
+        if (typeof summary === "string" && summary.trim()) this.onCompacted?.(summary);
+        break;
+      }
     }
 
     if (uiEvent) this.broadcast({ type: "event", event: uiEvent });
     this.pruneReviews();
     if (type.startsWith("tool_execution_")) this.onChange?.(); // the agent list shows the current step
     if (type === "agent_settled") {
-      this.onRunEnded?.();
+      this.onRunEnded?.(event.report as RunReport | undefined);
       const stopReason = (event.report as RunReport | undefined)?.stopReason;
       if (stopReason === "max_turns") {
         const limit = this.profile.limits?.maxTurnsPerRun;
@@ -1125,6 +1143,11 @@ export class AgentBridge {
       if (text) return [...text].length > 80 ? `${[...text].slice(0, 80).join("")}…` : text;
     }
     return "";
+  }
+
+  /** Whether the agent used a tool that reads the web in this conversation (since the server started). */
+  readWeb(sessionId: string | undefined): boolean {
+    return Boolean(sessionId && this.webSessions.has(sessionId));
   }
 
   /** The latest run's changes as version snapshots, for "撤销这一轮的修改". */

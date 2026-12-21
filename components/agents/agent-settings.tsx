@@ -13,7 +13,9 @@ import {
   DOCUMENT_TOOLS,
   DEFAULT_AGENT_ID,
   DESKTOP_TOOLS,
+  MEMORY_TOOLS,
   PROFILE_LIMITS,
+  RECALL_TOOLS,
   SESSION_TOOLS,
   THINKING_LEVELS,
   type AgentProfile,
@@ -28,6 +30,7 @@ import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
+import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
 import { sudoDevicePublicKey } from "@/components/sudo-device-key";
 
 import { AgentAvatar } from "./agent-avatar";
@@ -46,6 +49,8 @@ const TOOL_GROUPS: { label: string; tools: readonly string[]; desktop?: boolean 
   { label: "浏览器", tools: BROWSER_TOOLS },
   // Offered only while the agent has several chat tabs open.
   { label: "并行会话", tools: SESSION_TOOLS },
+  // Offered only with memory on.
+  { label: "记忆", tools: [...MEMORY_TOOLS, ...RECALL_TOOLS] },
   { label: "桌面", tools: DESKTOP_TOOLS, desktop: true },
 ];
 
@@ -277,6 +282,11 @@ interface Draft {
   maxTurns: string;
   /** The usage budget's fields as typed; "" for no limit. */
   budget: Record<(typeof BUDGET_FIELDS)[number], string>;
+  memory: boolean;
+  /** The memory section's budget and the earlier conversations listed, as typed; "" for the default. */
+  memoryTokens: string;
+  memoryRecent: string;
+  memoryInGroups: boolean;
 }
 
 const BUDGET_LABELS: Record<(typeof BUDGET_FIELDS)[number], { label: string; placeholder: string; step: number }> = {
@@ -323,7 +333,30 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     mcpServers: profile.mcp?.servers ?? [],
     maxTurns: profile.limits?.maxTurnsPerRun ? String(profile.limits.maxTurnsPerRun) : "",
     budget: Object.fromEntries(BUDGET_FIELDS.map((field) => [field, profile.budget?.[field] ? String(profile.budget[field]) : ""])) as Draft["budget"],
+    memory: profile.memory?.enabled === true,
+    memoryTokens: profile.memory?.coreTokens !== undefined ? String(profile.memory.coreTokens) : "",
+    memoryRecent: profile.memory?.recentSessions !== undefined ? String(profile.memory.recentSessions) : "",
+    memoryInGroups: profile.memory?.inGroups !== false,
   };
+}
+
+/** The draft's memory setting; turned off, the other choices are kept for when it is on again. */
+function draftMemory(draft: Draft): AgentProfileInput["memory"] {
+  const tokens = draft.memoryTokens.trim();
+  const recent = draft.memoryRecent.trim();
+  const settings = {
+    enabled: draft.memory,
+    ...(tokens ? { coreTokens: Number(tokens) } : {}),
+    ...(recent ? { recentSessions: Number(recent) } : {}),
+    ...(draft.memoryInGroups ? {} : { inGroups: false }),
+  };
+  return settings.enabled || Object.keys(settings).length > 1 ? settings : undefined;
+}
+
+/** The profile's limits with the form's turn limit (others, such as maxSessions, kept). */
+function draftLimits(draft: Draft, base: AgentProfileInput): AgentProfileInput["limits"] {
+  const limits = { ...base.limits, maxTurnsPerRun: draft.maxTurns.trim() ? Number(draft.maxTurns) : undefined };
+  return Object.values(limits).some((value) => value !== undefined) ? limits : undefined;
 }
 
 function draftTools(draft: Draft): NonNullable<AgentProfileInput["tools"]> {
@@ -355,8 +388,9 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     allowedApps: draft.allowedApps.split(/[,，\s]+/).map((app) => app.trim()).filter(Boolean),
     browser: draft.browser === "harness" ? { mode: "harness" } : undefined,
     mcp: draft.mcpMode === "all" ? undefined : { servers: draft.mcpMode === "none" ? [] : draft.mcpServers },
-    limits: draft.maxTurns.trim() ? { maxTurnsPerRun: Number(draft.maxTurns) } : undefined,
+    limits: draftLimits(draft, base),
     budget: draftBudget(draft),
+    memory: draftMemory(draft),
   };
 }
 
@@ -761,6 +795,51 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
                 </div>
               );
             })}
+          </div>
+        )}
+      </Field>
+
+      <Field
+        label="记忆"
+        hint="打开后，agent 会把值得长期记住的东西（你的偏好、项目里的事实、经验教训、答应过的待办）记下来，以后的新对话都会带上；还能查找和阅读以前的对话。在聊天顶部的“记忆”里查看、修改和撤销。关掉后已有的记忆仍然保留。"
+      >
+        <Check checked={draft.memory} onChange={(on) => set("memory", on)} label="打开记忆" />
+        {draft.memory && (
+          <div className="mt-2 space-y-3 rounded-lg border border-white/10 px-3 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="block text-[11px] text-zinc-500">提示词里的记忆（tokens）</span>
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={draft.memoryTokens}
+                  min={0}
+                  max={MEMORY_LIMITS.coreTokens.max}
+                  step={100}
+                  placeholder={String(MEMORY_LIMITS.coreTokens.default)}
+                  onChange={(e) => set("memoryTokens", e.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-zinc-500">新对话里列出最近几次对话</span>
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={draft.memoryRecent}
+                  min={0}
+                  max={MEMORY_LIMITS.recentSessions.max}
+                  step={1}
+                  placeholder={String(MEMORY_LIMITS.recentSessions.default)}
+                  onChange={(e) => set("memoryRecent", e.target.value)}
+                />
+              </label>
+            </div>
+            <Check
+              checked={draft.memoryInGroups}
+              onChange={(on) => set("memoryInGroups", on)}
+              label="在群组里也用记忆"
+              hint="群组和定时任务里只读：agent 能查看和搜索记忆，但不会改动它。"
+            />
           </div>
         )}
       </Field>

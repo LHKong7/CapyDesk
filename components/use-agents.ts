@@ -19,7 +19,7 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { BoardRequest, KnowledgeRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, KnowledgeRequest, MemoryRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { BoardCard } from "@/lib/tasks/board-types";
@@ -45,7 +45,8 @@ export type RequestMessage =
   | TaskRequest
   | BoardRequest
   | WorkspaceRequest
-  | KnowledgeRequest;
+  | KnowledgeRequest
+  | MemoryRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
 export type LoginMessage = Extract<ServerMessage, { type: "provider_login_prompt" | "provider_login_prompt_closed" | "provider_login_event" }>;
@@ -108,6 +109,8 @@ export interface AgentsConnection {
   knowledgeIdentity: string | null;
   /** Counts changes per knowledge base, so open knowledge pages know to refresh. */
   knowledgeTicks: Record<string, number>;
+  /** Counts `memory_changed` by agent (its own id, never a tab's): an open memory panel reloads. */
+  memoryTicks: Record<string, number>;
   /** Every group's summary. */
   groups: GroupSummary[];
   /** Every scheduled task's summary. */
@@ -179,6 +182,7 @@ export function useAgents(): AgentsConnection {
   const [knowledge, setKnowledge] = useState<KnowledgeSummary[]>([]);
   const [knowledgeIdentity, setKnowledgeIdentity] = useState<string | null>(null);
   const [knowledgeTicks, setKnowledgeTicks] = useState<Record<string, number>>({});
+  const [memoryTicks, setMemoryTicks] = useState<Record<string, number>>({});
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [boardCards, setBoardCards] = useState<BoardCard[] | null>(null);
@@ -325,6 +329,9 @@ export function useAgents(): AgentsConnection {
             return;
           case "knowledge_changed":
             setKnowledgeTicks((ticks) => ({ ...ticks, [message.knowledgeId]: (ticks[message.knowledgeId] ?? 0) + 1 }));
+            return;
+          case "memory_changed":
+            setMemoryTicks((ticks) => ({ ...ticks, [message.agentId]: (ticks[message.agentId] ?? 0) + 1 }));
             return;
           case "groups":
             setGroups(message.groups);
@@ -540,6 +547,7 @@ export function useAgents(): AgentsConnection {
     knowledge,
     knowledgeIdentity,
     knowledgeTicks,
+    memoryTicks,
     groups,
     tasks,
     boardCards,
