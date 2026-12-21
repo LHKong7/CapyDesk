@@ -19,7 +19,7 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { BoardRequest, KnowledgeRequest, MemoryRequest, ProfileRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, DreamRequest, KnowledgeRequest, MemoryRequest, ProfileRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
 import type { UserProfileSummary } from "@/lib/profile/profile-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
@@ -48,6 +48,7 @@ export type RequestMessage =
   | WorkspaceRequest
   | KnowledgeRequest
   | MemoryRequest
+  | DreamRequest
   | ProfileRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */

@@ -131,7 +131,7 @@ function cronPreview(cron: string): { text: string; runs: Date[]; error?: string
 }
 
 /** Scheduled tasks: list, edit, run, and each task's runs with their reports. */
-export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, onOpenInstance, onClose }: {
+export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, onOpenInstance, onClose, prefill }: {
   tasks: TaskSummary[];
   /** The user's agents (not instances). */
   agents: AgentSummary[];
@@ -141,8 +141,22 @@ export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, 
   /** Show a task instance's chat ("查看过程"). */
   onOpenInstance: (instanceId: string) => void;
   onClose: () => void;
+  /** Open on a new task with these (a dream's suggestion). */
+  prefill?: { name: string; agentId: string; prompt: string; cron?: string };
 }) {
-  const [view, setView] = useState<View>({ kind: "list" });
+  const [view, setView] = useState<View>(() => prefill
+    ? {
+      kind: "edit",
+      taskId: null,
+      draft: {
+        ...draftOf(null, agents, workspaces),
+        name: prefill.name,
+        agentId: prefill.agentId,
+        prompt: prefill.prompt,
+        ...(prefill.cron ? { kind: "schedule" as const, cron: prefill.cron } : {}),
+      },
+    }
+    : { kind: "list" });
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);

@@ -62,6 +62,7 @@ export function ChatPanel({
   onCheckUndo,
   upload,
   tabs,
+  banner,
 }: {
   agent: AgentConnection;
   /** Attach files to messages: uploaded into the agent's working directory (absent: images only). */
@@ -82,6 +83,8 @@ export function ChatPanel({
   onOpenSessions?: () => void;
   /** The agent's chat tabs, under the header (components/chat/session-tabs.tsx). */
   tabs?: ReactNode;
+  /** A line under the header and tabs (the latest dream's wake report). */
+  banner?: ReactNode;
 }) {
   const { state, connected, connection, send } = agent;
   // Saving a key restarts the agent: "sent" until it goes to "starting", then
@@ -151,6 +154,7 @@ export function ChatPanel({
     <div className="flex h-full min-h-0 flex-col bg-zinc-950">
       <ChatHeader title={title} status={status} actions={actions} />
       {tabs}
+      {banner}
 
       {state && (
         <div className="flex items-center gap-3 border-b border-white/10 px-3 py-1.5 text-xs">

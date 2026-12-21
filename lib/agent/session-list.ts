@@ -279,3 +279,20 @@ export async function searchSessions(
   }
   return results;
 }
+
+/** When a session file's conversation started (its header's timestamp), or null. */
+export function sessionStarted(file: string): string | null {
+  try {
+    const handle = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(4096);
+      const read = fs.readSync(handle, buffer, 0, buffer.length, 0);
+      const header = JSON.parse(buffer.subarray(0, read).toString("utf8").split("\n")[0]) as { type?: string; timestamp?: unknown };
+      return header.type === "session" && typeof header.timestamp === "string" && !Number.isNaN(Date.parse(header.timestamp)) ? header.timestamp : null;
+    } finally {
+      fs.closeSync(handle);
+    }
+  } catch {
+    return null;
+  }
+}

@@ -138,9 +138,12 @@ export interface CapySparkConfig {
   /**
    * The agent's memory (capyspark/modules/memory.ts): its sections and tools,
    * asked from the server. `writable`: memory_save and memory_forget too (not
-   * in a group or a scheduled task, which only read it).
+   * in a group or a scheduled task, which only read it). `dream`: the dream
+   * instance's tidying run (lib/memory/dream.ts): memory_save cites the
+   * conversations it comes from, at most `changes` changes a run, and
+   * dream_suggest (capyspark/modules/dream.ts).
    */
-  memory?: { writable: boolean };
+  memory?: { writable: boolean; dream?: { changes: number } };
   /**
    * What the agent sees of the user profile (capyspark/modules/profile.ts):
    * `full` or `basic`; undefined (access `off`) gives no section and no tools.

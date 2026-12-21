@@ -26,6 +26,7 @@ import { activityModule, deniedNote } from "./modules/activity";
 import { browserModule } from "./modules/browser";
 import { groupModule, workspacesModule } from "./modules/context";
 import { desktopModule } from "./modules/desktop";
+import { dreamModule } from "./modules/dream";
 import { documentsModule } from "./modules/documents";
 import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
@@ -152,6 +153,7 @@ async function init(config: CapySparkConfig) {
     (context) => profileModule(context),
     (context) => groupModule(context),
     (context) => memoryModule(context),
+    (context) => dreamModule(context),
     // The agent's other chat tabs: the parallel_sessions section, sessions_list and session_send.
     (context) => sessionsModule(context),
     (context) => workspacesModule(context),

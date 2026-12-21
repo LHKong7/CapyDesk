@@ -542,9 +542,10 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 | `agents/<id>/tabs/<n>/` | 附加实例的 Agent 终端、`tmp/`、浏览器配置 |
 | `agents/<id>/memory/entries/<条目 id>.md` | 记忆条目 |
 | `agents/<id>/memory/sessions/<session id>.md` | 会话摘要（删除会话时一起进回收站） |
-| `agents/<id>/memory/dreams/<日期>-<序号>.md` | 醒来报告 |
+| `agents/<id>/memory/dreams/<日期>-<序号>.md` | 醒来报告（保留最近 60 份） |
+| `agents/<id>/memory/dreams/state.json` | 梦境的进度：每个会话回顾到的大小和修改时间、回顾了还没整理的会话 |
 | `agents/<id>/memory/history.git/` | 记忆的版本 |
-| `agents/<id>/dream/` | 梦境实例的会话（保留最近 30 次）、空的工作目录、`tmp/` |
+| `agents/<id>/dream/` | 梦境实例：设置文件 `agent.json`（模型、审批模式）、会话 `sessions/`（保留最近 30 次）、空的工作目录 `work/`、Agent 终端目录 |
 | `profile/files/profile.json`、`profile/files/entries/`、`profile/proposals.jsonl`、`profile/history.git/` | 用户资料 |
 | `usage/<YYYY-MM>.json` | 新来源 `dream` |
 
@@ -556,7 +557,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 | 1 并行会话（已实现） | 会话实例 `c-<n>-<id>`、`open_tab`/`close_tab`、标签页界面、历史会话忙时在新标签页打开、`limits.maxSessions`、收件箱和桌面标记的名称；`<parallel_sessions>`、`sessions_list`/`session_send` |
 | 2 记忆（已实现） | `MemoryStore`、记忆条目、版本、`memory_save`/`memory_forget`/`memory_search`、写入检查、`<agent_memory>` 与预算、轻摘要和压缩摘要、`<recent_sessions>`、`session_search`/`session_read`、BM25 索引、实例的读写规则、记忆面板、工具卡片的撤销 |
 | 3 用户资料（已实现） | `ProfileStore`、`profile` 模块（段落、`user_profile_read`、`user_profile_propose`）、权限、设置页面、待确认的提议、“移到用户资料”。不依赖阶段 2，可以先做 |
-| 4 梦境 | `ModelGateway.complete`、用量来源 `dream`、调度（cron、空闲、让路）、阶段一流水线、梦境实例和它的配置、写入规则、醒来报告和整次撤销、设置 |
+| 4 梦境（已实现） | `ModelGateway.complete`、用量来源 `dream`、调度（cron、空闲、让路）、阶段一流水线、梦境实例和它的配置、写入规则、醒来报告和整次撤销、设置 |
 | 5 子会话（以后） | `session_spawn`/`session_wait`、子标签页、预算拆分 |
 
 ## 需要先验证
@@ -597,14 +598,27 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - **“移到用户资料”**：记忆面板里正在用的偏好、事实、经验（不含待办）可以移；经验移过去算偏好，默认常驻。等于用户新建一条资料，版本说明是“从 <agent> 的记忆移来：标题”，原记忆条目归档。
 - **界面**：智能体栏和切换菜单里有“用户资料”（待确认数的角标）；有待确认的提议时，聊天顶部和群组的审批收件箱旁有一个按钮直接打开“待确认”。资料页有基本信息、条目、待确认（含已处理的）、版本四页和导出；基本信息页显示知识库的用户标识并链接过去。agent 设置里的“用户资料”一节选权限，写明内容会发给模型服务商。
 
+阶段 4 实现时和上文不同或补充的地方：
+
+- **跳过一晚的时间**：不是“天亮前”，而是计划时间之后 4 小时（`DREAM_LIMITS.windowHours`）；这期间每 30 分钟再看一次，等待的原因（agent 在忙、刚用过、机器没有空闲名额、预算用完）显示在梦境页上。服务器启动后第一次梦境是下一个计划时间，错过的不补做。
+- **一台机器同时只做一个梦**：几个 agent 同一时间到点时依次做，每分钟看一次。梦境不为自己停掉别的 agent：只在有空闲的运行名额（不占最后一个）并且内存够再开一个进程时才开始；别的 agent 需要名额或内存紧张时先停梦境（`yieldDreams`），停下的部分下次接着做。
+- **进度不只靠 `dreamed_through`**：`memory/dreams/state.json` 还记着每个会话回顾时的大小和修改时间（没变的不再看）和“回顾了但还没整理”的会话（整理被打断时下次一起整理）。第一次梦境只看最近 30 天的会话。手动“现在整理”在没有新内容时直接告诉用户，不写报告。
+- **阶段一的提示词是梦境自己的**（`lib/memory/dream-prompt.ts`），没有用 pi 的 `UPDATE_SUMMARIZATION_PROMPT`：会话内容按 `conversationTurns` 投影（每轮带时间），只取 `dreamed_through` 之后的部分；长的按约 24000 字符分段，最多取最后 8 段，每段一次调用，摘要依次更新；小节是目标、结果、用户的偏好和纠正（引用用户原话）、事实和经验、未完成。摘要最多 6000 字符。会话里用过网页工具的记为 `web`。调用走网关管理通道的 `llm.complete`（`ModelGateway.complete`，每次最多 5 分钟，可取消）。
+- **群和任务会话的梦境摘要只给梦境用**：私聊的 `<recent_sessions>` 和 `session_search` 只看私聊（`private`、`web`）的摘要；梦境的 `session_search`、`session_read` 能找到 agent 的群、任务会话。
+- **多了一个工具 `dream_suggest`**（`capyspark/modules/dream.ts`，只在梦境实例里）：把“可以建一个定时任务”“可以存成技能”的建议写进醒来报告（每次最多 5 条）；报告里点“设置任务”“创建技能”打开对应的对话框并填好。
+- **写入规则的细节**：每次 `memory_save` 都要引用回顾过或找到的会话（`sessions`），不认识的会话拒绝；梦境不置顶；用户自己写或改过的条目梦境不能改也不能归档（可以另存一条新的，等用户确认）；改一条本来待确认的条目，它仍然待确认；改一条正在用的条目而依据来自群、任务或网页，它也变成待确认（条目只有一份）。归档（`memory_forget`）在 `review` 模式下也直接生效：待确认表示“确认后才会用到”，而归档的条目本来就不用；醒来报告里可以撤销。整理时最多改 40 处（`memory_save`、`memory_forget` 合计），最多 40 轮、15 分钟。
+- **整次一个版本，撤销是新版本**：整理期间记忆的改动先不提交，结束时作为一个版本（作者“梦境”）。撤销（整次或一处）把条目写回梦境之前的内容作为新修订（梦境新增的就删除），是用户的一个版本“撤销梦境 <报告>：…”；梦境之后又改过的条目跳过，告诉用户是哪些。
+- **向用户资料的提议**：来源可信度取这次回顾的会话里最低的（有群、任务或网页会话就不是 `private`），报告里记下每条提议的结果（待确认、并入已有的提议、资料里已有……）。
+- **设置和界面**：“现在整理”、上次梦境的结果放在记忆面板的“梦境”页（不在设置里）：显示进行中的阶段和进度（可停止）、下次时间和在等什么、每份报告（改动的前后对比、每处或整次撤销、提议、建议、回顾的会话、用量）。打开“梦境”页或点聊天顶部提示条的“×”算看过，提示条就不再出现。设置里的范围：空闲 0–1440 分钟，每次上限 token 1000–1 亿、费用 0–1000 美元；关掉记忆时梦境一起关，其他选项保留。
+
 ## 测试
 
 - `scripts/test-agent-sessions.ts`（`test:agents`）：会话实例的创建、会话锁、`tabs.json` 和服务器重启后的恢复、上限、关闭标签页、独占桌面的租约、`sessions_context`/`session_send`、`parallelSessions` 的同步。
 - `scripts/test-capyspark-sessions.ts`（`test:capyspark`）：`sessions` 模块的段落、工具、每轮上限、只在有兄弟会话时请求服务器。
 - `scripts/test-agent-memory.ts`（`test:agents`）：`MemoryStore`（格式、并发修订、密钥检查、查重、归档）、常驻段落的排序和预算、BM25（含中文）、轻摘要、实例的读写规则。
 - `scripts/test-agent-user-profile.ts`（`test:agents`）：`ProfileStore`、各权限生成的段落、按需读取的审批（各审批模式、无人值守）、提议的去重、合并和已拒绝内容的抑制、版本。
-- `scripts/test-agent-dreaming.ts`（`test:agents`）：调度（cron、空闲、推迟、让路、跳过）、阶段一的增量和中断续做、梦境实例只有规定的工具、写入规则（`trust` 和 `apply`）、醒来报告和整次撤销、预算。
+- `scripts/test-agent-dreaming.ts`（`test:agents`）：设置的校验、调度（cron、空闲、推迟、让路、跳过）、阶段一的增量和中断续做、网页会话、梦境实例只有规定的工具、写入规则（`trust` 和 `apply`、用户写的条目）、醒来报告和整次或单处撤销、预算；最后经真实的模型网关和梦境实例、用 `scripts/mock-llm.mjs` 做一次完整的梦（含面板的请求和用量来源）。
 - `scripts/test-capyspark-profile.ts`（`test:capyspark`）：`profile` 模块的段落、两个工具、按需读取的审批卡片（允许一次、本次会话都允许、拒绝）和每轮上限，经一个假的 host。
-- `scripts/test-capyspark-memory.ts`（`test:capyspark`）：`memory`、`sessions` 模块的段落和工具，经一个假的 host；`pi-parity.test.ts` 不受影响（只加模块，不改 `loop.ts` 和 `session.ts` 的行为）。
+- `scripts/test-capyspark-memory.ts`（`test:capyspark`）：`memory`、`sessions` 模块的段落和工具、梦境模式（`sessions` 必填、不置顶、没有 `<recent_sessions>`、每次 40 处）和 `dream_suggest`，经一个假的 host；`pi-parity.test.ts` 不受影响（只加模块，不改 `loop.ts` 和 `session.ts` 的行为）。
 - agent 测试（测试对话框）：脚本模型调用记忆、会话和资料工具各一次，检查在一个会话里记下的内容出现在新会话的提示词里。
-- `scripts/mock-llm.mjs`：能回答梦境摘要请求（固定格式），也能在梦境实例里按 `PLAN:` 调用记忆工具，这样端到端测试不需要真实模型。
+- `scripts/mock-llm.mjs`：能回答梦境摘要请求（固定格式，偏好一节引用用户说“记住、喜欢、不要……”的原话），在梦境实例里把这些偏好各存一条并引用会话（摘要里引用的 `PLAN:` 仍然优先），这样端到端测试不需要真实模型。

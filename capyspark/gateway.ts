@@ -321,8 +321,38 @@ async function mcpLogin(record: Json) {
   }
 }
 
+/** The server's own model calls (dreams' summaries), cancelled with llm.cancel by `callId`. */
+const adminCalls = new Map<string, AbortController>();
+
+/**
+ * One model call for the server: the whole reply, usage included (the server
+ * records it). An error or abort the provider reports comes back as the
+ * message's `stopReason`, as for CapySpark.
+ */
+async function adminComplete(record: Json) {
+  const ref = (record.model ?? {}) as { provider?: string; id?: string };
+  const model = runtime.getModel(String(ref.provider), String(ref.id));
+  if (!model) throw new Error(`Model ${ref.provider}/${ref.id} is not available.`);
+  const callId = String(record.callId ?? record.id);
+  const controller = new AbortController();
+  adminCalls.get(callId)?.abort();
+  adminCalls.set(callId, controller);
+  try {
+    const stream = runtime.streamSimple(model, record.context as Context, requestOptions((record.options ?? {}) as Json, controller.signal));
+    const message = await stream.result();
+    return { message, provider: model.provider, model: model.id };
+  } finally {
+    if (adminCalls.get(callId) === controller) adminCalls.delete(callId);
+  }
+}
+
 async function adminRequest(record: Json): Promise<unknown> {
   switch (record.type) {
+    case "llm.complete":
+      return adminComplete(record);
+    case "llm.cancel":
+      adminCalls.get(String(record.callId))?.abort();
+      return {};
     case "register_token":
       tokens.set(String(record.token), {
         agentId: String(record.agentId),

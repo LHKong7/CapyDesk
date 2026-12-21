@@ -144,6 +144,8 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
       return { label: "读取用户资料", summary: str(args.entry, 60) };
     case "user_profile_propose":
       return { label: args.replaces ? "提议修改用户资料" : "提议加入用户资料", summary: str(args.title || args.text, 60) };
+    case "dream_suggest":
+      return { label: args.kind === "skill" ? "建议创建技能" : "建议定时任务", summary: str(args.title, 60) };
     default:
       return { label: name, summary: str(args, 60) };
   }

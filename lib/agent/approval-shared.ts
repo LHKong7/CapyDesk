@@ -139,6 +139,8 @@ export type MemoryRequest =
   | {
       op: "memory_save"; session: string; id?: string; revision?: number; kind: string; title: string; body: string;
       pinned?: boolean; scope?: string; expires?: string | null; web?: boolean;
+      /** A dream: the conversations it comes from. */
+      sessions?: string[];
     }
   /** Archive an entry. */
   | { op: "memory_forget"; session: string; id: string; revision?: number; reason?: string }
@@ -176,7 +178,16 @@ export type ProfileReply =
   | { ok: true; approval: { id: string; title: string } }
   | KnowledgeToolReply;
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest | MemoryRequest | ProfileRequest;
+/**
+ * A dream's suggestion for the wake report (capyspark/modules/dream.ts;
+ * docs/multi-session-memory-design.md, part 5): a scheduled task or a skill
+ * the user could set up. Nothing is set up.
+ */
+export type DreamToolRequest = {
+  op: "dream_suggest"; session: string; kind: "task" | "skill"; title: string; reason: string; prompt?: string; schedule?: string;
+};
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest | MemoryRequest | ProfileRequest | DreamToolRequest;
 export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply | MemoryReply | ProfileReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */

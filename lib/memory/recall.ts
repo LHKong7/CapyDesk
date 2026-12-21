@@ -9,7 +9,7 @@ import { stat } from "node:fs/promises";
 import type { RunStopReason } from "../agent/capyspark-protocol";
 import { searchSessions } from "../agent/session-list";
 import { conversationTurns } from "../report/build";
-import type { SessionOutcome, SessionSummary } from "./memory-config";
+import type { MemoryTrust, SessionOutcome, SessionSummary } from "./memory-config";
 import { summaryText } from "./prompt";
 import type { MemoryStore } from "./store";
 
@@ -142,7 +142,15 @@ export async function readConversation(file: string, title: string, request: Rea
 /** session_search: summaries that match, then sessions that contain the words verbatim. */
 export async function searchConversations(
   query: string,
-  sources: { store?: MemoryStore; memoryDir?: string; sessionDir: string; except?: string },
+  sources: {
+    store?: MemoryStore;
+    memoryDir?: string;
+    /** Summaries of these sources only (a chat's own: CHAT_TRUSTS). */
+    trusts?: readonly MemoryTrust[];
+    /** Where the conversations are (a dream also looks in the agent's groups and tasks). */
+    sessionDirs: string[];
+    except?: string;
+  },
   limit = 8,
 ): Promise<string> {
   const needle = query.trim();
@@ -150,15 +158,19 @@ export async function searchConversations(
   const lines: string[] = [];
   const listed = new Set<string>();
   if (sources.store && sources.memoryDir) {
-    for (const summary of sources.store.searchSummaries(sources.memoryDir, needle, limit)) {
+    for (const summary of sources.store.searchSummaries(sources.memoryDir, needle, limit, sources.trusts)) {
       if (summary.session === sources.except) continue;
       listed.add(summary.session);
       lines.push(summaryText(summary, 400));
     }
   }
-  try {
-    await stat(sources.sessionDir);
-    const matches = await searchSessions(sources.sessionDir, needle, { maxSessions: limit, hitsPerSession: 2 });
+  for (const sessionDir of sources.sessionDirs) {
+    try {
+      await stat(sessionDir);
+    } catch {
+      continue; // no sessions yet
+    }
+    const matches = await searchSessions(sessionDir, needle, { maxSessions: limit, hitsPerSession: 2 });
     for (const match of matches) {
       if (match.sessionId === sources.except || lines.length >= limit * 2) continue;
       const hits = match.hits.map((hit) => `    ${hit.role === "user" ? "user" : hit.role === "assistant" ? "you" : "message"}: ${hit.snippet}`);
@@ -168,8 +180,6 @@ export async function searchConversations(
         lines.push(`- ${new Date(match.updatedAt).toISOString().slice(0, 10)} ${JSON.stringify(match.title)} (session ${match.sessionId}), verbatim:`, ...hits);
       }
     }
-  } catch {
-    /* no sessions yet */
   }
   if (!lines.length) return `No earlier conversation mentions ${JSON.stringify(needle)}.`;
   return [`Earlier conversations matching ${JSON.stringify(needle)} (read one with session_read):`, ...lines].join("\n");

@@ -19,6 +19,15 @@ export type { LoginEvent, LoginPrompt, ProviderInfo };
 
 type Json = Record<string, unknown>;
 
+/** A model's reply as the gateway returns it (pi-ai's AssistantMessage, the parts the server reads). */
+export interface CompletedMessage {
+  role: "assistant";
+  content: { type: string; text?: string }[];
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: { total: number } };
+  stopReason: string;
+  errorMessage?: string;
+}
+
 export interface LoginHandlers {
   prompt: (promptId: string, prompt: LoginPrompt) => void;
   event: (event: LoginEvent) => void;
@@ -286,6 +295,43 @@ export class ModelGateway {
   async transcribe(request: { provider: string; model: string; language: VoiceLanguage; data: string }): Promise<string> {
     const { text } = await this.request<{ text: string }>({ type: "voice.transcribe", ...request }, 150_000);
     return text;
+  }
+
+  /**
+   * One model call for the server (a dream's summaries): the reply message,
+   * whose usage the caller records. `signal` cancels it. Throws when the
+   * provider reports an error, or on abort.
+   */
+  async complete(request: {
+    model: { provider: string; id: string };
+    context: { systemPrompt?: string; messages: Json[] };
+    options?: { maxTokens?: number; reasoning?: string; temperature?: number };
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  }): Promise<{ message: CompletedMessage; provider: string; model: string }> {
+    if (request.signal?.aborted) throw new Error("aborted");
+    const callId = randomBytes(9).toString("base64url");
+    const cancel = () => {
+      if (this.child?.alive) this.child.send({ type: "llm.cancel", callId }).catch(() => {});
+    };
+    request.signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const result = await this.request<{ message: CompletedMessage; provider: string; model: string }>({
+        type: "llm.complete",
+        callId,
+        model: request.model,
+        context: request.context as Json,
+        options: request.options ?? {},
+      }, request.timeoutMs ?? 5 * 60_000);
+      if (request.signal?.aborted || result.message.stopReason === "aborted") throw new Error("aborted");
+      if (result.message.stopReason === "error") throw new Error(result.message.errorMessage ?? "The model request failed.");
+      return result;
+    } catch (error) {
+      if ((error as Error).message.includes("in time")) cancel();
+      throw error;
+    } finally {
+      request.signal?.removeEventListener("abort", cancel);
+    }
   }
 
   async logout(providerId: string): Promise<ProviderInfo[]> {

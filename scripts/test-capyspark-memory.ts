@@ -132,3 +132,48 @@ test("recall tools: session_search and session_read", async () => {
   await run(named(tools, "session_read"), { session: " abc ", turn: 3, from: "start" });
   assert.deepEqual(requests.at(-1), { op: "session_read", session: ctx.session.id, target: "abc", turn: 3, from: "start" });
 });
+
+test("a dream's tidying run: saves cite conversations and never pin, no earlier-conversations list, more changes a run", async () => {
+  const { context: ctx, requests } = context((request) => {
+    if (request.op === "memory_context") return memoryReply("…", "- recent", { "m-aaaaaa": 2 });
+    if (request.op === "memory_save") return { ok: true, text: "Saved" };
+    return null;
+  });
+  (ctx.config as { memory: unknown }).memory = { writable: true, dream: { changes: 12 } };
+  const mod = memoryModule(ctx)!;
+  const save = named(mod.tools!(), "memory_save");
+  const schema = save.parameters as { required: string[]; properties: Record<string, unknown> };
+  assert.deepEqual(schema.required, ["kind", "title", "text", "sessions"]);
+  assert.ok(schema.properties.sessions && !schema.properties.pinned);
+  assert.match(save.description, /Cite the conversations/);
+  // The run starts with the memory; earlier conversations come in its first message instead.
+  assert.deepEqual(await mod.promptSections!(), { agent_memory: "…", recent_sessions: null });
+  mod.beforeRun?.();
+  await run(save, { id: "m-aaaaaa", kind: "fact", title: "t", text: "x", pinned: true, sessions: ["s1", 3, "s2"] });
+  assert.deepEqual(requests.at(-1), { op: "memory_save", session: ctx.session.id, id: "m-aaaaaa", revision: 2, kind: "fact", title: "t", body: "x", pinned: true, sessions: ["s1", "s2"] });
+  for (let i = 1; i < 12; i++) await run(save, { kind: "fact", title: `n${i}`, text: "x", sessions: ["s1"] });
+  await assert.rejects(run(save, { kind: "fact", title: "one too many", text: "x", sessions: ["s1"] }), /already changed memory 12 times/);
+});
+
+test("dream_suggest: only in a dream; a task or a skill for the wake report, at most five a run", async () => {
+  const { dreamModule, SUGGESTIONS_PER_RUN } = await import("../capyspark/modules/dream");
+  const plain = context(() => null);
+  assert.equal(dreamModule(plain.context), null);
+  const { context: ctx, requests } = context((request) => (String(request.op) === "dream_suggest" ? ({ ok: true, text: "Suggested" } as unknown as MemoryReply) : null));
+  (ctx.config as { memory: unknown }).memory = { writable: true, dream: { changes: 40 } };
+  const mod = dreamModule(ctx)!;
+  const [suggest] = mod.tools!();
+  assert.equal(suggest.name, "dream_suggest");
+  assert.equal(suggest.approval, "never");
+  await assert.rejects(run(suggest, { kind: "agent", title: "x", reason: "y" }), /kind must be task or skill/);
+  await assert.rejects(run(suggest, { kind: "task", title: " ", reason: "y" }), /title and a reason/);
+  mod.beforeRun?.();
+  assert.equal(textOf(await run(suggest, { kind: "task", title: " 周报 ", reason: "每周一都要", prompt: "写周报", schedule: "0 9 * * 1" })), "Suggested");
+  assert.deepEqual(requests.at(-1), { op: "dream_suggest", session: ctx.session.id, kind: "task", title: "周报", reason: "每周一都要", prompt: "写周报", schedule: "0 9 * * 1" });
+  for (let i = 1; i < SUGGESTIONS_PER_RUN; i++) await run(suggest, { kind: "skill", title: `s${i}`, reason: "r" });
+  await assert.rejects(run(suggest, { kind: "skill", title: "one more", reason: "r" }), /At most 5 suggestions/);
+  // A refusal from the server is the tool's error.
+  const refused = context(() => ({ ok: false, error: "\"x\" is not a five-field cron schedule." }));
+  (refused.context.config as { memory: unknown }).memory = { writable: true, dream: { changes: 40 } };
+  await assert.rejects(run(dreamModule(refused.context)!.tools!()[0], { kind: "task", title: "t", reason: "r", schedule: "x" }), /cron/);
+});

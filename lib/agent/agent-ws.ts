@@ -144,6 +144,28 @@ export function parseClientMessage(raw: string): ClientMessage | null {
           return id && commit ? { type: data.type, ...base, id, commit } : null;
       }
     }
+    case "dream_list":
+    case "dream_now":
+    case "dream_stop":
+    case "dream_undo":
+    case "dream_seen": {
+      if (!isRequestId(data.requestId) || !isTarget(data.agentId)) return null;
+      const base = { requestId: data.requestId as string, agentId: data.agentId };
+      const reportId = typeof data.reportId === "string" && /^\d{4}-\d{2}-\d{2}-\d{1,3}$/.test(data.reportId) ? data.reportId : null;
+      switch (data.type) {
+        case "dream_undo": {
+          if (!reportId) return null;
+          if (data.ids === undefined) return { type: "dream_undo", ...base, reportId };
+          return Array.isArray(data.ids) && data.ids.length <= 200 && data.ids.every(isMemoryId)
+            ? { type: "dream_undo", ...base, reportId, ids: data.ids as string[] }
+            : null;
+        }
+        case "dream_seen":
+          return reportId ? { type: "dream_seen", ...base, reportId } : null;
+        default:
+          return { type: data.type, ...base };
+      }
+    }
     case "profile_get":
     case "profile_set_basics":
     case "profile_edit_entry":

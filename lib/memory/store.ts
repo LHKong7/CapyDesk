@@ -5,6 +5,7 @@
  *   agents/<id>/memory/entries/<entry id>.md     the agent's notes (mode 600)
  *   agents/<id>/memory/sessions/<session id>.md  what each conversation did
  *   agents/<id>/memory/history.git               versions of the entries
+ *   agents/<id>/memory/dreams/<id>.md            wake reports (and state.json)
  *
  * Every write goes through here, in order (one queue per memory), so the
  * agent's tabs, the memory panel and later the dreams never overwrite each
@@ -18,10 +19,13 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { versionsAvailable, WorkspaceVersions, type VersionInfo, type VersionScope } from "../workspace/versions";
-import { parseEntry, parseSummary, serializeEntry, serializeSummary } from "./format";
+import { parseDreamReport, parseEntry, parseSummary, serializeDreamReport, serializeEntry, serializeSummary } from "./format";
 import {
+  CHAT_TRUSTS,
+  DREAM_LIMITS,
   MEMORY_LIMITS,
   type BrokenEntry,
+  type DreamReport,
   type MemoryAuthor,
   type MemoryEntry,
   type MemoryEntryInput,
@@ -62,6 +66,8 @@ export interface ChangeMeta {
   author: string;
   /** The session it was said in. */
   session?: string;
+  /** More sessions it comes from (a dream cites the conversations it read). */
+  sessions?: string[];
   trust?: MemoryTrust;
 }
 
@@ -82,8 +88,11 @@ export interface SearchOptions {
   all?: boolean;
   /** Only entries that apply with these workspaces (agent-wide ones always do). */
   workspaces?: readonly string[];
-  summaries?: boolean;
+  /** Summaries too: all of them, or those of these sources (a chat's: CHAT_TRUSTS). */
+  summaries?: boolean | readonly MemoryTrust[];
   limit?: number;
+  /** Count the entries found as used (default true; a dream's looking doesn't). */
+  markUsed?: boolean;
 }
 
 export interface SearchResult {
@@ -92,6 +101,14 @@ export interface SearchResult {
 }
 
 const DUPLICATE = 0.5;
+const REPORT_ID = /^\d{4}-\d{2}-\d{2}-\d{1,3}$/;
+const REPORT_FILE = /^\d{4}-\d{2}-\d{2}-\d{1,3}\.md$/;
+
+/** `dreams/state.json`: each reviewed conversation's file as it was (size, mtime), and those reviewed but not yet tidied. */
+export interface DreamProgress {
+  reviewed: Record<string, { size: number; mtime: number }>;
+  untidied: string[];
+}
 const ENTRY_FILE = /^(m-[a-z0-9]{6})\.md$/;
 const SUMMARY_FILE = /^([0-9a-f-]{36})\.md$/;
 
@@ -113,6 +130,8 @@ export class MemoryStore {
   private readonly log: (message: string) => void;
   private readonly now: () => number;
   private readonly useVersions: boolean;
+  /** Memories whose changes go into one version at the end (a dream): the entries changed meanwhile. */
+  private readonly batches = new Map<string, Set<string>>();
 
   constructor(options: { log?: (message: string) => void; now?: () => number; versions?: boolean } = {}) {
     this.log = options.log ?? (() => {});
@@ -299,21 +318,23 @@ export class MemoryStore {
     const accept = (entry: MemoryEntry) => (options.all !== false || entry.status === "active")
       && (!options.kinds?.length || options.kinds.includes(entry.kind))
       && (!options.workspaces || entry.scope === "agent" || options.workspaces.includes(entry.scope.slice("workspace:".length)));
+    const summaryWanted = (summary: SessionSummary | undefined) => Boolean(summary) && (options.summaries === true
+      || (Array.isArray(options.summaries) && options.summaries.includes(summary!.trust)));
     let entries: MemoryEntry[];
     let summaries: SessionSummary[] = [];
     if (query.trim()) {
       const hits = memory.index.search(query, {
         limit: limit * 3,
-        filter: (id) => (id.startsWith("e:") ? accept(memory.entries.get(id.slice(2))!.value) : options.summaries === true),
+        filter: (id) => (id.startsWith("e:") ? accept(memory.entries.get(id.slice(2))!.value) : summaryWanted(memory.summaries.get(id.slice(2))?.value)),
       });
       entries = hits.filter((hit) => hit.id.startsWith("e:")).map((hit) => memory.entries.get(hit.id.slice(2))!.value).slice(0, limit);
       summaries = hits.filter((hit) => hit.id.startsWith("s:")).map((hit) => memory.summaries.get(hit.id.slice(2))!.value).slice(0, limit);
     } else {
       entries = [...memory.entries.values()].map((cached) => cached.value).filter(accept)
         .sort((a, b) => lastActive(b) - lastActive(a)).slice(0, limit);
-      if (options.summaries) summaries = this.recentSummaries(dir, { limit });
+      if (options.summaries) summaries = this.recentSummaries(dir, { limit, ...(Array.isArray(options.summaries) ? { trusts: options.summaries } : {}) });
     }
-    if (entries.length) void this.markUsed(dir, entries.map((entry) => entry.id));
+    if (entries.length && options.markUsed !== false) void this.markUsed(dir, entries.map((entry) => entry.id));
     return { entries, summaries };
   }
 
@@ -357,6 +378,12 @@ export class MemoryStore {
   private async commit(dir: string, ids: string[], author: string, message: string, kind: "user" | "run" = "run"): Promise<string | undefined> {
     const scope = this.scope(dir);
     if (!scope) return undefined;
+    // A dream's changes become one version when it ends (`endBatch`); the user's own changes meanwhile are versions of their own.
+    const batch = this.batches.get(dir);
+    if (batch && kind === "run") {
+      for (const id of ids) batch.add(id);
+      return undefined;
+    }
     try {
       const version = await this.versions.snapshot(scope, ids.map((id) => `${id}.md`), { author, message, kind });
       return version?.commit;
@@ -391,13 +418,13 @@ export class MemoryStore {
           `Entry ${existing.id} changed since you read it (revision ${existing.revision} now, you read ${input.revision}). Read it again with memory_search, then make your change.`,
         );
       }
-      if (existing && meta.by === "agent" && input.revision === undefined) {
+      if (existing && meta.by !== "user" && input.revision === undefined) {
         throw new MemoryError("修改需要版本号。", `Give the revision you read (memory_search shows it) to change entry ${existing.id}.`);
       }
       await this.ensureHistory(dir);
       const archived: MemoryEntry[] = [];
       if (!existing) archived.push(...this.makeRoom(dir, now));
-      const sessions = [...new Set([...(existing?.source.sessions ?? []), ...(meta.session ? [meta.session] : [])])].slice(-20);
+      const sessions = [...new Set([...(existing?.source.sessions ?? []), ...(meta.session ? [meta.session] : []), ...(meta.sessions ?? [])])].slice(-20);
       // The user's own edit vouches for the entry; otherwise the least trusted source counts.
       const trust: MemoryTrust = meta.by === "user" ? "private"
         : [meta.trust, existing?.source.trust].find((value) => value && value !== "private") ?? "private";
@@ -559,24 +586,154 @@ export class MemoryStore {
   }
 
   /** Summaries, newest first. */
-  recentSummaries(dir: string, { limit = 5, except, trusts }: { limit?: number; except?: string; trusts?: MemoryTrust[] } = {}): SessionSummary[] {
+  recentSummaries(dir: string, { limit = 5, except, trusts }: { limit?: number; except?: string; trusts?: readonly MemoryTrust[] } = {}): SessionSummary[] {
     return [...this.load(dir).summaries.values()].map((cached) => cached.value)
       .filter((summary) => summary.session !== except && (!trusts || trusts.includes(summary.trust)))
       .sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated))
       .slice(0, limit);
   }
 
-  /** Summaries matching the query, best first. */
-  searchSummaries(dir: string, query: string, limit = 8): SessionSummary[] {
+  /** Summaries matching the query, best first (of these sources only, when given). */
+  searchSummaries(dir: string, query: string, limit = 8, trusts?: readonly MemoryTrust[]): SessionSummary[] {
     const memory = this.load(dir);
-    return memory.index.search(query, { limit, filter: (id) => id.startsWith("s:") })
-      .map((hit) => memory.summaries.get(hit.id.slice(2))!.value);
+    return memory.index.search(query, {
+      limit,
+      filter: (id) => id.startsWith("s:") && (!trusts || trusts.includes(memory.summaries.get(id.slice(2))!.value.trust)),
+    }).map((hit) => memory.summaries.get(hit.id.slice(2))!.value);
   }
 
-  /** The `<recent_sessions>` section. */
+  /** The `<recent_sessions>` section: the agent's own chats (a group's or a task's summaries are for its dreams). */
   recentSection(dir: string, limit: number, except?: string): string | null {
     if (limit <= 0) return null;
-    return recentSessionsSection(this.recentSummaries(dir, { limit, except }));
+    return recentSessionsSection(this.recentSummaries(dir, { limit, except, trusts: CHAT_TRUSTS }));
+  }
+
+  // --- dreams (docs/multi-session-memory-design.md, part 5) ---------------------------
+
+  static dreamsDir(dir: string) {
+    return path.join(dir, "dreams");
+  }
+
+  /** From now until `endBatch`, the agent-side changes of this memory are kept for one version. */
+  beginBatch(dir: string) {
+    if (!this.batches.has(dir)) this.batches.set(dir, new Set());
+  }
+
+  /** One version of everything changed since `beginBatch` (undefined: nothing changed, or no git). */
+  endBatch(dir: string, author: string, message: string): Promise<string | undefined> {
+    return this.serial(dir, async () => {
+      const ids = this.batches.get(dir);
+      this.batches.delete(dir);
+      if (!ids?.size) return undefined;
+      return this.commit(dir, [...ids], author, message, "run");
+    });
+  }
+
+  /** What the dreams keep between runs (`dreams/state.json`): the conversations reviewed, and which wait to be tidied. */
+  dreamState(dir: string): DreamProgress {
+    try {
+      const value = JSON.parse(fs.readFileSync(path.join(MemoryStore.dreamsDir(dir), "state.json"), "utf8")) as Partial<DreamProgress>;
+      return {
+        reviewed: value.reviewed && typeof value.reviewed === "object" ? value.reviewed : {},
+        untidied: Array.isArray(value.untidied) ? value.untidied.filter((item) => typeof item === "string") : [],
+      };
+    } catch {
+      return { reviewed: {}, untidied: [] };
+    }
+  }
+
+  saveDreamState(dir: string, state: DreamProgress): Promise<void> {
+    return this.serial(dir, async () => writeAtomic(path.join(MemoryStore.dreamsDir(dir), "state.json"), `${JSON.stringify(state)}\n`));
+  }
+
+  /** The wake reports, newest first (files that don't parse are left out). */
+  dreamReports(dir: string): DreamReport[] {
+    let names: string[];
+    try {
+      names = fs.readdirSync(MemoryStore.dreamsDir(dir));
+    } catch {
+      return [];
+    }
+    const reports: DreamReport[] = [];
+    for (const name of names) {
+      if (!REPORT_FILE.test(name)) continue;
+      try {
+        reports.push(parseDreamReport(fs.readFileSync(path.join(MemoryStore.dreamsDir(dir), name), "utf8")));
+      } catch (error) {
+        this.log(`memory ${dir}: wake report ${name} is unreadable: ${(error as Error).message}`);
+      }
+    }
+    return reports.sort((a, b) => Date.parse(b.started) - Date.parse(a.started) || b.id.localeCompare(a.id, undefined, { numeric: true }));
+  }
+
+  dreamReport(dir: string, id: string): DreamReport | undefined {
+    if (!REPORT_ID.test(id)) return undefined;
+    try {
+      return parseDreamReport(fs.readFileSync(path.join(MemoryStore.dreamsDir(dir), `${id}.md`), "utf8"));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A new report's id: the local date and the next number of that day. */
+  newDreamId(dir: string, day: string): string {
+    for (let n = 1; ; n++) {
+      const id = `${day}-${n}`;
+      if (!fs.existsSync(path.join(MemoryStore.dreamsDir(dir), `${id}.md`))) return id;
+    }
+  }
+
+  /** Write a report (and drop the oldest past DREAM_LIMITS.reports). */
+  saveDreamReport(dir: string, report: DreamReport): Promise<void> {
+    return this.serial(dir, async () => {
+      writeAtomic(path.join(MemoryStore.dreamsDir(dir), `${report.id}.md`), serializeDreamReport(report));
+      const reports = this.dreamReports(dir);
+      for (const old of reports.slice(DREAM_LIMITS.reports)) fs.rmSync(path.join(MemoryStore.dreamsDir(dir), `${old.id}.md`), { force: true });
+    });
+  }
+
+  /**
+   * Undo a dream's changes (all, or those of `ids`): each entry goes back to
+   * how it was before the dream (an added one away), as a new revision; one
+   * version for all. An entry changed since the dream is left as it is and
+   * listed in `conflicts`.
+   */
+  undoDream(dir: string, reportId: string, ids: string[] | null, meta: ChangeMeta): Promise<{ report: DreamReport; undone: number; conflicts: string[] }> {
+    return this.serial(dir, async () => {
+      const report = this.dreamReport(dir, reportId);
+      if (!report) throw new MemoryError("找不到这份醒来报告。", "No such wake report.");
+      await this.ensureHistory(dir);
+      const now = new Date(this.now()).toISOString();
+      const touched: string[] = [];
+      const conflicts: string[] = [];
+      for (const change of report.changes) {
+        if (change.undone || (ids && !ids.includes(change.id))) continue;
+        const current = this.get(dir, change.id);
+        if ((current?.revision ?? 0) !== change.after.revision) {
+          conflicts.push(current?.title ?? change.after.title);
+          continue;
+        }
+        if (!change.before) fs.rmSync(this.file(dir, change.id), { force: true });
+        else this.writeEntry(dir, { ...change.before, revision: change.after.revision + 1, updated: now });
+        change.undone = true;
+        touched.push(change.id);
+      }
+      if (touched.length) {
+        const what = touched.length === 1 ? report.changes.find((change) => change.id === touched[0])!.after.title : `${touched.length} 处改动`;
+        await this.commit(dir, touched, meta.author, `撤销梦境 ${report.id}：${what}`, "user");
+        writeAtomic(path.join(MemoryStore.dreamsDir(dir), `${report.id}.md`), serializeDreamReport(report));
+      }
+      return { report, undone: touched.length, conflicts };
+    });
+  }
+
+  /** The user opened a report (the chat's banner goes away). */
+  markDreamSeen(dir: string, reportId: string): Promise<void> {
+    return this.serial(dir, async () => {
+      const report = this.dreamReport(dir, reportId);
+      if (!report || report.seen) return;
+      writeAtomic(path.join(MemoryStore.dreamsDir(dir), `${report.id}.md`), serializeDreamReport({ ...report, seen: true }));
+    });
   }
 
   // --- the whole memory ----------------------------------------------------------

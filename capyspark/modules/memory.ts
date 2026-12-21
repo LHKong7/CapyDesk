@@ -10,6 +10,10 @@
  *   read memory) and memory_search; session_search and session_read for
  *   earlier conversations (a member or task only finds its own).
  *
+ * In a dream's tidying run (`config.memory.dream`, lib/memory/dream.ts)
+ * memory_save cites the conversations a note comes from (`sessions`) and
+ * the run may make more changes; the server applies the dream's write rules.
+ *
  * The server's MemoryStore is the only writer (lib/memory/store.ts); this
  * module never reads the memory files, so agents with a workspace boundary
  * use it as well. A change names the revision the agent saw: the module
@@ -39,6 +43,8 @@ export function memoryModule(context: ModuleContext): CapySparkModule | null {
   const settings = context.config.memory;
   if (!settings) return null;
   const { writable } = settings;
+  const dream = settings.dream;
+  const limit = dream?.changes ?? CHANGES_PER_RUN;
   /** Revisions the agent has seen, by entry id. */
   const seen = new Map<string, number>();
   let changes = 0;
@@ -57,31 +63,37 @@ export function memoryModule(context: ModuleContext): CapySparkModule | null {
     && Array.isArray(message.content) && message.content.some((block) => block.type === "toolCall" && isWebTool(block.name)));
 
   const counted = () => {
-    if (changes >= CHANGES_PER_RUN) throw new Error(`You already changed memory ${CHANGES_PER_RUN} times in this run; keep the rest for later.`);
+    if (changes >= limit) throw new Error(`You already changed memory ${limit} times in this run; keep the rest for later.`);
     changes++;
   };
 
-  const saveTool: ToolDef<{ id?: string; kind: string; title: string; text: string; pinned?: boolean; scope?: string; expires?: string | null }> = {
+  const saveProperties: Record<string, unknown> = {
+    id: { type: "string", description: "The entry to change (m-…); omit to add a new one" },
+    kind: { type: "string", enum: [...MEMORY_KINDS], description: "preference, fact, lesson or todo" },
+    title: { type: "string", description: "A few words naming it (at most 80 characters)" },
+    text: { type: "string", description: "The note itself (at most 600 characters)" },
+    ...(dream
+      ? { sessions: { type: "array", items: { type: "string" }, description: "The conversations it comes from: their session ids" } }
+      : { pinned: { type: "boolean", description: "Always show it first (only for what matters in nearly every conversation)" } }),
+    scope: { type: "string", description: "\"agent\" (default) or \"workspace:<id>\": only in conversations with that workspace" },
+    expires: { type: "string", description: "YYYY-MM-DD: a todo's due date, or when a fact stops being true" },
+  };
+
+  const saveTool: ToolDef<{ id?: string; kind: string; title: string; text: string; pinned?: boolean; scope?: string; expires?: string | null; sessions?: string[] }> = {
     name: "memory_save",
     label: "memory_save",
-    description:
-      "Save a note in your memory: it lasts across conversations and later ones start with it (the user can see, edit and undo it). "
-      + "One point per entry, short: a fact about this machine or the user's projects, how the user wants you to work (preference), "
-      + "a lesson (what worked, a pitfall to avoid), or a todo you promised. Not for what only this conversation needs, and never passwords, keys or tokens. "
-      + "Save it when the user asks you to remember something. To change an entry, give its id (from agent_memory or memory_search).",
+    description: dream
+      ? "Add a memory entry, or change one (give its id). One point per entry, short. Cite the conversations it comes from (sessions). "
+        + "What comes from a group, a scheduled task or a conversation that read web pages waits for the user to confirm it."
+      : "Save a note in your memory: it lasts across conversations and later ones start with it (the user can see, edit and undo it). "
+        + "One point per entry, short: a fact about this machine or the user's projects, how the user wants you to work (preference), "
+        + "a lesson (what worked, a pitfall to avoid), or a todo you promised. Not for what only this conversation needs, and never passwords, keys or tokens. "
+        + "Save it when the user asks you to remember something. To change an entry, give its id (from agent_memory or memory_search).",
     promptSnippet: "Save a lasting note in your memory (or change one by id)",
     parameters: {
       type: "object",
-      required: ["kind", "title", "text"],
-      properties: {
-        id: { type: "string", description: "The entry to change (m-…); omit to add a new one" },
-        kind: { type: "string", enum: [...MEMORY_KINDS], description: "preference, fact, lesson or todo" },
-        title: { type: "string", description: "A few words naming it (at most 80 characters)" },
-        text: { type: "string", description: "The note itself (at most 600 characters)" },
-        pinned: { type: "boolean", description: "Always show it first (only for what matters in nearly every conversation)" },
-        scope: { type: "string", description: "\"agent\" (default) or \"workspace:<id>\": only in conversations with that workspace" },
-        expires: { type: "string", description: "YYYY-MM-DD: a todo's due date, or when a fact stops being true" },
-      },
+      required: dream ? ["kind", "title", "text", "sessions"] : ["kind", "title", "text"],
+      properties: saveProperties,
     },
     access: "observe",
     approval: "never",
@@ -100,6 +112,7 @@ export function memoryModule(context: ModuleContext): CapySparkModule | null {
         ...(typeof args.pinned === "boolean" ? { pinned: args.pinned } : {}),
         ...(typeof args.scope === "string" && args.scope ? { scope: args.scope } : {}),
         ...(args.expires !== undefined ? { expires: args.expires || null } : {}),
+        ...(dream && Array.isArray(args.sessions) ? { sessions: args.sessions.filter((item): item is string => typeof item === "string").slice(0, 20) } : {}),
         ...(readWeb() ? { web: true } : {}),
       }, ctx.signal);
     },
@@ -224,7 +237,8 @@ export function memoryModule(context: ModuleContext): CapySparkModule | null {
       // Earlier conversations as the conversation first got them: the list stays put while it goes on.
       return {
         agent_memory: reply.memory,
-        recent_sessions: had.recent_sessions ? sectionText(had.recent_sessions, "recent_sessions") : reply.recent,
+        // A dream gets the conversations to review in its first message.
+        recent_sessions: dream ? null : had.recent_sessions ? sectionText(had.recent_sessions, "recent_sessions") : reply.recent,
       };
     },
   };

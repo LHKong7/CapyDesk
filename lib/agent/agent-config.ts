@@ -98,6 +98,10 @@ export const RECALL_TOOLS = ["session_search", "session_read"] as const;
  * agent's `userProfile` is `off`; user_profile_read only with `full`.
  */
 export const PROFILE_TOOLS = ["user_profile_read", "user_profile_propose"] as const;
+/** A dream's own tool (capyspark/modules/dream.ts): a suggestion for the wake report. Only the dream instance has it. */
+export const DREAM_TOOLS = ["dream_suggest"] as const;
+/** What a dream's tidying run may use (docs/multi-session-memory-design.md, part 5): memory, recall, a profile proposal, a suggestion. */
+export const DREAM_RUN_TOOLS = ["memory_search", "memory_save", "memory_forget", "session_search", "session_read", "user_profile_propose", ...DREAM_TOOLS] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
@@ -205,6 +209,11 @@ export function tabInstanceId(agentId: string, index: number): string {
 export function parseTabInstanceId(id: string): { agentId: string; index: number } | null {
   const match = TAB_INSTANCE.exec(id);
   return match && isAgentId(match[2]) ? { agentId: match[2], index: Number(match[1]) } : null;
+}
+
+/** The id of an agent's dream instance (lib/memory/dream.ts): never a stored agent's id. */
+export function dreamInstanceId(agentId: string): string {
+  return `d-${agentId}`;
 }
 
 /** How the user sees an agent's chat tab: "会话 1" is the agent's own, its session instances follow. */

@@ -170,6 +170,27 @@ export function testPaths(stateDir: string, agentId: string): AgentPaths & { roo
   };
 }
 
+/**
+ * Where an agent's dreams run their tidying (`<stateDir>/agents/<id>/dream/`,
+ * docs/multi-session-memory-design.md, part 5): the dream instance's own
+ * settings file (the dream's model), its runs' sessions (the latest kept),
+ * an empty working directory and the sandbox's tmp/ and home/.
+ */
+export function dreamPaths(stateDir: string, agentId: string): AgentPaths & { root: string; work: string } {
+  const root = path.join(agentDir(stateDir, agentId), "dream");
+  const id = `d-${agentId}`;
+  return {
+    id,
+    root,
+    work: path.join(root, "work"),
+    settingsFile: path.join(root, "agent.json"),
+    sessionDir: path.join(root, "sessions"),
+    instructionsFile: path.join(root, "instructions.md"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `capydesk-agent-${id}`,
+  };
+}
+
 /** `<stateDir>/agents/<id>`: everything of one agent except the default agent's original files. */
 export function agentDir(stateDir: string, id: string): string {
   if (!isAgentId(id)) throw new Error(`Invalid agent id "${id}".`);
@@ -241,6 +262,8 @@ export interface CapySparkLaunch {
   selfTest?: boolean;
   /** The agent has other chat tabs open (capyspark/modules/sessions.ts). */
   parallelSessions?: boolean;
+  /** A dream's tidying run (lib/memory/dream.ts): the memory tools in dream mode, at most `changes` changes. */
+  dream?: { changes: number };
 }
 
 /** An agent profile as CapySpark's configuration (sent with `init`). */
@@ -261,8 +284,8 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const skillDirs = skills.map((name) => path.join(launch.skillsDir, name));
   // Memory: read and written in chats (and a test's throwaway memory); only read in groups and scheduled tasks.
   const task = parseTaskInstanceId(profile.id) !== null;
-  const memory = profile.memory?.enabled !== true || (launch.group && profile.memory.inGroups === false)
-    ? undefined
+  const memory = launch.dream ? { writable: true, dream: { changes: launch.dream.changes } }
+    : profile.memory?.enabled !== true || (launch.group && profile.memory.inGroups === false) ? undefined
     : { writable: !launch.group && !task };
   // The user profile: the agent's access (members, tasks and tabs follow it); an agent test sees only the basics.
   const access = profile.userProfile ?? "full";

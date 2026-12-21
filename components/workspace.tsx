@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Brain, FlaskConical, FolderTree, Inbox, Monitor, Settings2, SquarePlus, UserRound } from "lucide-react";
+import { ArrowLeft, Brain, FlaskConical, FolderTree, Inbox, Monitor, Moon, Settings2, SquarePlus, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { signOut, useAccessStatus } from "@/components/access";
@@ -28,7 +28,8 @@ import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
-import { MemoryDialog } from "@/components/memory/memory-dialog";
+import { MemoryDialog, type MemoryView } from "@/components/memory/memory-dialog";
+import { dreamCountsText } from "@/components/memory/dreams";
 import { ProfileDialog, type ProfileView } from "@/components/profile/profile-dialog";
 import { SessionTabs, tabsOf, tabTitle } from "@/components/chat/session-tabs";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
@@ -38,7 +39,9 @@ import { RunReportContext } from "@/components/reports/report-context";
 import type { ReportTarget } from "@/lib/agent/protocol";
 import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
-import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
+import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList, SkillInput } from "@/lib/agent/protocol";
+import type { DreamState, DreamSuggestion } from "@/lib/memory/memory-config";
+import { isValidCron } from "@/lib/tasks/cron";
 import { maxSessions, parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
 import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
@@ -55,6 +58,11 @@ export function Workspace() {
   const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "memory" | "profile" | "tasks" | "board" | null>(null);
   /** The user profile page's first tab (its proposals, when opened from their badge). */
   const [profileView, setProfileView] = useState<ProfileView>("basics");
+  /** The memory panel's first page (梦境, from the chat's banner). */
+  const [memoryView, setMemoryView] = useState<MemoryView>("active");
+  /** A dream's suggestion, opened in the task or skill dialog. */
+  const [taskPrefill, setTaskPrefill] = useState<{ name: string; agentId: string; prompt: string; cron?: string } | null>(null);
+  const [skillPrefill, setSkillPrefill] = useState<SkillInput | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** The run report shown, if any. */
@@ -138,6 +146,8 @@ export function Workspace() {
   const own = (agents ?? []).filter(isOwnAgent);
   // The agent's chat tabs (its own and its session instances), when an agent of the user's is open.
   const baseId = summary?.tab?.agentId ?? (summary && isOwnAgent(summary) ? summary.id : null);
+  /** The agent itself, when one of its tabs is open (its dreams are on it). */
+  const baseSummary = baseId ? agents?.find((item) => item.id === baseId) : undefined;
   const agentTabs = baseId ? tabsOf(agents, baseId) : [];
   const tabLimit = state?.profile ? maxSessions(state.profile) : agentTabs.length + 1;
   const [tabError, setTabError] = useState<string | null>(null);
@@ -212,6 +222,25 @@ export function Workspace() {
   const openProfile = (view: ProfileView = "basics") => {
     setProfileView(view);
     setDialog("profile");
+  };
+  const openMemory = (view: MemoryView = "active") => {
+    setMemoryView(view);
+    setDialog("memory");
+  };
+  /** A dream suggested a scheduled task or a skill: the dialog opens on it, for the user to set up or not. */
+  const openSuggestion = (agentId: string, suggestion: DreamSuggestion) => {
+    if (suggestion.kind === "task") {
+      setTaskPrefill({
+        name: suggestion.title,
+        agentId,
+        prompt: suggestion.prompt ?? suggestion.reason,
+        ...(suggestion.schedule && isValidCron(suggestion.schedule) ? { cron: suggestion.schedule } : {}),
+      });
+      setDialog("tasks");
+    } else {
+      setSkillPrefill({ name: "", description: `${suggestion.title}：${suggestion.reason}`.slice(0, 500), body: suggestion.prompt ?? `# ${suggestion.title}\n\n${suggestion.reason}\n` });
+      setDialog("skills");
+    }
   };
   const profilePending = hub.userProfile.pending;
   const switcher = (
@@ -341,7 +370,7 @@ export function Workspace() {
           id: "memory",
           label: "记忆",
           icon: <Brain className="size-4" />,
-          onClick: () => setDialog("memory"),
+          onClick: () => openMemory("active"),
         });
       }
       headerActions.push({
@@ -396,6 +425,13 @@ export function Workspace() {
           </span>
         ) : switcher}
         headerActions={headerActions}
+        banner={!member && !taskOf && baseId && profile?.memory?.enabled ? (
+          <DreamBanner
+            dream={baseSummary?.dream}
+            onOpen={() => openMemory("dreams")}
+            onDismiss={(reportId) => void hub.request({ type: "dream_seen", agentId: baseId, reportId }).catch(() => {})}
+          />
+        ) : undefined}
         tabs={!member && !taskOf && (agentTabs.length > 1 || tabError) ? (
           <SessionTabs
             tabs={agentTabs}
@@ -516,6 +552,7 @@ export function Workspace() {
           onTest={() => setDialog("test")}
           browserGate={summary?.browserGate}
           onBrowserGate={(op) => hub.request({ type: "browser_gate", agentId: profile.id, op })}
+          models={state?.models}
           onClose={() => setDialog(null)}
         />
       )}
@@ -553,6 +590,10 @@ export function Workspace() {
             setDialog("settings");
           }}
           onOpenProfile={() => openProfile("entries")}
+          initialView={memoryView}
+          dream={baseSummary?.dream}
+          onSuggest={(suggestion) => openSuggestion(baseId, suggestion)}
+          onOpenProposals={() => openProfile("proposals")}
           onClose={() => setDialog(null)}
         />
       )}
@@ -578,7 +619,11 @@ export function Workspace() {
             setDialog(null);
             selectAgent(instanceId);
           }}
-          onClose={() => setDialog(null)}
+          prefill={taskPrefill ?? undefined}
+          onClose={() => {
+            setTaskPrefill(null);
+            setDialog(null);
+          }}
         />
       )}
       {dialog === "board" && (
@@ -677,7 +722,16 @@ export function Workspace() {
         />
       )}
       {dialog === "skills" && (
-        <SkillLibraryDialog skills={hub.skills} agents={own} request={hub.request} onClose={() => setDialog(null)} />
+        <SkillLibraryDialog
+          skills={hub.skills}
+          agents={own}
+          request={hub.request}
+          prefill={skillPrefill ?? undefined}
+          onClose={() => {
+            setSkillPrefill(null);
+            setDialog(null);
+          }}
+        />
       )}
       {dialog === "knowledge" && (
         <KnowledgeDialog
@@ -968,4 +1022,35 @@ function useAgentSpent(request: ReturnType<typeof useAgents>["request"], agentId
     };
   }, [request, agentId]);
   return spent && spent.id === agentId ? spent : null;
+}
+
+/** When a dream ended, in words: 今天、昨晚 or the date. */
+function dreamWhen(iso: string): string {
+  const date = new Date(iso);
+  const today = new Date();
+  const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+    - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000);
+  if (days <= 0) return date.getHours() < 6 ? "今天凌晨" : "今天";
+  if (days === 1) return date.getHours() >= 18 ? "昨晚" : "昨天";
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+/** The latest dream's wake report, until the user has looked at it: "昨晚整理了记忆：新增 3 条…  [查看]". */
+function DreamBanner({ dream, onOpen, onDismiss }: { dream?: DreamState; onOpen: () => void; onDismiss: (reportId: string) => void }) {
+  const last = dream?.last;
+  if (!last || last.seen || dream?.running) return null;
+  const failed = last.status === "error" || last.status === "aborted";
+  const text = failed
+    ? `${dreamWhen(last.finished)}的梦境没有完成${last.added + last.changed + last.archived ? `（${dreamCountsText(last)}）` : ""}`
+    : `${dreamWhen(last.finished)}整理了记忆：${dreamCountsText(last)}`;
+  return (
+    <div className={`flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs ${failed ? "bg-amber-500/10 text-amber-100" : "bg-indigo-500/10 text-indigo-100"}`}>
+      <Moon className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{text}</span>
+      <button type="button" onClick={onOpen} className="shrink-0 underline hover:text-white">查看</button>
+      <button type="button" aria-label="知道了" title="知道了" onClick={() => onDismiss(last.id)} className="shrink-0 opacity-70 hover:opacity-100">
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
 }

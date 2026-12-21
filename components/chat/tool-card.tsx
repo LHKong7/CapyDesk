@@ -3,7 +3,9 @@
 import {
   AppWindow,
   Archive,
+  BookOpenText,
   Brain,
+  Calculator,
   Camera,
   Check,
   ChevronRight,
@@ -13,14 +15,13 @@ import {
   FilePlus,
   FileSpreadsheet,
   FileText,
-  BookOpenText,
-  Calculator,
   FolderOpen,
   Globe,
   History,
-  Library,
   Hourglass,
   Keyboard,
+  Library,
+  Lightbulb,
   Loader2,
   MessageSquareShare,
   MousePointer2,
@@ -90,6 +91,7 @@ const ICONS: Record<string, LucideIcon> = {
   session_read: ScrollText,
   user_profile_read: UserRound,
   user_profile_propose: UserPen,
+  dream_suggest: Lightbulb,
 };
 
 /**

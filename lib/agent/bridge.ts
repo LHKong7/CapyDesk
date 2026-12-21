@@ -151,6 +151,8 @@ interface BridgeOptions {
   gateway?: ModelGateway;
   /** An agent test's instance (lib/agent/agent-test.ts): its process also offers the scripted test model. */
   selfTest?: boolean;
+  /** A dream's tidying run (lib/memory/dream.ts): its process has the dream's memory tools, at most this many changes a run. */
+  dream?: { changes: number };
   /** A model reply ended: what it used (for the usage ledger). */
   onUsage?: (usage: { provider: string; model: string; amount: UsageAmount }) => void;
   /**
@@ -241,6 +243,7 @@ export class AgentBridge {
   private readonly onCredentialsSaved?: () => void | Promise<void>;
   private readonly gateway?: ModelGateway;
   private readonly selfTest: boolean;
+  private readonly dream?: { changes: number };
   private readonly onUsage?: BridgeOptions["onUsage"];
   private readonly agentBudget?: () => AgentBudgetCheck;
   /** The latest run was limited by the agent's own budget (not a group round's): say so if it stops for it. */
@@ -312,6 +315,7 @@ export class AgentBridge {
     this.onCredentialsSaved = options.onCredentialsSaved;
     this.gateway = options.gateway;
     this.selfTest = options.selfTest === true;
+    this.dream = options.dream;
     this.onUsage = options.onUsage;
     this.agentBudget = options.agentBudget;
     this.admit = options.admit;
@@ -699,6 +703,7 @@ export class AgentBridge {
           gateway: { socket: this.gateway.socket, token },
           terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
           selfTest: this.selfTest,
+          ...(this.dream ? { dream: this.dream } : {}),
         }),
       });
       agent.on("event", (event) => { if (this.agentProcess === agent) this.onAgentEvent(event); });

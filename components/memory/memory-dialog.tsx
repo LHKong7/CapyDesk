@@ -18,11 +18,12 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button, inputClass, Modal } from "@/components/agents/agent-settings";
 import { shortTime } from "@/components/chat/sessions-dialog";
 import type { AgentsConnection } from "@/components/use-agents";
+import { DreamsPanel } from "@/components/memory/dreams";
 import type { MemoryOverview } from "@/lib/agent/protocol";
 import {
   AUTHOR_TEXT,
@@ -33,12 +34,15 @@ import {
   TRUST_TEXT,
   type MemoryEntry,
   type MemoryEntryInput,
+  type DreamState,
+  type DreamSuggestion,
   type MemoryKind,
   type SessionSummary,
 } from "@/lib/memory/memory-config";
 import type { VersionInfo } from "@/lib/workspace/versions";
 
-type View = "active" | "pending" | "archived" | "sessions";
+export type MemoryView = "active" | "pending" | "archived" | "sessions" | "dreams";
+type View = MemoryView;
 
 const KIND_TONE: Record<MemoryKind, string> = {
   preference: "bg-violet-500/15 text-violet-200",
@@ -252,7 +256,7 @@ function SummaryItem({ summary }: { summary: SessionSummary }) {
  * adds, edits, pins, archives and deletes entries, confirms pending ones,
  * restores old versions, exports everything as Markdown or clears it.
  */
-export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick, request, onOpenSettings, onOpenProfile, onClose }: {
+export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick, request, onOpenSettings, onOpenProfile, onClose, initialView = "active", dream, onSuggest, onOpenProposals }: {
   /** The agent, or one of its tabs: the memory is the agent's. */
   agentId: string;
   agentName: string;
@@ -267,10 +271,18 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
   /** Open the user profile, after a note was moved there. */
   onOpenProfile?: () => void;
   onClose: () => void;
+  /** The page it opens on (梦境 from the chat's banner). */
+  initialView?: View;
+  /** The agent's dreams as the agent list has them (live). */
+  dream?: DreamState;
+  /** Set up a dream's suggestion (the task or skill dialog, prefilled). */
+  onSuggest?: (suggestion: DreamSuggestion) => void;
+  /** The user profile's proposals (a dream's went there). */
+  onOpenProposals?: () => void;
 }) {
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
-  const [view, setView] = useState<View>("active");
+  const [view, setView] = useState<View>(initialView);
   const [kind, setKind] = useState<MemoryKind | "all">("all");
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -279,6 +291,7 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const dreamError = useCallback((message: string | null) => setError(message), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -336,6 +349,7 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
     pending: entries.filter((entry) => entry.status === "pending").length,
     archived: entries.filter((entry) => entry.status === "archived").length,
     sessions: overview?.summaries.length ?? 0,
+    dreams: dream?.last && !dream.last.seen ? 1 : 0,
   };
   const needle = query.trim().toLowerCase();
   const shown = entries
@@ -350,6 +364,7 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
     { id: "pending", label: "待确认" },
     { id: "archived", label: "已归档" },
     { id: "sessions", label: "会话摘要" },
+    { id: "dreams", label: "梦境" },
   ];
 
   const entryItem = (entry: MemoryEntry) => {
@@ -482,7 +497,7 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      {view !== "dreams" && <div className="flex flex-wrap items-center gap-2">
         <label className="relative min-w-40 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-zinc-500" />
           <input className={`${inputClass} pl-8`} placeholder="筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -499,7 +514,7 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
         }}>
           <Plus className="size-3.5" />新记忆
         </Button>
-      </div>
+      </div>}
 
       <div className="flex gap-1 border-b border-white/10">
         {tabs.map((tab) => (
@@ -510,12 +525,25 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
             className={`-mb-px border-b-2 px-3 py-1.5 text-xs ${view === tab.id ? "border-sky-400 text-white" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}
           >
             {tab.label}
-            {counts[tab.id] > 0 && <span className={`ml-1 ${tab.id === "pending" ? "text-amber-300" : "text-zinc-500"}`}>{counts[tab.id]}</span>}
+            {counts[tab.id] > 0 && (tab.id === "dreams"
+              ? <span className="ml-1 inline-block size-1.5 rounded-full bg-sky-400 align-middle" />
+              : <span className={`ml-1 ${tab.id === "pending" ? "text-amber-300" : "text-zinc-500"}`}>{counts[tab.id]}</span>)}
           </button>
         ))}
       </div>
 
-      {!overview ? (
+      {view === "dreams" ? (
+        <DreamsPanel
+          agentId={agentId}
+          state={dream}
+          tick={tick}
+          request={request}
+          onOpenSettings={onOpenSettings}
+          onOpenProfile={onOpenProposals}
+          onSuggest={onSuggest}
+          onError={dreamError}
+        />
+      ) : !overview ? (
         <div className="flex justify-center py-6"><Loader2 className="size-5 animate-spin text-zinc-500" /></div>
       ) : view === "sessions" ? (
         summaries.length === 0 ? (

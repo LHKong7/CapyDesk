@@ -393,17 +393,29 @@ export interface ConversationTurn {
   lines: string[];
 }
 
+export interface ConversationText {
+  sessionId: string;
+  turns: ConversationTurn[];
+  /** The branch's last entry (what a dream records as reviewed). */
+  lastId?: string;
+  /** `after` is no longer on the branch (the conversation went another way): all of it is here. */
+  restarted?: boolean;
+}
+
 /**
  * A whole conversation as text (session_read, docs/multi-session-memory-design.md):
  * the active branch's runs, each with the user's and the agent's words, the
  * messages that came in along the way, and a line per tool call (no
  * screenshots, results left out). A compaction shows its summary.
  */
-export async function conversationTurns(file: string): Promise<{ sessionId: string; turns: ConversationTurn[] }> {
+export async function conversationTurns(file: string, options: { after?: string } = {}): Promise<ConversationText> {
   const { sessionId, path } = await activeBranch(file);
   const starts = runStarts(path);
   if (!starts.length || starts[0] > 0) starts.unshift(0);
-  const wanted = path.filter((entry) => !(entry.role === "toolResult" && entry.length > TEXT_LINE_BYTES));
+  // Only what came after an entry (a dream's `dreamed_through`); all of it when the entry is no longer on the branch.
+  const afterIndex = options.after ? path.findIndex((entry) => entry.id === options.after) : -1;
+  const restarted = Boolean(options.after) && afterIndex === -1;
+  const wanted = path.filter((entry, index) => index > afterIndex && !(entry.role === "toolResult" && entry.length > TEXT_LINE_BYTES));
   const entries = new Map((await readEntries(file, wanted)).map((entry) => [String(entry.id), entry]));
   const turns: ConversationTurn[] = [];
   const failed = new Set<string>();
@@ -415,7 +427,7 @@ export async function conversationTurns(file: string): Promise<{ sessionId: stri
     const end = starts[index + 1] ?? path.length;
     const lines: string[] = [];
     let at: number | undefined;
-    for (const indexed of path.slice(start, end)) {
+    for (const indexed of path.slice(Math.max(start, afterIndex + 1), end)) {
       const entry = entries.get(indexed.id);
       if (!entry) continue;
       at ??= indexed.at;
@@ -450,5 +462,6 @@ export async function conversationTurns(file: string): Promise<{ sessionId: stri
     }
     if (lines.length) turns.push({ ...(at !== undefined ? { at } : {}), lines });
   });
-  return { sessionId, turns };
+  const last = path.at(-1)?.id;
+  return { sessionId, turns, ...(last ? { lastId: last } : {}), ...(restarted ? { restarted } : {}) };
 }

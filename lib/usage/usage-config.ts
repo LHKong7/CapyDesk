@@ -4,13 +4,14 @@
  */
 
 /** Where a model reply came from. */
-export const USAGE_SOURCES = ["chat", "group", "task", "test"] as const;
+export const USAGE_SOURCES = ["chat", "group", "task", "dream", "test"] as const;
 export type UsageSource = (typeof USAGE_SOURCES)[number];
 
 export const USAGE_SOURCE_LABELS: Record<UsageSource, string> = {
   chat: "私聊",
   group: "群组",
   task: "定时任务",
+  dream: "梦境",
   test: "测试",
 };
 

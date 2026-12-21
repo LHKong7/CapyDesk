@@ -20,7 +20,7 @@ import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
 import type { ConceptInput, KnowledgeSettings, KnowledgeSummary } from "../knowledge/knowledge-config";
-import type { BrokenEntry, MemoryEntry, MemoryEntryInput, MemoryStatus, SessionSummary } from "../memory/memory-config";
+import type { BrokenEntry, DreamReport, DreamState, MemoryEntry, MemoryEntryInput, MemoryStatus, SessionSummary } from "../memory/memory-config";
 import type { ProfileBasics, ProfileEntryInput, ProfileKind, ProfileVisibility, UserProfileSummary } from "../profile/profile-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
@@ -191,6 +191,8 @@ export interface AgentSummary {
   boundary: BoundaryMode;
   /** Its browser gate, when it uses browser-harness (lib/agent/browser-gates.ts). */
   browserGate?: BrowserGateState;
+  /** The agent's dreams (lib/memory/dream.ts): one in progress, the next, the latest report. */
+  dream?: DreamState;
 }
 
 /** An agent's browser gate as the server runs it (docs/browser-gate-design.md, "由 CapyDesk 管理"). */
@@ -343,6 +345,7 @@ export type ClientMessage =
   | SessionRequest
   | TabRequest
   | MemoryRequest
+  | DreamRequest
   | ProfileRequest
   | ReportRequest
   | TaskRequest
@@ -563,6 +566,33 @@ export const MEMORY_REQUEST_TYPES = [
   "memory_list", "memory_edit", "memory_set_status", "memory_pin", "memory_delete", "memory_undo",
   "memory_history", "memory_read_version", "memory_restore_version", "memory_export", "memory_clear",
 ] as const satisfies readonly MemoryRequest["type"][];
+
+/**
+ * An agent's dreams (lib/memory/dream.ts, docs/multi-session-memory-design.md,
+ * part 5), from the memory panel's 梦境 page. Replies: `dream_list` →
+ * `DreamOverview`; `dream_now` → `{ started: true }` (the dream runs on; the
+ * agent list shows it); `dream_undo` → `{ undone, conflicts }` (titles of
+ * entries changed since, left as they are); the others `{}`. A change sends
+ * `memory_changed`.
+ */
+export type DreamRequest =
+  | { type: "dream_list"; requestId: string; agentId: string }
+  | { type: "dream_now"; requestId: string; agentId: string }
+  | { type: "dream_stop"; requestId: string; agentId: string }
+  /** Undo a dream's changes: all of them, or those of the entries `ids`. */
+  | { type: "dream_undo"; requestId: string; agentId: string; reportId: string; ids?: string[] }
+  /** The user saw the report (the chat's banner goes away). */
+  | { type: "dream_seen"; requestId: string; agentId: string; reportId: string };
+
+export const DREAM_REQUEST_TYPES = ["dream_list", "dream_now", "dream_stop", "dream_undo", "dream_seen"] as const satisfies readonly DreamRequest["type"][];
+
+export interface DreamOverview {
+  /** Dreaming is on for the agent. */
+  enabled: boolean;
+  state?: DreamState;
+  /** Newest first. */
+  reports: DreamReport[];
+}
 
 /**
  * The user profile, from its settings page (lib/profile/, docs/multi-session-memory-design.md,

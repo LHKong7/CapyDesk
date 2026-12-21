@@ -26,12 +26,13 @@ import {
   type ThinkingLevel,
   type ToolPreset,
 } from "@/lib/agent/agent-config";
-import type { AgentUsage, BrowserGateState, McpServerList, SkillSummary } from "@/lib/agent/protocol";
+import type { AgentUsage, BrowserGateState, McpServerList, ModelRef, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
-import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
+import { defaultDreamSchedule, DREAM_LIMITS, MEMORY_LIMITS, normalizeMemorySettings, type DreamApply, type DreamingSettings } from "@/lib/memory/memory-config";
+import { describeCron, isValidCron } from "@/lib/tasks/cron";
 import { ACCESS_TEXT, USER_PROFILE_ACCESS, type UserProfileAccess } from "@/lib/profile/profile-config";
 import { sudoDevicePublicKey } from "@/components/sudo-device-key";
 
@@ -95,6 +96,7 @@ function draftError(draft: Draft): string | null {
   }
   try {
     draftBudget(draft);
+    normalizeMemorySettings(draftMemory(draft));
   } catch (error) {
     return (error as Error).message;
   }
@@ -291,6 +293,17 @@ interface Draft {
   memoryTokens: string;
   memoryRecent: string;
   memoryInGroups: boolean;
+  /** Dreaming: on, its schedule ("" for the default), idle minutes and limits as typed ("" for the default or none). */
+  dreaming: boolean;
+  dreamSchedule: string;
+  dreamIdle: string;
+  dreamApply: DreamApply;
+  /** "provider/id", or "" for the agent's own model. */
+  dreamModel: string;
+  dreamTokens: string;
+  dreamCost: string;
+  dreamGroups: boolean;
+  dreamTasks: boolean;
   /** How much of the user profile the agent sees. */
   userProfile: UserProfileAccess;
 }
@@ -345,19 +358,57 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     memoryTokens: profile.memory?.coreTokens !== undefined ? String(profile.memory.coreTokens) : "",
     memoryRecent: profile.memory?.recentSessions !== undefined ? String(profile.memory.recentSessions) : "",
     memoryInGroups: profile.memory?.inGroups !== false,
+    ...dreamDraft(profile.memory?.dreaming),
     userProfile: profile.userProfile ?? "full",
   };
+}
+
+function dreamDraft(dreaming: DreamingSettings | undefined) {
+  return {
+    dreaming: dreaming?.enabled === true,
+    dreamSchedule: dreaming?.schedule ?? "",
+    dreamIdle: dreaming?.idleMinutes !== undefined ? String(dreaming.idleMinutes) : "",
+    dreamApply: dreaming?.apply ?? "auto",
+    dreamModel: dreaming?.model ? `${dreaming.model.provider}/${dreaming.model.id}` : "",
+    dreamTokens: dreaming?.budget?.tokens !== undefined ? String(dreaming.budget.tokens) : "",
+    dreamCost: dreaming?.budget?.cost !== undefined ? String(dreaming.budget.cost) : "",
+    dreamGroups: dreaming?.sources?.groups !== false,
+    dreamTasks: dreaming?.sources?.tasks !== false,
+  };
+}
+
+/** The draft's dreaming setting (undefined: never set); turned off, the other choices are kept. */
+function draftDreaming(draft: Draft): DreamingSettings | undefined {
+  const idle = draft.dreamIdle.trim();
+  const tokens = draft.dreamTokens.trim();
+  const cost = draft.dreamCost.trim();
+  const slash = draft.dreamModel.indexOf("/");
+  const settings: DreamingSettings = {
+    enabled: draft.dreaming,
+    ...(draft.dreamSchedule.trim() ? { schedule: draft.dreamSchedule.trim() } : {}),
+    ...(idle ? { idleMinutes: Number(idle) } : {}),
+    ...(draft.dreamApply !== "auto" ? { apply: draft.dreamApply } : {}),
+    ...(slash > 0 ? { model: { provider: draft.dreamModel.slice(0, slash), id: draft.dreamModel.slice(slash + 1) } } : {}),
+    ...(tokens || cost ? { budget: { ...(tokens ? { tokens: Number(tokens) } : {}), ...(cost ? { cost: Number(cost) } : {}) } } : {}),
+    ...(!draft.dreamGroups || !draft.dreamTasks
+      ? { sources: { ...(draft.dreamGroups ? {} : { groups: false }), ...(draft.dreamTasks ? {} : { tasks: false }) } }
+      : {}),
+  };
+  return settings.enabled || Object.keys(settings).length > 1 ? settings : undefined;
 }
 
 /** The draft's memory setting; turned off, the other choices are kept for when it is on again. */
 function draftMemory(draft: Draft): AgentProfileInput["memory"] {
   const tokens = draft.memoryTokens.trim();
   const recent = draft.memoryRecent.trim();
+  const dreaming = draftDreaming(draft);
   const settings = {
     enabled: draft.memory,
     ...(tokens ? { coreTokens: Number(tokens) } : {}),
     ...(recent ? { recentSessions: Number(recent) } : {}),
     ...(draft.memoryInGroups ? {} : { inGroups: false }),
+    // Memory off turns dreaming off too (it needs memory); the other choices stay.
+    ...(dreaming ? { dreaming: draft.memory ? dreaming : { ...dreaming, enabled: false } } : {}),
   };
   return settings.enabled || Object.keys(settings).length > 1 ? settings : undefined;
 }
@@ -427,6 +478,120 @@ function Check({ checked, onChange, label, hint, disabled }: {
         {hint && <span className="block text-xs text-zinc-500">{hint}</span>}
       </span>
     </label>
+  );
+}
+
+const DREAM_TIMES = [
+  { label: "每天 2:00", cron: "0 2 * * *" },
+  { label: "每天 3:00", cron: "0 3 * * *" },
+  { label: "每天 5:00", cron: "0 5 * * *" },
+  { label: "每天 23:00", cron: "0 23 * * *" },
+  { label: "工作日 3:00", cron: "0 3 * * 1-5" },
+  { label: "每周日 3:00", cron: "0 3 * * 0" },
+];
+
+const DREAM_APPLY_CHOICES: { value: DreamApply; label: string; description: string }[] = [
+  { value: "auto", label: "私聊得出的直接生效", description: "群组、定时任务和读过网页的对话得出的仍等你确认；醒来报告里每一处都可以撤销" },
+  { value: "review", label: "每一处改动都等我确认", description: "梦境写下的都先放进“待确认”" },
+];
+
+/** The memory section's 梦境 part. */
+function DreamingFields({ draft, set, models, agentId }: {
+  draft: Draft;
+  set: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+  models: ModelRef[];
+  agentId?: string;
+}) {
+  const schedule = draft.dreamSchedule.trim();
+  const custom = schedule !== "" && !DREAM_TIMES.some((item) => item.cron === schedule);
+  const [editing, setEditing] = useState(custom);
+  const modelKnown = !draft.dreamModel || models.some((model) => `${model.provider}/${model.id}` === draft.dreamModel);
+  const defaultTime = agentId ? describeCron(defaultDreamSchedule(agentId)) : "凌晨 3 点左右";
+  return (
+    <div className="space-y-2 border-t border-white/10 pt-3">
+      <Check
+        checked={draft.dreaming}
+        onChange={(on) => set("dreaming", on)}
+        label="梦境：空闲时整理记忆"
+        hint="到了设定的时间、agent 也空闲时，用模型回顾最近的对话，把值得记住的记下来，合并重复的，纠正或归档过时的。醒来后聊天顶部有一份报告，每一处改动都能撤销。会用掉一些 token，计入这个 agent 的用量。"
+      />
+      {draft.dreaming && (
+        <div className="space-y-3 pl-6">
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-zinc-500">什么时候整理</span>
+            <select
+              className={inputClass}
+              value={editing ? "custom" : schedule}
+              onChange={(e) => {
+                if (e.target.value === "custom") {
+                  setEditing(true);
+                  if (!schedule) set("dreamSchedule", agentId ? defaultDreamSchedule(agentId) : "0 3 * * *");
+                } else {
+                  setEditing(false);
+                  set("dreamSchedule", e.target.value);
+                }
+              }}
+            >
+              <option value="">默认（{defaultTime}）</option>
+              {DREAM_TIMES.map((item) => <option key={item.cron} value={item.cron}>{item.label}</option>)}
+              <option value="custom">自定义（cron）</option>
+            </select>
+            {editing && (
+              <>
+                <input
+                  className={`${inputClass} font-mono`}
+                  value={draft.dreamSchedule}
+                  placeholder="0 3 * * *"
+                  onChange={(e) => set("dreamSchedule", e.target.value)}
+                />
+                <span className="block text-[11px] text-zinc-500">
+                  {schedule && isValidCron(schedule) ? describeCron(schedule) : "五段 cron：分 时 日 月 星期，按本机时间"}
+                </span>
+              </>
+            )}
+          </label>
+          <div className="grid grid-cols-3 gap-2">
+            <label className="space-y-1">
+              <span className="block text-[11px] text-zinc-500">空闲多久后（分钟）</span>
+              <input
+                type="number"
+                className={inputClass}
+                value={draft.dreamIdle}
+                min={0}
+                max={DREAM_LIMITS.idleMinutes.max}
+                step={5}
+                placeholder={String(DREAM_LIMITS.idleMinutes.default)}
+                onChange={(e) => set("dreamIdle", e.target.value)}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-zinc-500">每次最多 token</span>
+              <input type="number" className={inputClass} value={draft.dreamTokens} min={1000} step={10000} placeholder="不限" onChange={(e) => set("dreamTokens", e.target.value)} />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-zinc-500">每次最多费用（美元）</span>
+              <input type="number" className={inputClass} value={draft.dreamCost} min={0} step={0.01} placeholder="不限" onChange={(e) => set("dreamCost", e.target.value)} />
+            </label>
+          </div>
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-zinc-500">用哪个模型</span>
+            <select className={inputClass} value={draft.dreamModel} onChange={(e) => set("dreamModel", e.target.value)}>
+              <option value="">和 agent 一样</option>
+              {models.map((model) => {
+                const key = `${model.provider}/${model.id}`;
+                return <option key={key} value={key}>{key}</option>;
+              })}
+              {!modelKnown && <option value={draft.dreamModel}>{draft.dreamModel}（现在不可用）</option>}
+            </select>
+          </label>
+          <Choice value={draft.dreamApply} choices={DREAM_APPLY_CHOICES} onChange={(value) => set("dreamApply", value)} />
+          <div className="space-y-1.5">
+            <Check checked={draft.dreamGroups} onChange={(on) => set("dreamGroups", on)} label="也回顾它在群组里的对话" hint="得出的条目等你确认。" />
+            <Check checked={draft.dreamTasks} onChange={(on) => set("dreamTasks", on)} label="也回顾定时任务的运行" hint="得出的条目等你确认；webhook 和文件夹触发的不回顾。" />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -503,8 +668,12 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, onOpenProfile, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate }: {
+function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, onOpenProfile, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate, models, agentId }: {
   draft: Draft;
+  /** The models to choose a dream's from (the agent's chat offers the same). */
+  models?: ModelRef[];
+  /** An existing agent's id (its default dream time). */
+  agentId?: string;
   /** The browser gate's state and sign-in, shown when browser-harness is chosen (an existing agent). */
   browserGate?: ReactNode;
   /** The default agent: it never maintains knowledge bases. */
@@ -852,6 +1021,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
               label="在群组里也用记忆"
               hint="群组和定时任务里只读：agent 能查看和搜索记忆，但不会改动它。"
             />
+            <DreamingFields draft={draft} set={set} models={models ?? []} agentId={agentId} />
           </div>
         )}
       </Field>
@@ -1133,9 +1303,12 @@ export function AgentSettingsDialog({
   onTest,
   browserGate,
   onBrowserGate,
+  models,
   onClose,
 }: {
   profile: AgentProfile;
+  /** The models the agent can use (a dream's model is one of them). */
+  models?: ModelRef[];
   pendingRestart: boolean;
   skills: SkillSummary[];
   knowledge: KnowledgeSummary[];
@@ -1219,6 +1392,8 @@ export function AgentSettingsDialog({
         sandbox={sandbox}
         mcpServers={mcpServers}
         browserGate={<BrowserGatePanel gate={browserGate} saved={profile.browser?.mode === "harness"} onRequest={onBrowserGate} />}
+        models={models}
+        agentId={profile.id}
       />
       {invalid && draft.name.trim() && <p className="text-xs text-amber-300">{invalid}</p>}
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}

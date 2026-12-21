@@ -391,13 +391,13 @@ test("session_search: summaries first, then conversations that say it word for w
   sessionFile(sessions, uuid(5), [user("整理 11 月的发票"), assistant([{ type: "text", text: "好的" }])]);
   sessionFile(sessions, uuid(6), [user("帮我查一下周报模板"), assistant([{ type: "text", text: "周报模板在 docs/ 里" }])]);
   sessionFile(sessions, uuid(7), [user("这是现在的会话，也提到周报模板")]);
-  const text = await searchConversations("发票", { store, memoryDir: memory, sessionDir: sessions });
+  const text = await searchConversations("发票", { store, memoryDir: memory, sessionDirs: [sessions] });
   assert.match(text, /"整理发票": done/);
   assert.match(text, /verbatim in session 0190a6f0-0000-7000-8000-000000000005/);
-  const verbatim = await searchConversations("周报模板", { sessionDir: sessions, except: uuid(7) });
+  const verbatim = await searchConversations("周报模板", { sessionDirs: [sessions], except: uuid(7) });
   assert.match(verbatim, /0190a6f0-0000-7000-8000-000000000006/);
   assert.doesNotMatch(verbatim, /000000000007/);
-  assert.match(await searchConversations("没有的东西", { sessionDir: sessions }), /No earlier conversation/);
+  assert.match(await searchConversations("没有的东西", { sessionDirs: [sessions] }), /No earlier conversation/);
 });
 
 // ---------------------------------------------------------------------------

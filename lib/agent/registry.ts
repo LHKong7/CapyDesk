@@ -45,6 +45,8 @@ import {
 import {
   DEFAULT_AGENT_ID,
   desktopMode,
+  DREAM_RUN_TOOLS,
+  dreamInstanceId,
   isAgentId,
   maxSessions,
   normalizeProfile,
@@ -74,8 +76,8 @@ import type {
 import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTab, type BridgeTask } from "./bridge";
 import { AgentTest, type AgentTestHost } from "./agent-test";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
-import { agentDir, agentPaths, tabPaths, taskPaths, terminalTitle } from "./profile";
-import type { RunReport } from "./capyspark-protocol";
+import { agentDir, agentPaths, dreamPaths, tabPaths, taskPaths, terminalTitle } from "./profile";
+import type { RunBudget, RunReport } from "./capyspark-protocol";
 import { newestFreeSession, readTabs, writeTabs } from "./tabs";
 import { listProfiles, saveProfile, trashAgentFiles } from "./profile-store";
 import {
@@ -84,6 +86,8 @@ import {
   type AgentSummary,
   type BoardRequest,
   type ClientMessage,
+  type DreamOverview,
+  type DreamRequest,
   type LaterChange,
   type MemoryOverview,
   type MemoryRequest,
@@ -97,7 +101,7 @@ import {
   type WorkspaceRequest,
 } from "./protocol";
 import { deleteSkill, importSkill, listSkills, readSkill, saveSkill, skillExists } from "./skills";
-import { readAgentSettings } from "./settings";
+import { readAgentSettings, writeAgentSettings } from "./settings";
 import { HistoryMedia } from "./history-media";
 import { memberPaths } from "./profile";
 import {
@@ -137,8 +141,11 @@ import { KnowledgeService } from "../knowledge/service";
 import { answerKnowledgeTool } from "../knowledge/tools";
 import { validateBundle } from "../knowledge/validate";
 import type { KnowledgeSummary, LaunchKnowledge } from "../knowledge/knowledge-config";
-import { findSession, listSessions, sessionIdFromName, sessionTitle } from "./session-list";
-import { checkEntryInput, memoryEnabled, MEMORY_LIMITS, MEMORY_STATUSES } from "../memory/memory-config";
+import { findSession, listSessions, sessionIdFromName, sessionStarted, sessionTitle } from "./session-list";
+import { checkEntryInput, dreamingEnabled, DREAM_LIMITS, memoryEnabled, MEMORY_LIMITS, MEMORY_STATUSES, type DreamingSettings } from "../memory/memory-config";
+import { DreamManager, type DreamHost, type DreamSource, type TidyResult } from "../memory/dream";
+import { dreamSystemPrompt } from "../memory/dream-prompt";
+import { isValidCron } from "../tasks/cron";
 import { compactionSummary, lightSummary } from "../memory/recall";
 import { MemoryError, MemoryStore } from "../memory/store";
 import { answerMemoryTool } from "../memory/tools";
@@ -183,22 +190,6 @@ const shorten = (text: string, max: number) => {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
-/** When a session file's conversation started (its header's timestamp), or null. */
-function sessionStarted(file: string): string | null {
-  try {
-    const handle = fs.openSync(file, "r");
-    try {
-      const buffer = Buffer.alloc(4096);
-      const read = fs.readSync(handle, buffer, 0, buffer.length, 0);
-      const header = JSON.parse(buffer.subarray(0, read).toString("utf8").split("\n")[0]) as { type?: string; timestamp?: unknown };
-      return header.type === "session" && typeof header.timestamp === "string" && !Number.isNaN(Date.parse(header.timestamp)) ? header.timestamp : null;
-    } finally {
-      fs.closeSync(handle);
-    }
-  } catch {
-    return null;
-  }
-}
 
 interface ClientState {
   /** agentId → the tagged client registered with that bridge, and how to remove it. */
@@ -224,6 +215,8 @@ interface RegistryOptions {
   workspaceRoots?: string[];
   /** The home workspace's directory (default CAPYDESK_AGENT_CWD or the home directory). */
   homePath?: string;
+  /** How often dreams' schedules are looked at (default a minute); 0: never (tests run dreams by hand). */
+  dreamTickMs?: number;
   /** How browser gates run (tests); false: never (agents set to browser-harness get none). */
   browserGates?: Partial<Pick<BrowserGatesOptions, "allowUnsandboxed" | "env" | "entry" | "harnessPaths">> | false;
 }
@@ -289,6 +282,10 @@ export class AgentRegistry implements AgentHub {
   readonly memory: MemoryStore;
   /** The user profile every agent shares; only the user writes it, agents propose (lib/profile/). */
   readonly userProfile: ProfileStore;
+  /** Agents' dreams: when, the review, the wake reports (lib/memory/dream.ts). */
+  readonly dreams: DreamManager;
+  /** Dream instances tidying now, by agent id (outside `bridges`: no tab sees them). */
+  private readonly dreamBridges = new Map<string, AgentBridge>();
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -360,6 +357,7 @@ export class AgentRegistry implements AgentHub {
     for (const group of this.groups.groups()) void this.syncInstances(group, []);
     // After the agents: tasks check that theirs exist.
     this.tasks = new TaskManager(new TaskStore(this.stateDir, this.log), this.taskHost());
+    this.dreams = new DreamManager(this.dreamHost(), { tickMs: options.dreamTickMs });
     this.log(`agents: ${this.bridges.size}; at most ${this.limits.maxRunningAgents} running at once`);
   }
 
@@ -666,6 +664,292 @@ export class AgentRegistry implements AgentHub {
   }
 
   // -------------------------------------------------------------------------
+  // Dreams (docs/multi-session-memory-design.md, part 5): lib/memory/dream.ts
+  // decides when and reviews; the tidying runs here, in the dream instance.
+  // -------------------------------------------------------------------------
+
+  private dreamHost(): DreamHost {
+    return {
+      store: this.memory,
+      log: this.log,
+      memoryDir: (agentId) => this.memoryDir(agentId),
+      agents: () => this.agentBridges().filter((bridge) => dreamingEnabled(bridge.profile)).map((bridge) => ({
+        id: bridge.id,
+        name: bridge.profile.name,
+        settings: bridge.profile.memory!.dreaming!,
+      })),
+      idleSince: (agentId) => {
+        const tabs = this.tabsOf(agentId);
+        if (tabs.some((tab) => tab.status === "running" || tab.status === "starting" || tab.hasPendingRequests)) return null;
+        return Math.max(0, ...tabs.map((tab) => tab.lastActiveAt));
+      },
+      sources: (agentId, settings) => this.dreamSources(agentId, settings),
+      model: (agentId, settings) => {
+        if (settings.model) return settings.model;
+        const bridge = this.bridges.get(agentId);
+        const saved = readAgentSettings(agentPaths(this.stateDir, agentId).settingsFile).model;
+        const current = bridge?.snapshot().model;
+        return saved ?? (current ? { provider: current.provider, id: current.id } : null);
+      },
+      complete: (request) => this.gateway.complete(request),
+      recordUsage: (agentId, usage) => this.recordUsage(agentId, "dream", usage),
+      budgetExceeded: (agentId) => this.budgetCheck(agentId).exceeded,
+      hasRoom: () => this.dreamRoom(),
+      tidy: (agentId, input) => this.runDream(agentId, input),
+      memoryChanged: (agentId) => this.memoryChanged(agentId),
+      stateChanged: () => this.scheduleRoster(),
+    };
+  }
+
+  /** The conversations an agent's dreams review: its chats and, as its settings allow, its groups' and scheduled tasks'. */
+  private dreamSources(agentId: string, settings: DreamingSettings): DreamSource[] {
+    const bridge = this.bridges.get(agentId);
+    if (!bridge) return [];
+    const sources: DreamSource[] = [{ dir: bridge.sessionDirectory(), trust: "private" }];
+    if (settings.sources?.groups !== false) {
+      for (const group of this.groups.groups()) {
+        if (!group.members.includes(agentId)) continue;
+        sources.push({ dir: memberPaths(this.stateDir, group.id, agentId).sessionDir!, trust: "group", origin: `group:${group.id}`, label: group.name });
+      }
+    }
+    if (settings.sources?.tasks !== false) {
+      for (const task of this.tasks.tasks()) {
+        // A webhook's or a folder's runs work on what came in from outside: not the user's words.
+        if (task.agentId !== agentId || task.trigger.kind === "webhook" || task.trigger.kind === "folder") continue;
+        sources.push({ dir: taskPaths(this.stateDir, task.id, agentId).sessionDir!, trust: "task", origin: `task:${task.id}`, label: task.name });
+      }
+    }
+    return sources;
+  }
+
+  /** A dream may start: a run slot to spare (never the last) and memory for one more process. */
+  private dreamRoom(): boolean {
+    const max = this.limits.maxRunningAgents;
+    const limit = max > 1 ? max - 1 : max;
+    const running = [...this.bridges.values()].filter((bridge) => bridge.processAlive && !this.waiting.has(bridge.id)).length;
+    return running < limit && hasRoomFor(MEMORY_BUDGET.agent);
+  }
+
+  private isDreamBridge(bridge: AgentBridge): boolean {
+    return [...this.dreamBridges.values()].includes(bridge);
+  }
+
+  /** Stop the dreams in progress to make room (they go on next time). Whether one was stopped. */
+  private async yieldDreams(why: string): Promise<boolean> {
+    const alive = [...this.dreamBridges.values()].filter((bridge) => bridge.processAlive);
+    if (!this.dreams.yieldAll() && !alive.length) return false;
+    for (const bridge of alive) {
+      this.log(`dream ${bridge.id} gave way: ${why}`);
+      await bridge.shutdown();
+    }
+    return alive.length > 0;
+  }
+
+  /** How a dream instance works: only the memory tools, no desktop, files, skills or MCP, under its own instructions. */
+  private dreamProfile(agent: AgentProfile, work: string): AgentProfile {
+    return {
+      id: dreamInstanceId(agent.id),
+      name: `${agent.name}（梦境）`,
+      ...(agent.avatar ? { avatar: agent.avatar } : {}),
+      desktop: { mode: "none" },
+      tools: { custom: [...DREAM_RUN_TOOLS] },
+      instructions: { mode: "replace", text: dreamSystemPrompt(agent.name) },
+      skills: [],
+      installedSkills: false,
+      contextFiles: false,
+      mcp: { servers: [] },
+      boundary: "strict",
+      cwd: work,
+      limits: { maxTurnsPerRun: DREAM_LIMITS.turns },
+      ...(agent.thinking ? { thinking: agent.thinking } : {}),
+      ...(agent.memory ? { memory: agent.memory } : {}),
+      ...(agent.userProfile ? { userProfile: agent.userProfile } : {}),
+    };
+  }
+
+  /** A dream's tidying run in the agent's dream instance `d-<agent id>`: a new conversation, one prompt, unattended. */
+  private async runDream(agentId: string, input: { prompt: string; settings: DreamingSettings; signal: AbortSignal }): Promise<TidyResult> {
+    const agent = this.bridges.get(agentId);
+    if (!agent) return { text: null, aborted: true, error: "这个 agent 已不存在。" };
+    const paths = dreamPaths(this.stateDir, agentId);
+    fs.mkdirSync(paths.work, { recursive: true, mode: 0o700 });
+    const model = this.dreamHost().model(agentId, input.settings);
+    writeAgentSettings({ approvalMode: "auto", ...(model ? { model } : {}) }, paths.settingsFile);
+    const bridge = new AgentBridge({
+      log: this.log,
+      stateDir: this.stateDir,
+      profile: this.dreamProfile(agent.profile, paths.work),
+      paths,
+      admit: () => this.admitDream(),
+      onChange: () => this.wakeWaiting(),
+      onServerRequest: (request) => this.dreamServerRequest(agentId, request),
+      gateway: this.gateway,
+      onUsage: (usage) => {
+        this.recordUsage(agentId, "dream", usage);
+        this.dreams.active(agentId)?.addUsage(usage.amount);
+      },
+      agentBudget: () => this.dreamBudget(agentId),
+      launchWorkspaces: () => [],
+      launchKnowledge: () => [],
+      chooseSession: () => ({ fresh: true }),
+      dream: { changes: DREAM_LIMITS.changes },
+    });
+    this.dreamBridges.set(agentId, bridge);
+    // Nothing asks the user: anything that would is refused.
+    bridge.setUnattended(() => {});
+    const stop = () => void bridge.stopWork();
+    input.signal.addEventListener("abort", stop, { once: true });
+    try {
+      if (input.signal.aborted) return { text: null, aborted: true };
+      const settled = bridge.waitSettled();
+      await bridge.handle({ type: "prompt", text: input.prompt, behavior: "followUp" });
+      const result = await settled;
+      const session = bridge.snapshot().sessionId;
+      return {
+        text: result.text,
+        aborted: result.aborted,
+        ...(result.error ? { error: result.error } : {}),
+        ...(result.stopReason ? { stopReason: result.stopReason } : {}),
+        ...(session ? { session } : {}),
+      };
+    } catch (error) {
+      if (input.signal.aborted) return { text: null, aborted: true };
+      return { text: null, aborted: false, error: (error as Error).message };
+    } finally {
+      input.signal.removeEventListener("abort", stop);
+      await bridge.shutdown().catch(() => {});
+      if (this.dreamBridges.get(agentId) === bridge) this.dreamBridges.delete(agentId);
+      DreamManager.pruneRuns(paths.sessionDir!);
+      this.wakeWaiting();
+    }
+  }
+
+  /** A dream instance's start: only with a run slot to spare (it never stops an agent for itself). */
+  private async admitDream() {
+    if (!this.dreamRoom()) throw new CapacityError("机器没有空闲的运行名额，梦境下次再做。");
+  }
+
+  /** The tidying run's budget: what is left of the dream's own limit and of the agent's, whichever is smaller. */
+  private dreamBudget(agentId: string) {
+    const own = this.budgetCheck(agentId);
+    if (own.exceeded) return own;
+    const dream = this.dreams.active(agentId)?.remainder() ?? null;
+    if (!dream) return own;
+    const merged: RunBudget = { ...own.remainder };
+    if (dream.maxTokens !== undefined && (merged.maxTokens === undefined || dream.maxTokens < merged.maxTokens)) merged.maxTokens = dream.maxTokens;
+    if (dream.maxCost !== undefined && (merged.maxCost === undefined || dream.maxCost < merged.maxCost)) merged.maxCost = dream.maxCost;
+    return { exceeded: null, remainder: merged };
+  }
+
+  /** The dream instance's questions: memory under the dream's write rules, a profile proposal, a suggestion. */
+  private async dreamServerRequest(agentId: string, request: ServerRequest): Promise<ServerReply> {
+    const agent = this.bridges.get(agentId);
+    const run = this.dreams.active(agentId);
+    if (!agent || !run || !memoryEnabled(agent.profile)) return { ok: false, error: "No dream is in progress." };
+    const dir = this.memoryDir(agentId);
+    switch (request.op) {
+      case "memory_context":
+      case "memory_save":
+      case "memory_forget":
+      case "memory_search":
+      case "session_search":
+      case "session_read": {
+        const sources = this.dreamSources(agentId, run.settings);
+        return answerMemoryTool({
+          store: this.memory,
+          dir,
+          writable: true,
+          settings: agent.profile.memory!,
+          workspaces: this.launchWorkspaces(agent.profile).map((workspace) => workspace.id),
+          sessionDir: sources[0]?.dir ?? agent.sessionDirectory(),
+          sessionDirs: sources.slice(1).map((source) => source.dir),
+          summaries: true,
+          author: "梦境",
+          changed: () => this.memoryChanged(agentId),
+          dream: { apply: run.apply, trustOf: (session) => run.trustOf(session), record: (change) => run.record(change) },
+        }, request);
+      }
+      case "profile_context":
+      case "profile_propose": {
+        const access = userProfileAccess(agent.profile);
+        if (access === "off") return { ok: false, error: "The user profile is off for this agent." };
+        // A proposal stands on the conversations reviewed: private only when they all are.
+        const trusts = [...run.trusts.values()];
+        const trust = (["task", "group", "web"] as const).find((item) => trusts.includes(item)) ?? "private";
+        const reply = await answerProfileTool({
+          store: this.userProfile,
+          access,
+          agentId,
+          agentName: agent.profile.name,
+          trust,
+          changed: () => this.profileChanged(),
+        }, request);
+        if (request.op === "profile_propose" && reply.ok && "text" in reply) {
+          const details = (reply.details ?? {}) as { id?: string; outcome?: string; title?: string };
+          const outcome = { new: "待确认", merged: "并入已有的提议", exists: "资料里已有", unchanged: "没有变化", declined: "用户拒绝过类似的" }[details.outcome ?? ""] ?? "已提交";
+          run.proposals.push({ ...(details.id ? { id: details.id } : {}), title: details.title ?? request.title ?? request.text.slice(0, 80), outcome });
+        }
+        return reply;
+      }
+      case "dream_suggest": {
+        if (request.kind === "task" && request.schedule && !isValidCron(request.schedule)) {
+          return { ok: false, error: `${JSON.stringify(request.schedule)} is not a five-field cron schedule.` };
+        }
+        run.suggestions.push({
+          kind: request.kind,
+          title: request.title,
+          reason: request.reason,
+          ...(request.prompt ? { prompt: request.prompt } : {}),
+          ...(request.schedule ? { schedule: request.schedule } : {}),
+        });
+        return { ok: true, text: `Suggested ${request.kind} ${JSON.stringify(request.title)}: it is in the wake report for the user to set up or not.` };
+      }
+      default:
+        return { ok: false, error: "Not available in a dream." };
+    }
+  }
+
+  /** The memory panel's 梦境 page. */
+  private async dreamRequest(message: DreamRequest): Promise<unknown> {
+    const bridge = this.bridges.get(message.agentId);
+    if (!bridge) throw new Error("这个 agent 已不存在。");
+    const base = bridge.baseAgentId;
+    const agent = this.bridges.get(base) ?? bridge;
+    const dir = this.memoryDir(base);
+    switch (message.type) {
+      case "dream_list":
+        return {
+          enabled: dreamingEnabled(agent.profile),
+          ...(this.dreams.state(base) ? { state: this.dreams.state(base) } : {}),
+          reports: this.memory.dreamReports(dir),
+        } satisfies DreamOverview;
+      case "dream_now":
+        // It goes on in the background; the agent list shows it, the page reloads when it ends.
+        await this.dreams.dreamNow(base);
+        return { started: true };
+      case "dream_stop":
+        this.dreams.stop(base);
+        return {};
+      case "dream_undo": {
+        try {
+          const { undone, conflicts } = await this.memory.undoDream(dir, message.reportId, message.ids ?? null, { by: "user", author: "用户" });
+          this.dreams.refresh(base);
+          this.memoryChanged(base);
+          this.scheduleRoster();
+          return { undone, conflicts };
+        } catch (error) {
+          throw error instanceof MemoryError ? new Error(error.message) : error;
+        }
+      }
+      case "dream_seen":
+        await this.memory.markDreamSeen(dir, message.reportId);
+        this.dreams.refresh(base);
+        this.scheduleRoster();
+        return {};
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // The user profile (docs/multi-session-memory-design.md, part 4): one for
   // the machine; agents see it as their access allows and only propose.
   // -------------------------------------------------------------------------
@@ -865,7 +1149,9 @@ export class AgentRegistry implements AgentHub {
         case "memory_export":
           return { markdown: this.memory.exportMarkdown(dir, agent.profile.name) };
         case "memory_clear":
+          this.dreams.stop(base);
           await this.memory.clear(dir);
+          this.dreams.refresh(base);
           this.log(`agent ${base}: memory cleared by the user`);
           break;
       }
@@ -1149,7 +1435,13 @@ export class AgentRegistry implements AgentHub {
   private roster(): ServerMessage {
     const agents = [...this.bridges.values()].map((bridge): AgentSummary => {
       const gate = bridge.isInstance ? undefined : this.gates?.state(bridge.id);
-      const summary = { ...bridge.summary(), ...(this.waiting.has(bridge.id) ? { running: false } : {}), ...(gate ? { browserGate: gate } : {}) };
+      const dream = bridge.isInstance ? undefined : this.dreams.state(bridge.id);
+      const summary = {
+        ...bridge.summary(),
+        ...(this.waiting.has(bridge.id) ? { running: false } : {}),
+        ...(gate ? { browserGate: gate } : {}),
+        ...(dream ? { dream } : {}),
+      };
       if (summary.desktop.mode === "none") return summary;
       const lease = summary.desktop.mode === "shared" ? this.lease.info() : this.dedicatedLeases.get(bridge.desktopOwner)?.info();
       if (!lease) return summary;
@@ -1453,6 +1745,18 @@ export class AgentRegistry implements AgentHub {
         }
         return;
       }
+      case "dream_list":
+      case "dream_now":
+      case "dream_stop":
+      case "dream_undo":
+      case "dream_seen": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.dreamRequest(message) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
       case "profile_get":
       case "profile_set_basics":
       case "profile_edit_entry":
@@ -1664,8 +1968,10 @@ export class AgentRegistry implements AgentHub {
     this.forgetDesktop(id);
     this.dropDedicatedLease(id);
     this.cancelWait(id);
-    // A test in progress stops first: its instance works in the agent's directory.
+    // A test in progress stops first: its instance works in the agent's directory. So does a dream.
     await this.tests.get(id)?.cancel();
+    this.dreams.stop(id);
+    await this.dreamBridges.get(id)?.shutdown();
     if (this.testReports.delete(id)) this.broadcast({ type: "agent_test", agentId: id, report: null });
     await bridge.shutdown();
     // Before its files go: the gate writes its address and Chrome profile there.
@@ -2467,8 +2773,8 @@ export class AgentRegistry implements AgentHub {
   private async admitNow(id: string) {
     const self = this.bridges.get(id);
     const dedicated = self !== undefined && desktopMode(self.profile) === "dedicated";
-    // Members waiting for a slot hold no process yet.
-    const others = () => [...this.bridges.values()]
+    // Members waiting for a slot hold no process yet. A dream in progress counts, and gives way first.
+    const others = () => [...this.bridges.values(), ...this.dreamBridges.values()]
       .filter((bridge) => bridge.id !== id && bridge.processAlive && !this.waiting.has(bridge.id));
     const idleOthers = (filter: (bridge: AgentBridge) => boolean = () => true) => others()
       .filter((bridge) => bridge.status === "idle" && !bridge.hasPendingRequests && filter(bridge))
@@ -2482,7 +2788,8 @@ export class AgentRegistry implements AgentHub {
     const limit = self?.isBackground && max > 1 ? max - 1 : max;
     const full = () => others().length >= limit || !hasRoomFor(budget);
     while (full()) {
-      const idle = idleOthers();
+      if (await this.yieldDreams(`agent ${id} needs a run slot`)) continue;
+      const idle = idleOthers((bridge) => !this.isDreamBridge(bridge));
       if (!idle.length || !(await this.stopAgent(idle[0]))) break;
     }
     if (dedicated && !desktopUp) {
@@ -2615,6 +2922,11 @@ export class AgentRegistry implements AgentHub {
     if (this.relieving || !low()) return;
     this.relieving = true;
     try {
+      // A dream goes first: it can go on another time.
+      if (await this.yieldDreams("memory is low")) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (!low()) return;
+      }
       const idle = [...this.bridges.values()]
         .filter((bridge) => bridge.processAlive && bridge.status === "idle" && !bridge.hasPendingRequests && !this.waiting.has(bridge.id))
         .sort((a, b) => Number(this.browsers.has(b.id)) - Number(this.browsers.has(a.id)) || a.lastActiveAt - b.lastActiveAt);
@@ -3064,6 +3376,8 @@ export class AgentRegistry implements AgentHub {
     if (this.idleTimer) clearInterval(this.idleTimer);
     if (this.pressureTimer) clearInterval(this.pressureTimer);
     await Promise.all([...this.tests.values()].map((test) => test.cancel()));
+    this.dreams.dispose();
+    await Promise.all([...this.dreamBridges.values()].map((bridge) => bridge.shutdown()));
     this.tasks.dispose();
     this.lease.dispose();
     for (const lease of this.dedicatedLeases.values()) lease.dispose();
