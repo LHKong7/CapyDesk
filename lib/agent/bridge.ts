@@ -1331,8 +1331,8 @@ export class AgentBridge {
       }
       // The session grant covers the whole tool, so name the tool, not this call ("点击", not "双击").
       const { label } = describeTool(request.toolName);
-      const labels = request.choices.map((choice) =>
-        choice === "allow" ? "允许" : choice === "deny" ? "拒绝" : `本次会话都允许「${label}」`);
+      const labels = request.choices.map((choice) => request.labels?.[choice]
+        ?? (choice === "allow" ? "允许" : choice === "deny" ? "拒绝" : `本次会话都允许「${label}」`));
       const cardId = `approval-${randomUUID()}`;
       this.permissionOptions.set(cardId, { rpcId: id, agent, labels, choices: request.choices });
       const ui: UIRequest = {

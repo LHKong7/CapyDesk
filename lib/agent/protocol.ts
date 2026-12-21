@@ -21,6 +21,7 @@ import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
 import type { ConceptInput, KnowledgeSettings, KnowledgeSummary } from "../knowledge/knowledge-config";
 import type { BrokenEntry, MemoryEntry, MemoryEntryInput, MemoryStatus, SessionSummary } from "../memory/memory-config";
+import type { ProfileBasics, ProfileEntryInput, ProfileKind, ProfileVisibility, UserProfileSummary } from "../profile/profile-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -342,6 +343,7 @@ export type ClientMessage =
   | SessionRequest
   | TabRequest
   | MemoryRequest
+  | ProfileRequest
   | ReportRequest
   | TaskRequest
   | BoardRequest
@@ -562,6 +564,45 @@ export const MEMORY_REQUEST_TYPES = [
   "memory_history", "memory_read_version", "memory_restore_version", "memory_export", "memory_clear",
 ] as const satisfies readonly MemoryRequest["type"][];
 
+/**
+ * The user profile, from its settings page (lib/profile/, docs/multi-session-memory-design.md,
+ * part 4). Replies: `profile_get` → `UserProfileOverview`; `profile_set_basics` →
+ * `{ basics, revision }`; `profile_edit_entry`, `profile_accept`, `profile_merge` and
+ * `memory_to_profile` → `{ entry: ProfileEntry }`; `profile_history` → `{ versions: VersionInfo[] }`;
+ * `profile_read_version` → `{ text: string | null }`; `profile_export` → `{ markdown: string }`;
+ * the others `{}`. Every change sends `user_profile` to every tab.
+ */
+export type ProfileRequest =
+  | { type: "profile_get"; requestId: string }
+  /** All the basic fields (an empty one is cleared), with the revision the page shows. */
+  | { type: "profile_set_basics"; requestId: string; basics: ProfileBasics; revision: number }
+  /** Add an entry (no `id`) or change one (`id` with the `revision` the page shows). */
+  | { type: "profile_edit_entry"; requestId: string; id?: string; revision?: number; entry: ProfileEntryInput }
+  | { type: "profile_delete_entry"; requestId: string; id: string; revision?: number }
+  /** Accept a proposal as the user edited it; `revision`: of the entry it changes, as shown. */
+  | { type: "profile_accept"; requestId: string; proposal: string; entry: ProfileEntryInput; revision?: number }
+  /** Put a proposal into entry `into`, with the text the user wrote for it. */
+  | { type: "profile_merge"; requestId: string; proposal: string; into: string; entry: ProfileEntryInput; revision: number }
+  | { type: "profile_reject"; requestId: string; proposal: string }
+  /** The versions of the profile, or of one file (`profile.json`, `entries/<id>.md`). */
+  | { type: "profile_history"; requestId: string; file?: string }
+  | { type: "profile_read_version"; requestId: string; file: string; commit: string }
+  | { type: "profile_restore_version"; requestId: string; file: string; commit: string }
+  | { type: "profile_export"; requestId: string }
+  /**
+   * Move an agent's memory entry into the profile: the user's own entry (no
+   * confirmation); the memory entry is archived. `agentId` may be a tab or instance.
+   */
+  | {
+      type: "memory_to_profile"; requestId: string; agentId: string; id: string; revision: number;
+      kind: ProfileKind; visibility: ProfileVisibility;
+    };
+
+export const PROFILE_REQUEST_TYPES = [
+  "profile_get", "profile_set_basics", "profile_edit_entry", "profile_delete_entry", "profile_accept", "profile_merge",
+  "profile_reject", "profile_history", "profile_read_version", "profile_restore_version", "profile_export", "memory_to_profile",
+] as const satisfies readonly ProfileRequest["type"][];
+
 /** What the memory panel shows of an agent's memory. */
 export interface MemoryOverview {
   enabled: boolean;
@@ -774,6 +815,8 @@ export type ServerMessage =
   | { type: "knowledge_changed"; knowledgeId: string; paths: string[] }
   /** An agent's memory changed (by the agent, the user or a dream), so open memory panels refresh. */
   | { type: "memory_changed"; agentId: string }
+  /** The user profile changed (an edit, a proposal): on connect and after every change. */
+  | { type: "user_profile"; summary: UserProfileSummary }
   /** Every group's summary, sent on connect and whenever one changes. */
   | { type: "groups"; groups: GroupSummary[] }
   /** Every scheduled task's summary, sent on connect and whenever one changes. */

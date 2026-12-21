@@ -15,6 +15,7 @@ import {
   DESKTOP_TOOLS,
   MEMORY_TOOLS,
   PROFILE_LIMITS,
+  PROFILE_TOOLS,
   RECALL_TOOLS,
   SESSION_TOOLS,
   THINKING_LEVELS,
@@ -31,6 +32,7 @@ import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type Workspa
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
+import { ACCESS_TEXT, USER_PROFILE_ACCESS, type UserProfileAccess } from "@/lib/profile/profile-config";
 import { sudoDevicePublicKey } from "@/components/sudo-device-key";
 
 import { AgentAvatar } from "./agent-avatar";
@@ -51,6 +53,8 @@ const TOOL_GROUPS: { label: string; tools: readonly string[]; desktop?: boolean 
   { label: "并行会话", tools: SESSION_TOOLS },
   // Offered only with memory on.
   { label: "记忆", tools: [...MEMORY_TOOLS, ...RECALL_TOOLS] },
+  // Offered unless the user profile is off for the agent.
+  { label: "用户资料", tools: PROFILE_TOOLS },
   { label: "桌面", tools: DESKTOP_TOOLS, desktop: true },
 ];
 
@@ -287,7 +291,11 @@ interface Draft {
   memoryTokens: string;
   memoryRecent: string;
   memoryInGroups: boolean;
+  /** How much of the user profile the agent sees. */
+  userProfile: UserProfileAccess;
 }
+
+const USER_PROFILE_CHOICES = USER_PROFILE_ACCESS.map((value) => ({ value, ...ACCESS_TEXT[value] }));
 
 const BUDGET_LABELS: Record<(typeof BUDGET_FIELDS)[number], { label: string; placeholder: string; step: number }> = {
   dailyCost: { label: "每天费用（美元）", placeholder: "不限", step: 0.01 },
@@ -337,6 +345,7 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     memoryTokens: profile.memory?.coreTokens !== undefined ? String(profile.memory.coreTokens) : "",
     memoryRecent: profile.memory?.recentSessions !== undefined ? String(profile.memory.recentSessions) : "",
     memoryInGroups: profile.memory?.inGroups !== false,
+    userProfile: profile.userProfile ?? "full",
   };
 }
 
@@ -391,6 +400,7 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     limits: draftLimits(draft, base),
     budget: draftBudget(draft),
     memory: draftMemory(draft),
+    userProfile: draft.userProfile === "full" ? undefined : draft.userProfile,
   };
 }
 
@@ -493,7 +503,7 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate }: {
+function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, onOpenProfile, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate }: {
   draft: Draft;
   /** The browser gate's state and sign-in, shown when browser-harness is chosen (an existing agent). */
   browserGate?: ReactNode;
@@ -505,6 +515,8 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
   /** The knowledge bases to mount. */
   knowledge: KnowledgeSummary[];
   onOpenKnowledge?: () => void;
+  /** Open the user profile page. */
+  onOpenProfile?: () => void;
   /** How many dedicated desktops this machine allows (0: none). */
   maxDesktops: number;
   onOpenSkills?: () => void;
@@ -844,6 +856,22 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
         )}
       </Field>
 
+      <Field
+        label="用户资料"
+        hint={
+          <>
+            用户资料是你写下或确认过的关于你自己的信息（称呼、语言、习惯、偏好），所有 agent 共用，会随提示词发给这个 agent 用的模型服务商。agent 发现新的偏好只能提议，由你在“待确认”里决定。
+            {onOpenProfile && (
+              <button type="button" onClick={onOpenProfile} className="ml-1 text-sky-300 hover:text-sky-200">
+                编辑用户资料
+              </button>
+            )}
+          </>
+        }
+      >
+        <Choice value={draft.userProfile} choices={USER_PROFILE_CHOICES} onChange={(value) => set("userProfile", value)} />
+      </Field>
+
       <Field label="MCP 服务器" hint="使用 CapySpark 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
         <Choice value={draft.mcpMode} choices={MCP_CHOICES} onChange={(value) => set("mcpMode", value)} />
         {draft.mcpMode === "pick" && (
@@ -1089,6 +1117,7 @@ export function AgentSettingsDialog({
   skills,
   knowledge,
   onOpenKnowledge,
+  onOpenProfile,
   maxDesktops,
   workspaces,
   sandbox,
@@ -1111,6 +1140,8 @@ export function AgentSettingsDialog({
   skills: SkillSummary[];
   knowledge: KnowledgeSummary[];
   onOpenKnowledge: () => void;
+  /** Open the user profile page. */
+  onOpenProfile?: () => void;
   maxDesktops: number;
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
@@ -1178,6 +1209,7 @@ export function AgentSettingsDialog({
         skills={skills}
         knowledge={knowledge}
         onOpenKnowledge={onOpenKnowledge}
+        onOpenProfile={onOpenProfile}
         maxDesktops={maxDesktops}
         onOpenSkills={onOpenSkills}
         workspaces={workspaces}

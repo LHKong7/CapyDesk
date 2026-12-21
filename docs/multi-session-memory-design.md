@@ -370,12 +370,12 @@ server.ts ─ AgentRegistry ─ ProfileStore（lib/profile/）── <stateDir>/
 
 ### 存储
 
-`<stateDir>/profile/`，文件权限 600：
+`<stateDir>/profile/`，文件权限 600（资料本身在 `files/` 下，它是版本库的工作树，提议和版本库不进版本）：
 
 | 文件 | 内容 |
 |---|---|
-| `profile.json` | 基本信息：`name`（怎么称呼）、`language`（回复语言）、`timezone`、`locale`（日期、数字、单位的习惯）、`about`（一两句背景，如职业、所在单位）、`style`（回复风格）。都可以不填，每项最多 200 字 |
-| `entries/<条目 id>.md` | 其他条目，格式和记忆条目相同（`kind` 只有偏好和事实），多一个 `visibility`：`always`（常驻）或 `on_request`（按需，见下）。最多 100 条，正文最多 600 字 |
+| `files/profile.json` | 基本信息：`name`（怎么称呼）、`language`（回复语言）、`timezone`、`locale`（日期、数字、单位的习惯）、`about`（一两句背景，如职业、所在单位）、`style`（回复风格）。都可以不填，每项最多 200 字 |
+| `files/entries/<条目 id>.md` | 其他条目，格式和记忆条目相同（`kind` 只有偏好和事实），多一个 `visibility`：`always`（常驻）或 `on_request`（按需，见下）。最多 100 条，正文最多 600 字 |
 | `proposals.jsonl` | agent 和梦境的提议，追加写：内容、要新增还是修改哪一条、谁提的（agent、会话、用户原话、`trust`）、状态（待确认/已接受/已拒绝/已合并） |
 | `history.git/` | 版本（`WorkspaceVersions`），作者是用户；接受提议的提交注明来自哪个 agent |
 
@@ -414,7 +414,7 @@ Available on request (user_profile_read; the user approves each read): 手机号
 `user_profile_propose { text, kind, replaces?, quote }`：不需要审批（它只是提议），每轮最多 3 条。
 
 - 服务器先查：和已有条目、待确认的提议、**已拒绝**的提议重复的，合并或忽略（记下已拒绝内容的摘要，同样的提议不再打扰用户）；多个 agent 提议同一件事时合并成一条，证据并列（“3 个 agent 都提到”）。
-- 用户在“设置 → 用户资料 → 待确认”里看到：提议内容、要改哪一条（改的话显示前后对比）、谁提的、用户原话、来源可信度（来自群、任务或含网页内容的会话时标出来），可以修改后接受、拒绝或合并到已有条目。界面顶部和审批收件箱旁显示待确认的数量。
+- 用户在“用户资料 → 待确认”里看到：提议内容、要改哪一条（改的话显示前后对比）、谁提的、用户原话、来源可信度（来自群、任务或含网页内容的会话时标出来），可以修改后接受、拒绝或合并到已有条目。界面顶部和审批收件箱旁显示待确认的数量。
 - 提议的工具结果告诉 agent“已提交，等用户确认”，agent 不能把它当成已保存。
 
 ### 和其他部分的关系
@@ -545,7 +545,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 | `agents/<id>/memory/dreams/<日期>-<序号>.md` | 醒来报告 |
 | `agents/<id>/memory/history.git/` | 记忆的版本 |
 | `agents/<id>/dream/` | 梦境实例的会话（保留最近 30 次）、空的工作目录、`tmp/` |
-| `profile/profile.json`、`profile/entries/`、`profile/proposals.jsonl`、`profile/history.git/` | 用户资料 |
+| `profile/files/profile.json`、`profile/files/entries/`、`profile/proposals.jsonl`、`profile/history.git/` | 用户资料 |
 | `usage/<YYYY-MM>.json` | 新来源 `dream` |
 
 ## 实施阶段
@@ -555,7 +555,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 | 0 前置（已实现） | 会话的选择挪到服务器（`tabs.json`，启动一律 `open`）、会话锁；租约按桌面算（顺带修正独占桌面上成员/任务实例不排队的问题）；`AgentPaths` 能单独指定沙盒 home |
 | 1 并行会话（已实现） | 会话实例 `c-<n>-<id>`、`open_tab`/`close_tab`、标签页界面、历史会话忙时在新标签页打开、`limits.maxSessions`、收件箱和桌面标记的名称；`<parallel_sessions>`、`sessions_list`/`session_send` |
 | 2 记忆（已实现） | `MemoryStore`、记忆条目、版本、`memory_save`/`memory_forget`/`memory_search`、写入检查、`<agent_memory>` 与预算、轻摘要和压缩摘要、`<recent_sessions>`、`session_search`/`session_read`、BM25 索引、实例的读写规则、记忆面板、工具卡片的撤销 |
-| 3 用户资料 | `ProfileStore`、`profile` 模块（段落、`user_profile_read`、`user_profile_propose`）、权限、设置页面、待确认的提议、“移到用户资料”。不依赖阶段 2，可以先做 |
+| 3 用户资料（已实现） | `ProfileStore`、`profile` 模块（段落、`user_profile_read`、`user_profile_propose`）、权限、设置页面、待确认的提议、“移到用户资料”。不依赖阶段 2，可以先做 |
 | 4 梦境 | `ModelGateway.complete`、用量来源 `dream`、调度（cron、空闲、让路）、阶段一流水线、梦境实例和它的配置、写入规则、醒来报告和整次撤销、设置 |
 | 5 子会话（以后） | `session_spawn`/`session_wait`、子标签页、预算拆分 |
 
@@ -580,9 +580,22 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - **`<recent_sessions>` 每个会话只取一次**：会话已经有这一段就沿用，不随后来的会话变化，避免每轮改提示词；`<agent_memory>` 每轮重算，只在变了时发补丁。
 - **每轮最多改 10 次**（`memory_save` 和 `memory_forget` 合计）。
 - **撤销不让修订号倒退**：撤销一次修改是把修改前的内容作为新修订写回（新增的撤销就是删除），恢复旧版本同样；都是一个新版本，可以再撤销。撤销前条目又被改过就拒绝。
-- **查重只对记忆本身**：和用户资料的重复提示等阶段 3。“沉淀到知识库”“移到用户资料”也还没有。
+- **查重只对记忆本身**：和用户资料的重复提示等阶段 3（已加上，见下）。“沉淀到知识库”还没有。
 - **删除会话时摘要直接删除**（不进回收站）：轻摘要随时能从会话文件重建。
 - **测试实例**的临时记忆在 `agents/<id>/test/memory/`，随测试目录一起删除。
+
+阶段 3 实现时和上文不同或补充的地方：
+
+- **资料放在 `profile/files/` 下**：`files/` 是 `WorkspaceVersions` 的工作树，`proposals.jsonl` 和 `history.git/` 在它外面，所以提议的追加写不会产生版本。`proposals.jsonl` 在行数超过条数的 3 倍（至少 200 行）时整理一次。
+- **`user_profile_propose` 的参数**：`kind`、`text`、`quote`（必填：用户的原话，最多 300 字；网页、文件或其他 agent 说的不算），可选 `title`（不给就从正文取）、`replaces`（要改的条目 id）、`visibility`（建议常驻还是按需，用户接受时可以改）。服务器的处理结果有五种：新提议；和一条待确认的提议相似（Dice 相似度 ≥ 0.6），证据并入那一条（同一个 agent 同一个会话只记一次，最多 20 条证据）；和已有条目重复；改动和原条目几乎相同（≥ 0.9）；和一条被拒绝过的同类提议相似（不再打扰用户）。待确认的提议最多 50 条。
+- **`basic` 权限只有 `user_profile_propose`**：看不到条目，也就没有 `user_profile_read`；`off` 两个工具都没有，也不请求段落。
+- **测试实例的提议只检查不保存**：测试实例用 `basic`，`user_profile_propose` 在服务器上做完检查后回答“not stored”，不会出现在待确认里；`user_profile_read` 在能力列表里，不运行（它要用户同意）。
+- **审批卡片的按钮文字**：`permission` 主机请求多了可选的 `labels`，按需读取的卡片是“允许一次 / 本次会话都允许 / 拒绝”。“本次会话都允许”记在 CapySpark 进程里，新会话清空。每次读取（包括本次会话已允许的）都记一条 `REVIEW_ENTRY_TYPE`，聊天里能看到徽标。
+- **证据的可信度由服务器定**：成员实例是 `group`，任务实例是 `task`，会话用过网页工具（`isWebTool`，bridge 记着，CapySpark 也会报）是 `web`，其余 `private`；提议的人记为 agent 本身（实例算到它的 agent 名下）。
+- **段落的位置**：`profile` 模块在 `group`、`memory` 模块之前加载，所以 `<user_profile>` 在群组、记忆、并行会话、工作区和桌面的段落之前（知识库列表在它前面）。取段落失败时沿用会话里已有的那一段。
+- **记忆和资料重复的提示**：`memory_save` 保存后，如果这个 agent 的权限是 `full`，结果里列出资料中相似的条目（“The user profile already says …”），提醒它只记资料之外的部分。
+- **“移到用户资料”**：记忆面板里正在用的偏好、事实、经验（不含待办）可以移；经验移过去算偏好，默认常驻。等于用户新建一条资料，版本说明是“从 <agent> 的记忆移来：标题”，原记忆条目归档。
+- **界面**：智能体栏和切换菜单里有“用户资料”（待确认数的角标）；有待确认的提议时，聊天顶部和群组的审批收件箱旁有一个按钮直接打开“待确认”。资料页有基本信息、条目、待确认（含已处理的）、版本四页和导出；基本信息页显示知识库的用户标识并链接过去。agent 设置里的“用户资料”一节选权限，写明内容会发给模型服务商。
 
 ## 测试
 
@@ -591,6 +604,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - `scripts/test-agent-memory.ts`（`test:agents`）：`MemoryStore`（格式、并发修订、密钥检查、查重、归档）、常驻段落的排序和预算、BM25（含中文）、轻摘要、实例的读写规则。
 - `scripts/test-agent-user-profile.ts`（`test:agents`）：`ProfileStore`、各权限生成的段落、按需读取的审批（各审批模式、无人值守）、提议的去重、合并和已拒绝内容的抑制、版本。
 - `scripts/test-agent-dreaming.ts`（`test:agents`）：调度（cron、空闲、推迟、让路、跳过）、阶段一的增量和中断续做、梦境实例只有规定的工具、写入规则（`trust` 和 `apply`）、醒来报告和整次撤销、预算。
-- `scripts/test-capyspark-memory.ts`（`test:capyspark`）：`memory`、`sessions`、`profile` 模块的段落和工具，经一个假的 host；`pi-parity.test.ts` 不受影响（只加模块，不改 `loop.ts` 和 `session.ts` 的行为）。
+- `scripts/test-capyspark-profile.ts`（`test:capyspark`）：`profile` 模块的段落、两个工具、按需读取的审批卡片（允许一次、本次会话都允许、拒绝）和每轮上限，经一个假的 host。
+- `scripts/test-capyspark-memory.ts`（`test:capyspark`）：`memory`、`sessions` 模块的段落和工具，经一个假的 host；`pi-parity.test.ts` 不受影响（只加模块，不改 `loop.ts` 和 `session.ts` 的行为）。
 - agent 测试（测试对话框）：脚本模型调用记忆、会话和资料工具各一次，检查在一个会话里记下的内容出现在新会话的提示词里。
 - `scripts/mock-llm.mjs`：能回答梦境摘要请求（固定格式），也能在梦境实例里按 `PLAN:` 调用记忆工具，这样端到端测试不需要真实模型。

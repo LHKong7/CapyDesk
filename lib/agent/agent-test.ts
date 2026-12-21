@@ -37,9 +37,11 @@ import { checkDependencies, which, type DesktopStatus } from "../desktop/manager
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
-import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, MEMORY_TOOLS, RECALL_TOOLS, type AgentProfile } from "./agent-config";
+import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, MEMORY_TOOLS, PROFILE_TOOLS, RECALL_TOOLS, type AgentProfile } from "./agent-config";
 import type { MemoryStore } from "../memory/store";
 import { answerMemoryTool } from "../memory/tools";
+import type { ProfileStore } from "../profile/store";
+import { answerProfileTool } from "../profile/tools";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
 import type {
   BrowserReply,
@@ -83,6 +85,8 @@ export interface AgentTestHost {
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
   /** Where memories are kept; the test's memory is a throwaway one in its own directory. */
   memory?: MemoryStore;
+  /** The user profile: the test instance sees only its basics, and its proposals are not stored. */
+  userProfile?: ProfileStore;
   /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
   knowledge?: {
     answer: (mounts: LaunchKnowledge[], request: KnowledgeToolRequest) => Promise<KnowledgeToolReply>;
@@ -651,6 +655,18 @@ export class AgentTest {
           author: `${this.input.profile.name}（测试）`,
         }, request);
       }
+      case "profile_context":
+      case "profile_read":
+      case "profile_propose":
+        if (!this.host.userProfile || (this.input.profile.userProfile ?? "full") === "off") return { ok: false, error: "The user profile is off." };
+        return answerProfileTool({
+          store: this.host.userProfile,
+          access: "basic",
+          agentId: this.input.profile.id,
+          agentName: this.input.profile.name,
+          trust: "private",
+          dryRun: true,
+        }, request);
       default:
         return { ok: false, error: "unknown request" };
     }
@@ -804,6 +820,7 @@ export class AgentTest {
     await this.browserChecks(has);
     await this.knowledgeChecks(has);
     await this.memoryChecks(has);
+    await this.profileChecks(has);
     // MCP servers connect for the first run: ask again now that runs happened.
     const later = await this.bridge!.capabilities().catch(() => caps);
     const mcpTools = later.tools.filter((tool) => tool.name.startsWith("mcp__") || tool.name === "tool_search");
@@ -813,7 +830,7 @@ export class AgentTest {
     const known = new Set([
       "write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait",
       "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS), ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS,
-      ...MEMORY_TOOLS, ...RECALL_TOOLS,
+      ...MEMORY_TOOLS, ...RECALL_TOOLS, ...PROFILE_TOOLS,
     ]);
     const others = later.tools.filter((tool) => !known.has(tool.name) && !mcpTools.includes(tool));
     if (others.length) {
@@ -858,6 +875,22 @@ export class AgentTest {
     if (has("session_read") && earlier) {
       await this.scripted("tool:session_read", "session_read · 读以前的会话", [{ tool: "session_read", args: { session: earlier, from: "start" } }], ([end]) =>
         textOf(end.content).includes("memory_save") ? pass("读到了上一个会话的内容。") : fail(shorten(textOf(end.content), 200)));
+    }
+  }
+
+  /**
+   * The user profile's tools: the test instance sees only the basics (no
+   * user_profile_read), and a proposal is checked but not stored.
+   */
+  private async profileChecks(has: (name: string) => boolean) {
+    if (has("user_profile_propose")) {
+      await this.scripted("tool:user_profile_propose", "user_profile_propose · 提议用户资料", [{
+        tool: "user_profile_propose",
+        args: { kind: "preference", title: "能力测试", text: "这是一次能力测试的提议，不会保存。", quote: "测试" },
+      }], ([end]) => (textOf(end.content).includes("not stored") ? pass("提议可用（测试中不保存，也不会问你）。") : fail(shorten(textOf(end.content), 200))));
+    }
+    if (has("user_profile_read")) {
+      this.add("tool:user_profile_read", "tools", "user_profile_read · 读取用户资料", skip("读取按需条目要你同意，测试中不执行。"));
     }
   }
 

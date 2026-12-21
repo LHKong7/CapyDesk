@@ -7,6 +7,7 @@ import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type Bo
 import { normalizeBudget, type AgentBudget } from "../usage/usage-config";
 import { normalizeKnowledgeGrants, type KnowledgeGrant } from "../knowledge/knowledge-config";
 import { normalizeMemorySettings, type MemorySettings } from "../memory/memory-config";
+import { normalizeUserProfileAccess, type UserProfileAccess } from "../profile/profile-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -92,6 +93,11 @@ export const SESSION_TOOLS = ["sessions_list", "session_send"] as const;
 export const MEMORY_TOOLS = ["memory_save", "memory_forget", "memory_search"] as const;
 /** Looking back at earlier conversations (capyspark/modules/memory.ts), also only with memory on. */
 export const RECALL_TOOLS = ["session_search", "session_read"] as const;
+/**
+ * The user profile's tools (capyspark/modules/profile.ts): offered unless the
+ * agent's `userProfile` is `off`; user_profile_read only with `full`.
+ */
+export const PROFILE_TOOLS = ["user_profile_read", "user_profile_propose"] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
@@ -163,6 +169,12 @@ export interface AgentProfile {
    * conversations and the tools to look back at them. Off unless set.
    */
   memory?: MemorySettings;
+  /**
+   * What the agent sees of the user profile (lib/profile/): `full` (the
+   * default: the basics, the entries, on-request entries with the user's
+   * approval), `basic` (name, language, time zone, locale) or `off`.
+   */
+  userProfile?: UserProfileAccess;
   createdAt?: number;
 }
 
@@ -429,6 +441,8 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
 
   const memory = normalizeMemorySettings(input.memory);
   if (memory) profile.memory = memory;
+  const userProfile = normalizeUserProfileAccess(input.userProfile);
+  if (userProfile) profile.userProfile = userProfile;
 
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
@@ -442,6 +456,8 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
     p.limits?.maxTurnsPerRun ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
     // Memory on or off (and in groups) changes the tools; its budgets are read as each run starts.
     p.memory?.enabled === true, p.memory?.inGroups !== false,
+    // The user profile's access decides the profile tools; the profile itself is read as each run starts.
+    p.userProfile ?? "full",
   ]);
   return launch(before) !== launch(after);
 }

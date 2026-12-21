@@ -152,8 +152,32 @@ export type MemoryReply =
   | { ok: true; memory: string | null; recent: string | null; writable: boolean; revisions: Record<string, number> }
   | KnowledgeToolReply;
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest | MemoryRequest;
-export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply | MemoryReply;
+/**
+ * The user profile (capyspark/modules/profile.ts; docs/multi-session-memory-design.md,
+ * part 4), answered from the registry's ProfileStore for the asking agent's access.
+ */
+export type ProfileRequest =
+  /** The `<user_profile>` section for a run starting in `session`. */
+  | { op: "profile_context"; session: string }
+  /**
+   * Read an entry (by id or title). An entry shown only on request comes
+   * back as `approval` (its title, no text) until the module asks again with
+   * `approved` after the user allowed it.
+   */
+  | { op: "profile_read"; session: string; entry: string; approved?: boolean }
+  /** Propose an entry, or a change to one (`replaces`); `web`: the conversation read web pages. */
+  | {
+      op: "profile_propose"; session: string; kind: string; title?: string; text: string; replaces?: string;
+      quote?: string; visibility?: string; web?: boolean;
+    };
+
+export type ProfileReply =
+  | { ok: true; section: string | null; access: "full" | "basic" }
+  | { ok: true; approval: { id: string; title: string } }
+  | KnowledgeToolReply;
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest | MemoryRequest | ProfileRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply | MemoryReply | ProfileReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";

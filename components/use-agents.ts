@@ -19,7 +19,8 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { BoardRequest, KnowledgeRequest, MemoryRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, KnowledgeRequest, MemoryRequest, ProfileRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { UserProfileSummary } from "@/lib/profile/profile-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { BoardCard } from "@/lib/tasks/board-types";
@@ -46,7 +47,8 @@ export type RequestMessage =
   | BoardRequest
   | WorkspaceRequest
   | KnowledgeRequest
-  | MemoryRequest;
+  | MemoryRequest
+  | ProfileRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
 export type LoginMessage = Extract<ServerMessage, { type: "provider_login_prompt" | "provider_login_prompt_closed" | "provider_login_event" }>;
@@ -111,6 +113,10 @@ export interface AgentsConnection {
   knowledgeTicks: Record<string, number>;
   /** Counts `memory_changed` by agent (its own id, never a tab's): an open memory panel reloads. */
   memoryTicks: Record<string, number>;
+  /** The user profile's summary (pending proposals, entries). */
+  userProfile: UserProfileSummary;
+  /** Counts `user_profile` messages: an open profile page reloads. */
+  profileTick: number;
   /** Every group's summary. */
   groups: GroupSummary[];
   /** Every scheduled task's summary. */
@@ -183,6 +189,8 @@ export function useAgents(): AgentsConnection {
   const [knowledgeIdentity, setKnowledgeIdentity] = useState<string | null>(null);
   const [knowledgeTicks, setKnowledgeTicks] = useState<Record<string, number>>({});
   const [memoryTicks, setMemoryTicks] = useState<Record<string, number>>({});
+  const [userProfile, setUserProfile] = useState<UserProfileSummary>({ pending: 0, entries: 0, basics: false });
+  const [profileTick, setProfileTick] = useState(0);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [boardCards, setBoardCards] = useState<BoardCard[] | null>(null);
@@ -332,6 +340,10 @@ export function useAgents(): AgentsConnection {
             return;
           case "memory_changed":
             setMemoryTicks((ticks) => ({ ...ticks, [message.agentId]: (ticks[message.agentId] ?? 0) + 1 }));
+            return;
+          case "user_profile":
+            setUserProfile(message.summary);
+            setProfileTick((tick) => tick + 1);
             return;
           case "groups":
             setGroups(message.groups);
@@ -548,6 +560,8 @@ export function useAgents(): AgentsConnection {
     knowledgeIdentity,
     knowledgeTicks,
     memoryTicks,
+    userProfile,
+    profileTick,
     groups,
     tasks,
     boardCards,

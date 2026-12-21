@@ -35,6 +35,8 @@ import {
   SquareTerminal,
   TextCursorInput,
   Undo2,
+  UserPen,
+  UserRound,
   Wrench,
   X,
   type LucideIcon,
@@ -86,6 +88,8 @@ const ICONS: Record<string, LucideIcon> = {
   memory_search: Search,
   session_search: History,
   session_read: ScrollText,
+  user_profile_read: UserRound,
+  user_profile_propose: UserPen,
 };
 
 /**

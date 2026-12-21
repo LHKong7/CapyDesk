@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, BarChart3, BookOpen, Library, CalendarClock, FolderTree, Kanban, Loader2, LogOut, MonitorOff, Plus, Users } from "lucide-react";
+import { AppWindow, BarChart3, BookOpen, CalendarClock, FolderTree, Kanban, Library, Loader2, LogOut, MonitorOff, Plus, UserRound, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
 import { parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
@@ -65,6 +65,8 @@ export function AgentRail({
   onOpenUsage,
   onOpenTasks,
   onOpenBoard,
+  onOpenProfile,
+  profilePending = 0,
   runningTasks = 0,
   groups,
   selectedGroupId,
@@ -85,6 +87,9 @@ export function AgentRail({
   onOpenUsage: () => void;
   onOpenTasks: () => void;
   onOpenBoard: () => void;
+  onOpenProfile: () => void;
+  /** Proposals for the user profile waiting for the user. */
+  profilePending?: number;
   /** Scheduled tasks running now. */
   runningTasks?: number;
   groups: GroupSummary[];
@@ -224,6 +229,18 @@ export function AgentRail({
         className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
       >
         <FolderTree className="size-4" /> 工作区
+      </button>
+      <button
+        type="button"
+        onClick={onOpenProfile}
+        className="mx-2 mb-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-300 hover:bg-white/5 hover:text-white"
+      >
+        <UserRound className="size-4" /> 用户资料
+        {profilePending > 0 && (
+          <span title={`${profilePending} 个提议待确认`} className="ml-auto rounded-full bg-amber-400 px-1.5 text-[11px] font-semibold text-zinc-950">
+            {profilePending > 99 ? "99+" : profilePending}
+          </span>
+        )}
       </button>
       <button
         type="button"

@@ -140,6 +140,10 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
         : args.from === "start" ? "开头" : "结尾";
       return { label: "阅读以前的会话", summary: `${str(args.session, 13)} · ${where}` };
     }
+    case "user_profile_read":
+      return { label: "读取用户资料", summary: str(args.entry, 60) };
+    case "user_profile_propose":
+      return { label: args.replaces ? "提议修改用户资料" : "提议加入用户资料", summary: str(args.title || args.text, 60) };
     default:
       return { label: name, summary: str(args, 60) };
   }

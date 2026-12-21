@@ -15,6 +15,7 @@ import {
   Search,
   Trash2,
   TriangleAlert,
+  UserRound,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -251,7 +252,7 @@ function SummaryItem({ summary }: { summary: SessionSummary }) {
  * adds, edits, pins, archives and deletes entries, confirms pending ones,
  * restores old versions, exports everything as Markdown or clears it.
  */
-export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick, request, onOpenSettings, onClose }: {
+export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick, request, onOpenSettings, onOpenProfile, onClose }: {
   /** The agent, or one of its tabs: the memory is the agent's. */
   agentId: string;
   agentName: string;
@@ -263,9 +264,12 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
   tick: number;
   request: AgentsConnection["request"];
   onOpenSettings?: () => void;
+  /** Open the user profile, after a note was moved there. */
+  onOpenProfile?: () => void;
   onClose: () => void;
 }) {
   const [overview, setOverview] = useState<MemoryOverview | null>(null);
+  const [moved, setMoved] = useState<string | null>(null);
   const [view, setView] = useState<View>("active");
   const [kind, setKind] = useState<MemoryKind | "all">("all");
   const [query, setQuery] = useState("");
@@ -395,6 +399,24 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
               () => void act(entry.id, () => request({ type: "memory_pin", agentId, id: entry.id, pinned: !entry.pinned })))}
             {iconButton("编辑", <Pencil className="size-3.5" />, () => setDraft(draftOf(entry)))}
             {overview?.versions && iconButton("历史版本", <History className="size-3.5" />, () => setHistoryOf(historyOf === entry.id ? null : entry.id))}
+            {entry.status === "active" && entry.kind !== "todo" && iconButton(
+              confirm === `move:${entry.id}` ? "再点一次：移到用户资料（所有 agent 都会看到，这条记忆归档）" : "移到用户资料",
+              <UserRound className="size-3.5" />,
+              () => {
+                if (confirm !== `move:${entry.id}`) {
+                  setConfirm(`move:${entry.id}`);
+                  return;
+                }
+                setConfirm(null);
+                void act(entry.id, async () => {
+                  // A lesson about the user is a preference in the profile.
+                  const kind = entry.kind === "fact" ? "fact" : "preference";
+                  await request({ type: "memory_to_profile", agentId, id: entry.id, revision: entry.revision, kind, visibility: "always" });
+                  setMoved(entry.title);
+                });
+              },
+              confirm === `move:${entry.id}` ? "text-sky-300" : "text-zinc-400 hover:text-white",
+            )}
             {entry.status === "active" && iconButton("忘记（归档）", <Archive className="size-3.5" />, () => status("archived"))}
             {entry.status === "archived" && iconButton(confirm === entry.id ? "再点一次永久删除" : "永久删除", <Trash2 className="size-3.5" />, () => {
               if (confirm !== entry.id) {
@@ -449,6 +471,14 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
         <p className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
           这个 agent 没有打开记忆：它看不到这些内容，也不会再记新的。
           {onOpenSettings && <button type="button" onClick={onOpenSettings} className="ml-1 underline hover:text-white">在 Agent 设置里打开</button>}
+        </p>
+      )}
+
+      {moved && (
+        <p className="flex items-center gap-2 rounded-lg border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-xs text-sky-100">
+          <span className="min-w-0 flex-1">「{moved}」已移到用户资料，所有 agent 都会用到；这条记忆已归档。</span>
+          {onOpenProfile && <button type="button" onClick={onOpenProfile} className="shrink-0 underline hover:text-white">打开用户资料</button>}
+          <button type="button" aria-label="关闭" onClick={() => setMoved(null)} className="shrink-0 text-sky-200/70 hover:text-white"><X className="size-3.5" /></button>
         </p>
       )}
 

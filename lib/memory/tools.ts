@@ -31,6 +31,8 @@ export interface MemoryToolContext {
   web?: boolean;
   /** Memory changed: tell the browser. */
   changed?: () => void;
+  /** User profile entries that say about the same (as the profile shows them), to point out a copy. */
+  profileSimilar?: (text: string) => string[];
 }
 
 const SHOWN_ID = /^- \[(m-[a-z0-9]{6})[,\]]/gm;
@@ -99,7 +101,11 @@ export async function answerMemoryTool(ctx: MemoryToolContext, request: MemoryRe
           trust: request.web || ctx.web ? "web" : "private",
         });
         ctx.changed?.();
-        return { ok: true, text: saveText(outcome), details: details(outcome) };
+        const profile = ctx.profileSimilar?.(`${input.title}\n${input.body}`) ?? [];
+        const text = profile.length
+          ? `${saveText(outcome)}\nThe user profile already says (it comes before your memory; keep a note only for what it adds):\n${profile.join("\n")}`
+          : saveText(outcome);
+        return { ok: true, text, details: details(outcome) };
       }
       case "memory_forget": {
         if (!ctx.writable) return { ok: false, error: "Here (in a group or a scheduled task) you can read your memory but not change it." };

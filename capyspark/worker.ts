@@ -31,6 +31,7 @@ import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
 import { memoryModule } from "./modules/memory";
 import { permissionModule } from "./modules/permission";
+import { profileModule } from "./modules/profile";
 import { sessionsModule } from "./modules/sessions";
 import { sudoModule } from "./modules/sudo";
 import type { HostClient, ModuleFactory } from "./modules/types";
@@ -147,6 +148,8 @@ async function init(config: CapySparkConfig) {
     sudoModule,
     (context) => activityModule(context, terminal),
     (context) => mcpModule(context),
+    // The user profile comes before the group and the agent's memory in the prompt.
+    (context) => profileModule(context),
     (context) => groupModule(context),
     (context) => memoryModule(context),
     // The agent's other chat tabs: the parallel_sessions section, sessions_list and session_send.

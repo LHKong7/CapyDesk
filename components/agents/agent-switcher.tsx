@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, BookOpen, Library, CalendarClock, ChevronDown, FolderTree, Kanban, LogOut, Plus, Users } from "lucide-react";
+import { BarChart3, BookOpen, Library, CalendarClock, ChevronDown, FolderTree, Kanban, LogOut, Plus, UserRound, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { parseTabInstanceId } from "@/lib/agent/agent-config";
@@ -22,6 +22,8 @@ export function AgentSwitcher({
   onOpenUsage,
   onOpenTasks,
   onOpenBoard,
+  onOpenProfile,
+  profilePending = 0,
   groups = [],
   selectedGroup,
   onSelectGroup,
@@ -38,6 +40,9 @@ export function AgentSwitcher({
   onOpenUsage?: () => void;
   onOpenTasks?: () => void;
   onOpenBoard?: () => void;
+  onOpenProfile?: () => void;
+  /** Proposals for the user profile waiting for the user. */
+  profilePending?: number;
   /** Groups appear in the same menu on narrow screens. */
   groups?: GroupSummary[];
   selectedGroup?: GroupSummary | null;
@@ -217,6 +222,22 @@ export function AgentSwitcher({
               className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
             >
               <Kanban className="size-4" /> 任务看板
+            </button>
+          )}
+          {onOpenProfile && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenProfile();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm text-zinc-300 hover:bg-white/5"
+            >
+              <UserRound className="size-4" /> 用户资料
+              {profilePending > 0 && (
+                <span className="ml-auto rounded-full bg-amber-400 px-1.5 text-[11px] font-semibold text-zinc-950">{profilePending > 99 ? "99+" : profilePending}</span>
+              )}
             </button>
           )}
           {onOpenUsage && (

@@ -27,6 +27,7 @@ import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
 import { isMemoryId, MEMORY_STATUSES, type MemoryStatus } from "../memory/memory-config";
+import { isProfileEntryId, isProposalId, PROFILE_KINDS, PROFILE_VISIBILITIES, type ProfileKind, type ProfileVisibility } from "../profile/profile-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 import { isDay } from "../usage/usage-config";
 import { isBoardCardId } from "../tasks/board-types";
@@ -141,6 +142,63 @@ export function parseClientMessage(raw: string): ClientMessage | null {
           return data.id === undefined ? { type: "memory_history", ...base } : id ? { type: "memory_history", ...base, id } : null;
         default:
           return id && commit ? { type: data.type, ...base, id, commit } : null;
+      }
+    }
+    case "profile_get":
+    case "profile_set_basics":
+    case "profile_edit_entry":
+    case "profile_delete_entry":
+    case "profile_accept":
+    case "profile_merge":
+    case "profile_reject":
+    case "profile_history":
+    case "profile_read_version":
+    case "profile_restore_version":
+    case "profile_export":
+    case "memory_to_profile": {
+      if (!isRequestId(data.requestId)) return null;
+      const base = { requestId: data.requestId as string };
+      const id = isProfileEntryId(data.id) ? data.id : null;
+      const proposal = isProposalId(data.proposal) ? data.proposal : null;
+      const revision = Number.isInteger(data.revision) && (data.revision as number) >= 0 ? (data.revision as number) : undefined;
+      const commit = typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit) ? data.commit : null;
+      const file = typeof data.file === "string" && /^(profile\.json|entries\/p-[a-z0-9]{6}\.md)$/.test(data.file) ? data.file : null;
+      // The fields of entries and basics are checked by the registry (checkProfileEntryInput, checkBasics).
+      const entry = isObject(data.entry) ? (data.entry as never) : null;
+      switch (data.type) {
+        case "profile_get":
+        case "profile_export":
+          return { type: data.type, ...base };
+        case "profile_set_basics":
+          return isObject(data.basics) && revision !== undefined ? { type: "profile_set_basics", ...base, basics: data.basics as never, revision } : null;
+        case "profile_edit_entry":
+          if (!entry || (data.id !== undefined && !id)) return null;
+          return { type: "profile_edit_entry", ...base, entry, ...(id ? { id } : {}), ...(revision !== undefined ? { revision } : {}) };
+        case "profile_delete_entry":
+          return id ? { type: "profile_delete_entry", ...base, id, ...(revision !== undefined ? { revision } : {}) } : null;
+        case "profile_accept":
+          return proposal && entry ? { type: "profile_accept", ...base, proposal, entry, ...(revision !== undefined ? { revision } : {}) } : null;
+        case "profile_merge":
+          return proposal && entry && isProfileEntryId(data.into) && revision !== undefined
+            ? { type: "profile_merge", ...base, proposal, into: data.into, entry, revision }
+            : null;
+        case "profile_reject":
+          return proposal ? { type: "profile_reject", ...base, proposal } : null;
+        case "profile_history":
+          return data.file === undefined ? { type: "profile_history", ...base } : file ? { type: "profile_history", ...base, file } : null;
+        case "profile_read_version":
+        case "profile_restore_version":
+          return file && commit ? { type: data.type, ...base, file, commit } : null;
+        case "memory_to_profile":
+          return isTarget(data.agentId) && isMemoryId(data.id) && revision !== undefined
+            && PROFILE_KINDS.includes(data.kind as ProfileKind) && PROFILE_VISIBILITIES.includes(data.visibility as ProfileVisibility)
+            ? {
+              type: "memory_to_profile", ...base, agentId: data.agentId, id: data.id, revision,
+              kind: data.kind as ProfileKind, visibility: data.visibility as ProfileVisibility,
+            }
+            : null;
+        default:
+          return null;
       }
     }
     case "list_sessions":

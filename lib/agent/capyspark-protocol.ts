@@ -40,6 +40,8 @@ export type HostRequest =
       reason: PermissionReason;
       title: string;
       choices: PermissionChoice[];
+      /** The buttons' text, when not the usual 允许 / 本次会话都允许「工具」 / 拒绝. */
+      labels?: Partial<Record<PermissionChoice, string>>;
     }
   /** Propose a root command. The server asks the user before running it. */
   | { kind: "sudo"; toolCallId: string; command: string; reason: string }
@@ -139,6 +141,11 @@ export interface CapySparkConfig {
    * in a group or a scheduled task, which only read it).
    */
   memory?: { writable: boolean };
+  /**
+   * What the agent sees of the user profile (capyspark/modules/profile.ts):
+   * `full` or `basic`; undefined (access `off`) gives no section and no tools.
+   */
+  userProfile?: "full" | "basic";
 }
 
 /** What `get_capabilities` reports: the tools the model is given and the skills it can load. */

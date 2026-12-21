@@ -264,6 +264,9 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const memory = profile.memory?.enabled !== true || (launch.group && profile.memory.inGroups === false)
     ? undefined
     : { writable: !launch.group && !task };
+  // The user profile: the agent's access (members, tasks and tabs follow it); an agent test sees only the basics.
+  const access = profile.userProfile ?? "full";
+  const userProfile = access === "off" ? undefined : launch.selfTest ? "basic" : access;
   if (harness) skillDirs.push(path.join(launch.builtinSkillsDir ?? builtinSkillsDir(), BROWSER_HARNESS_SKILL));
   return {
     protocol: 1,
@@ -302,5 +305,6 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     ...(launch.selfTest ? { selfTest: true } : {}),
     ...(launch.parallelSessions ? { parallelSessions: true } : {}),
     ...(memory ? { memory } : {}),
+    ...(userProfile ? { userProfile } : {}),
   };
 }

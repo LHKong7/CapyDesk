@@ -63,6 +63,8 @@ import type {
   DesktopRequest,
   MemoryReply,
   MemoryRequest as AgentMemoryRequest,
+  ProfileReply,
+  ProfileRequest as AgentProfileRequest,
   ServerReply,
   ServerRequest,
   SessionsReply,
@@ -85,6 +87,7 @@ import {
   type LaterChange,
   type MemoryOverview,
   type MemoryRequest,
+  type ProfileRequest,
   type ReportRequest,
   type ReportTarget,
   type TaskRequest,
@@ -139,6 +142,10 @@ import { checkEntryInput, memoryEnabled, MEMORY_LIMITS, MEMORY_STATUSES } from "
 import { compactionSummary, lightSummary } from "../memory/recall";
 import { MemoryError, MemoryStore } from "../memory/store";
 import { answerMemoryTool } from "../memory/tools";
+import { checkBasics, checkProfileEntryInput, userProfileAccess } from "../profile/profile-config";
+import { profileEntryLine } from "../profile/prompt";
+import { ProfileError, ProfileStore } from "../profile/store";
+import { answerProfileTool } from "../profile/tools";
 import { describeTool } from "./tool-meta";
 import { TaskManager, type RunOutcome } from "../tasks/manager";
 import { TaskStore } from "../tasks/store";
@@ -280,6 +287,8 @@ export class AgentRegistry implements AgentHub {
   readonly knowledge: KnowledgeService;
   /** Agents' memories: their notes and the summaries of their conversations (lib/memory/). */
   readonly memory: MemoryStore;
+  /** The user profile every agent shares; only the user writes it, agents propose (lib/profile/). */
+  readonly userProfile: ProfileStore;
 
   constructor(options: RegistryOptions = {}) {
     this.log = options.log ?? (() => {});
@@ -322,6 +331,7 @@ export class AgentRegistry implements AgentHub {
       broadcast: (message) => this.broadcast(message),
     });
     this.memory = new MemoryStore({ log: this.log });
+    this.userProfile = new ProfileStore(path.join(this.stateDir, "profile"), { log: this.log });
     // Before any bridge: each one is given the gateway (and the media store) when it is added.
     this.media = new HistoryMedia(this.stateDir);
     this.usage = new UsageLedger(this.stateDir, this.log);
@@ -648,7 +658,100 @@ export class AgentRegistry implements AgentHub {
       author: actorName(this.actor(id)),
       web: bridge.readWeb(request.session),
       changed: () => this.memoryChanged(base),
+      // The user profile comes first: a note that repeats it is pointed out.
+      profileSimilar: userProfileAccess(bridge.profile) === "full"
+        ? (text) => this.userProfile.similar(text).map(profileEntryLine)
+        : undefined,
     }, request);
+  }
+
+  // -------------------------------------------------------------------------
+  // The user profile (docs/multi-session-memory-design.md, part 4): one for
+  // the machine; agents see it as their access allows and only propose.
+  // -------------------------------------------------------------------------
+
+  private profileChanged() {
+    this.broadcast({ type: "user_profile", summary: this.userProfile.summary() });
+  }
+
+  /** The profile module's section and tools, for the asking instance (with its agent's access). */
+  private async profileTool(id: string, request: AgentProfileRequest): Promise<ProfileReply> {
+    const bridge = this.bridges.get(id);
+    if (!bridge) return { ok: false, error: "unknown agent" };
+    const access = userProfileAccess(bridge.profile);
+    if (access === "off") return { ok: false, error: "The user profile is off for you." };
+    const base = this.bridges.get(bridge.baseAgentId) ?? bridge;
+    return answerProfileTool({
+      store: this.userProfile,
+      access,
+      agentId: base.id,
+      agentName: base.profile.name,
+      trust: bridge.group ? "group" : bridge.task ? "task" : bridge.readWeb(request.session) ? "web" : "private",
+      changed: () => this.profileChanged(),
+    }, request);
+  }
+
+  /** The profile page's requests. */
+  private async profileRequest(message: ProfileRequest): Promise<unknown> {
+    const store = this.userProfile;
+    let result: unknown = {};
+    try {
+      switch (message.type) {
+        case "profile_get":
+          return store.overview(this.knowledge.store.identity() ?? undefined);
+        case "profile_set_basics":
+          result = await store.setBasics(checkBasics(message.basics), message.revision);
+          break;
+        case "profile_edit_entry": {
+          const input = checkProfileEntryInput(message.entry);
+          result = { entry: (await store.saveEntry({ ...input, ...(message.id ? { id: message.id, revision: message.revision } : {}) })).entry };
+          break;
+        }
+        case "profile_delete_entry":
+          await store.removeEntry(message.id, message.revision);
+          break;
+        case "profile_accept":
+          result = { entry: (await store.accept(message.proposal, checkProfileEntryInput(message.entry), message.revision)).entry };
+          break;
+        case "profile_merge":
+          result = { entry: (await store.mergeInto(message.proposal, message.into, checkProfileEntryInput(message.entry), message.revision)).entry };
+          break;
+        case "profile_reject":
+          await store.reject(message.proposal);
+          break;
+        case "profile_history":
+          return { versions: await store.history(message.file) };
+        case "profile_read_version":
+          return { text: await store.readVersion(message.file, message.commit) };
+        case "profile_restore_version":
+          await store.restoreVersion(message.file, message.commit);
+          break;
+        case "profile_export":
+          return { markdown: store.exportMarkdown() };
+        case "memory_to_profile": {
+          // The user moves a note of an agent's memory into the profile: their own entry, then the note is archived.
+          const bridge = this.bridges.get(message.agentId);
+          if (!bridge) throw new Error("这个 agent 已不存在。");
+          const base = bridge.baseAgentId;
+          const dir = this.memoryDir(base);
+          const note = this.memory.get(dir, message.id);
+          if (!note) throw new Error("这条记忆不存在了。");
+          if (note.revision !== message.revision) throw new Error("这条记忆在你打开之后被改过，请重新打开后再移。");
+          const input = checkProfileEntryInput({ kind: message.kind, title: note.title, body: note.body, visibility: message.visibility });
+          const change = await store.saveEntry(input, `从 ${(this.bridges.get(base) ?? bridge).profile.name} 的记忆移来：${input.title}`);
+          await this.memory.setStatus(dir, note.id, "archived", { by: "user", author: "用户" }, note.revision)
+            .catch((error) => this.log(`agent ${base}: memory entry ${note.id} moved to the profile but not archived: ${(error as Error).message}`));
+          this.memoryChanged(base);
+          result = { entry: change.entry };
+          break;
+        }
+      }
+    } catch (error) {
+      // The store's errors carry the user's wording; git's and the file system's are shown as they are.
+      throw error instanceof ProfileError || error instanceof MemoryError ? new Error(error.message) : error;
+    }
+    this.profileChanged();
+    return result;
   }
 
   /** After a chat run, the conversation's light summary: what it did, from what the server saw (no model call). */
@@ -1003,6 +1106,7 @@ export class AgentRegistry implements AgentHub {
     client.send({ type: "tasks", tasks: this.tasks.summaries() });
     client.send({ type: "board_cards", cards: this.tasks.boardCards() });
     client.send({ type: "voice", settings: readVoiceSettings(this.stateDir) });
+    client.send({ type: "user_profile", summary: this.userProfile.summary() });
     for (const report of this.testReports.values()) client.send({ type: "agent_test", agentId: report.agentId, report });
     return () => {
       // Once: a socket that fails reports both an error and its close, and the
@@ -1344,6 +1448,25 @@ export class AgentRegistry implements AgentHub {
       case "memory_clear": {
         try {
           client?.send({ type: "reply", requestId: message.requestId, data: await this.memoryRequest(message) });
+        } catch (error) {
+          client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
+        }
+        return;
+      }
+      case "profile_get":
+      case "profile_set_basics":
+      case "profile_edit_entry":
+      case "profile_delete_entry":
+      case "profile_accept":
+      case "profile_merge":
+      case "profile_reject":
+      case "profile_history":
+      case "profile_read_version":
+      case "profile_restore_version":
+      case "profile_export":
+      case "memory_to_profile": {
+        try {
+          client?.send({ type: "reply", requestId: message.requestId, data: await this.profileRequest(message) });
         } catch (error) {
           client?.send({ type: "reply", requestId: message.requestId, error: (error as Error).message });
         }
@@ -2082,6 +2205,10 @@ export class AgentRegistry implements AgentHub {
       case "session_search":
       case "session_read":
         return this.memoryTool(agentId, request);
+      case "profile_context":
+      case "profile_read":
+      case "profile_propose":
+        return this.profileTool(agentId, request);
       case "group_sync":
       case "group_context": {
         // Only a member instance's own group: the CapySpark process that asks identifies it.
@@ -2905,6 +3032,7 @@ export class AgentRegistry implements AgentHub {
       browser: (instanceId, request) => this.browserRequest(instanceId, request),
       browserGate: (agentId) => this.gates?.state(agentId),
       memory: this.memory,
+      userProfile: this.userProfile,
       knowledge: {
         answer: (mounts, request) => answerKnowledgeTool(this.knowledge, mounts, request),
         check: (id) => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Brain, FlaskConical, FolderTree, Inbox, Monitor, Settings2, SquarePlus } from "lucide-react";
+import { ArrowLeft, Brain, FlaskConical, FolderTree, Inbox, Monitor, Settings2, SquarePlus, UserRound } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { signOut, useAccessStatus } from "@/components/access";
@@ -29,6 +29,7 @@ import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
 import { MemoryDialog } from "@/components/memory/memory-dialog";
+import { ProfileDialog, type ProfileView } from "@/components/profile/profile-dialog";
 import { SessionTabs, tabsOf, tabTitle } from "@/components/chat/session-tabs";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
 import { BoardDialog } from "@/components/tasks/board-dialog";
@@ -51,7 +52,9 @@ export function Workspace() {
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "memory" | "tasks" | "board" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "memory" | "profile" | "tasks" | "board" | null>(null);
+  /** The user profile page's first tab (its proposals, when opened from their badge). */
+  const [profileView, setProfileView] = useState<ProfileView>("basics");
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** The run report shown, if any. */
@@ -206,6 +209,11 @@ export function Workspace() {
     return paths;
   } : undefined, [uploadTarget, request]);
 
+  const openProfile = (view: ProfileView = "basics") => {
+    setProfileView(view);
+    setDialog("profile");
+  };
+  const profilePending = hub.userProfile.pending;
   const switcher = (
     <AgentSwitcher
       agents={agents}
@@ -218,6 +226,8 @@ export function Workspace() {
       onOpenUsage={() => setDialog("usage")}
       onOpenTasks={() => setDialog("tasks")}
       onOpenBoard={() => setDialog("board")}
+      onOpenProfile={() => openProfile(profilePending ? "proposals" : "basics")}
+      profilePending={profilePending}
       groups={hub.groups}
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
@@ -271,7 +281,19 @@ export function Workspace() {
         onOpenFile={openGroupFile}
         upload={upload}
         title={switcher}
-        headerActions={<ApprovalInbox {...inbox} />}
+        headerActions={(
+          <>
+            {profilePending > 0 && (
+              <IconButton title={`用户资料有 ${profilePending} 个提议待确认`} onClick={() => openProfile("proposals")}>
+                <span className="relative">
+                  <UserRound className="size-4" />
+                  <span className="absolute -right-2 -top-2 rounded-full bg-amber-400 px-1 text-[10px] font-semibold leading-4 text-zinc-950">{profilePending}</span>
+                </span>
+              </IconButton>
+            )}
+            <ApprovalInbox {...inbox} />
+          </>
+        )}
       />
     ) : (
       <div className="flex h-full items-center justify-center text-sm text-zinc-500">这个群组已不存在。</div>
@@ -294,6 +316,15 @@ export function Workspace() {
       badge: count,
       renderPanel: (close) => <ApprovalInboxContent waiting={waiting} onRespond={inbox.onRespond} onOpen={inbox.onOpen} onClose={close} />,
     }];
+    if (profilePending > 0) {
+      headerActions.push({
+        id: "profile-proposals",
+        label: `用户资料有 ${profilePending} 个提议待确认`,
+        icon: <UserRound className="size-4" />,
+        badge: profilePending,
+        onClick: () => openProfile("proposals"),
+      });
+    }
     if (!member && !taskOf) {
       // With one tab, a button for another; with several, the tab row has "+".
       if (agentTabs.length === 1) {
@@ -400,6 +431,8 @@ export function Workspace() {
           onOpenUsage={() => setDialog("usage")}
           onOpenTasks={() => setDialog("tasks")}
           onOpenBoard={() => setDialog("board")}
+          onOpenProfile={() => openProfile(profilePending ? "proposals" : "basics")}
+          profilePending={profilePending}
           runningTasks={hub.tasks.filter((task) => task.running).length}
           groups={hub.groups}
           selectedGroupId={hub.group?.id ?? null}
@@ -467,6 +500,7 @@ export function Workspace() {
           onOpenSkills={() => setDialog("skills")}
           onOpenKnowledge={() => setDialog("knowledge")}
           onOpenWorkspaces={() => setDialog("workspaces")}
+          onOpenProfile={() => openProfile("basics")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
           }}
@@ -518,6 +552,17 @@ export function Workspace() {
             if (summary.tab) selectAgent(summary.tab.agentId);
             setDialog("settings");
           }}
+          onOpenProfile={() => openProfile("entries")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "profile" && (
+        <ProfileDialog
+          initialView={profileView}
+          tick={hub.profileTick}
+          identity={hub.knowledgeIdentity}
+          request={hub.request}
+          onOpenKnowledge={() => setDialog("knowledge")}
           onClose={() => setDialog(null)}
         />
       )}

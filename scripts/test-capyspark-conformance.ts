@@ -425,7 +425,8 @@ async function runScenario(engine: Engine, scenario: Scenario, index: number, se
   fs.mkdirSync(work, { recursive: true });
   for (const [file, content] of Object.entries(scenario.files ?? {})) fs.writeFileSync(path.join(work, file), content);
   // One agent (and so one Agent Terminal tmux server) per scenario.
-  const profile: AgentProfile = { id: `conformance-${process.pid}-${index}`, name: "Conformance", desktop: { mode: "none" } };
+  // pi had no user profile: without it, no profile_context requests and no profile tools.
+  const profile: AgentProfile = { id: `conformance-${process.pid}-${index}`, name: "Conformance", desktop: { mode: "none" }, userProfile: "off" };
   const paths = agentPaths(stateDir, profile.id);
   fs.mkdirSync(path.dirname(paths.settingsFile), { recursive: true });
   fs.writeFileSync(paths.settingsFile, JSON.stringify({ approvalMode: scenario.approvalMode }));
