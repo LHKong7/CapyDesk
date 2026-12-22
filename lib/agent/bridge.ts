@@ -26,14 +26,21 @@ import {
   type ServerRequest,
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
-import { GROUP_MESSAGE_TYPE, SESSION_NOTE_TYPE, type GroupReply, type SessionNoteDetails } from "./approval-shared";
+import {
+  GROUP_MESSAGE_TYPE,
+  SESSION_NOTE_TYPE,
+  SUBSESSION_TASK_TYPE,
+  type GroupReply,
+  type SessionNoteDetails,
+  type SubSessionTaskDetails,
+} from "./approval-shared";
 import type { CapySparkCapabilities, HostRequest, HostRequestRecord, InjectedMessage, PermissionChoice, RunBudget, RunReport } from "./capyspark-protocol";
 import { CapySparkProcess } from "./capyspark-process";
 import type { ModelGateway } from "./model-gateway";
 import { describeTool } from "./tool-meta";
 import { HistoryMedia } from "./history-media";
 import { SessionHistory } from "./history-store";
-import { agentColor, allowsSudoTool, desktopMode, needsRestart, sessionLabel } from "./agent-config";
+import { agentColor, allowsSudoTool, desktopMode, needsRestart, sessionLabel, subSessionLabel } from "./agent-config";
 import { requestSudo, sudoDenied, sudoUnconfirmed } from "./sudo";
 import { validateSudoInput } from "./sudo-shared";
 import {
@@ -187,6 +194,8 @@ export interface BridgeTab {
   agentId: string;
   index: number;
   openedAt: number;
+  /** A sub-session: the chat that started it (its instance id and how it is named), its task's title, and whether it has the desktop. */
+  sub?: { parent: string; parentLabel: string; title: string; desktop?: boolean };
 }
 
 /** How a run ended: its last answer and what it used (null when unknown). */
@@ -429,6 +438,7 @@ export class AgentBridge {
   get displayName(): string {
     if (this._group) return `${this._profile.name} · ${this._group.name}`;
     if (this._task) return `${this._profile.name} · 任务「${this._task.name}」`;
+    if (this._tab?.sub) return `${this._profile.name} · ${subSessionLabel(this._tab.sub.title)}`;
     if (this._tab) return `${this._profile.name} · ${sessionLabel(this._tab.index)}`;
     return this._profile.name;
   }
@@ -487,7 +497,7 @@ export class AgentBridge {
       },
       ...(this._group ? { group: { ...this._group } } : {}),
       ...(this._task ? { task: { ...this._task } } : {}),
-      ...(this._tab ? { tab: { agentId: this._tab.agentId, index: this._tab.index } } : {}),
+      ...(this._tab ? { tab: { agentId: this._tab.agentId, index: this._tab.index, ...(this._tab.sub ? { parent: this._tab.sub.parent, title: this._tab.sub.title } : {}) } } : {}),
       ...(meta.sessionTitle ? { sessionTitle: meta.sessionTitle } : {}),
       workspaces: profile.workspaces
         ? [{ id: profile.workspaces.primary, access: "write" as const, primary: true }, ...(profile.workspaces.extra ?? [])]
@@ -704,6 +714,7 @@ export class AgentBridge {
           terminalRunner: path.join(process.cwd(), "capyspark", "terminal-runner.sh"),
           selfTest: this.selfTest,
           ...(this.dream ? { dream: this.dream } : {}),
+          ...(this._tab?.sub ? { subSession: { parent: this._tab.sub.parent, parentLabel: this._tab.sub.parentLabel, title: this._tab.sub.title } } : {}),
         }),
       });
       agent.on("event", (event) => { if (this.agentProcess === agent) this.onAgentEvent(event); });
@@ -1212,6 +1223,26 @@ export class AgentBridge {
     }
     await agent.send({ type: "inject", messages: [message], deliver: "context" });
     return "now";
+  }
+
+  /**
+   * A sub-session's task (docs/multi-session-memory-design.md, part 6): into
+   * the conversation as a message from the chat that started it, not the
+   * user's, starting a run with `budget` (what that chat's run has left,
+   * merged with the agent's own). The process starts first: on a full
+   * machine this throws at once.
+   */
+  async deliverTask(content: string, details: SubSessionTaskDetails, budget?: RunBudget) {
+    this.lastActiveAt = Date.now();
+    const merged = this.runBudget(budget);
+    const agent = await this.ensureStarted();
+    if (!this.meta.sessionTitle) this.setMeta({ sessionTitle: details.title });
+    await agent.send({
+      type: "inject",
+      messages: [{ customType: SUBSESSION_TASK_TYPE, content, display: true, details }],
+      deliver: "followUp",
+      ...(merged ? { budget: merged } : {}),
+    });
   }
 
   /**

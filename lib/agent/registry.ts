@@ -47,12 +47,18 @@ import {
   desktopMode,
   DREAM_RUN_TOOLS,
   dreamInstanceId,
+  FIRST_SUB_INDEX,
   isAgentId,
+  isSubIndex,
+  MAX_SUB_INDEX,
+  MAX_TAB_INDEX,
   maxSessions,
   normalizeProfile,
   parseTabInstanceId,
   PROFILE_LIMITS,
   sessionLabel,
+  SUBSESSION_LIMITS,
+  subSessionLabel,
   tabInstanceId,
   type AgentProfile,
 } from "./agent-config";
@@ -72,8 +78,10 @@ import type {
   SessionsReply,
   SessionsRequest,
   SiblingSession,
+  SubSessionResult,
 } from "./approval-shared";
-import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTab, type BridgeTask } from "./bridge";
+import { AgentBridge, BudgetExceededError, type AgentClient, type BridgeGroup, type BridgeTab, type BridgeTask, type SettledResult } from "./bridge";
+import { runOutcome, shortAnswer, SubSessions } from "./subsessions";
 import { AgentTest, type AgentTestHost } from "./agent-test";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import { agentDir, agentPaths, dreamPaths, tabPaths, taskPaths, terminalTitle } from "./profile";
@@ -146,7 +154,7 @@ import { checkEntryInput, dreamingEnabled, DREAM_LIMITS, memoryEnabled, MEMORY_L
 import { DreamManager, type DreamHost, type DreamSource, type TidyResult } from "../memory/dream";
 import { dreamSystemPrompt } from "../memory/dream-prompt";
 import { isValidCron } from "../tasks/cron";
-import { compactionSummary, lightSummary } from "../memory/recall";
+import { compactionSummary, lightSummary, withSubSession } from "../memory/recall";
 import { MemoryError, MemoryStore } from "../memory/store";
 import { answerMemoryTool } from "../memory/tools";
 import { checkBasics, checkProfileEntryInput, userProfileAccess } from "../profile/profile-config";
@@ -240,6 +248,12 @@ export class AgentRegistry implements AgentHub {
   private readonly dedicatedLeases = new Map<string, DesktopLease>();
   /** The files each chat tab's latest finished run changed, per workspace (for its sibling tabs). */
   private readonly lastRunFiles = new Map<string, Map<string, string[]>>();
+  /** Sub-sessions: which chat started each, their runs and the budget they share (docs/multi-session-memory-design.md, part 6). */
+  private readonly subs = new SubSessions();
+  /** The sub-session index each agent gives next (they go round, so a closed one's id isn't reused at once). */
+  private readonly subCursor = new Map<string, number>();
+  /** Chats whose current run started sub-sessions: if that run is stopped, so are they. */
+  private readonly watchedParents = new Set<string>();
   private readonly windows: WindowTracker;
   private readonly idleStopMs: number;
   private readonly idleKeepMs: number;
@@ -379,6 +393,9 @@ export class AgentRegistry implements AgentHub {
       onServerRequest: (request, signal) => this.serverRequest(id, request, signal),
       onRunStarted: () => {
         this.activity.beginRun(id);
+        // A sub-session works from its task (or a message) until it settles; a chat's new run shares a new budget with its sub-sessions.
+        if (tab?.sub) this.subs.started(id);
+        else if (chat) this.subs.parentRunStarted(id);
         // The run's changes need a version to go back to.
         for (const grant of this.bridges.get(id)?.summary().workspaces ?? []) {
           if (grant.access === "write") void this.ensureVersions(grant.id);
@@ -390,7 +407,10 @@ export class AgentRegistry implements AgentHub {
       },
       onCredentialsSaved: () => this.credentialsSaved(),
       gateway: this.gateway,
-      onUsage: (usage) => this.recordUsage(base, member ? "group" : task ? "task" : "chat", usage),
+      onUsage: (usage) => {
+        this.recordUsage(base, member ? "group" : task ? "task" : "chat", usage);
+        if (tab?.sub) this.subUsed(id, usage.amount.tokens, usage.amount.cost);
+      },
       agentBudget: () => this.budgetCheck(base),
       prepareDesktop: (current) => this.prepareDesktop(current, member || task || tab ? base : current.id),
       launchWorkspaces: (current) => this.launchWorkspaces(current),
@@ -403,7 +423,14 @@ export class AgentRegistry implements AgentHub {
           }
         : {}),
       ...(task ? { paths: taskPaths(this.stateDir, task.id, task.agentId, board), task } : {}),
-      ...(tab ? { paths: tabPaths(this.stateDir, tab.agentId, tab.index), tab } : {}),
+      ...(tab
+        ? {
+            // A sub-session keeps its conversations in a folder of its agent's session directory.
+            paths: tabPaths(this.stateDir, tab.agentId, tab.index, tab.sub ? this.bridges.get(tab.agentId)?.sessionDirectory() : undefined),
+            tab,
+            ...(tab.sub ? { onSettled: (result: SettledResult) => this.subSettled(id, result) } : {}),
+          }
+        : {}),
       ...(chat
         ? {
             chooseSession: () => this.chooseSession(id),
@@ -434,12 +461,30 @@ export class AgentRegistry implements AgentHub {
     return [agent, ...tabs.sort((a, b) => a.tab!.index - b.tab!.index)];
   }
 
-  /** How a session instance works: its agent's profile with the tab's id (the gated browser and sudo stay with the agent's own tab). */
-  private tabProfile(agent: AgentProfile, index: number): AgentProfile {
-    const profile: AgentProfile = { ...agent, id: tabInstanceId(agent.id, index) };
+  /**
+   * How a session instance works: its agent's profile with the tab's id (the
+   * gated browser and sudo stay with the agent's own tab). A sub-session
+   * starts none of its own, and has no desktop unless its task asked for one.
+   */
+  private tabProfile(agent: AgentProfile, tab: Pick<BridgeTab, "index" | "sub">): AgentProfile {
+    const profile: AgentProfile = { ...agent, id: tabInstanceId(agent.id, tab.index) };
     delete profile.browser;
     delete profile.sudo;
+    if (tab.sub) {
+      delete profile.subSessions;
+      if (!tab.sub.desktop) profile.desktop = { mode: "none" };
+    }
     return profile;
+  }
+
+  /** The user's own tabs of an agent (its sub-sessions left out), the agent's own first. */
+  private userTabs(agentId: string): AgentBridge[] {
+    return this.tabsOf(agentId).filter((bridge) => !bridge.tab?.sub);
+  }
+
+  /** The sub-sessions a chat started that are still open. */
+  private subsOf(parentId: string): AgentBridge[] {
+    return [...this.bridges.values()].filter((bridge) => bridge.tab?.sub?.parent === parentId);
   }
 
   /** The tab of the agent that has this session file open (or will open it when it starts). */
@@ -466,7 +511,8 @@ export class AgentRegistry implements AgentHub {
 
   /** Record the agent's tabs and their sessions (lib/agent/tabs.ts). */
   private saveTabs(agentId: string) {
-    const tabs = this.tabsOf(agentId);
+    // Sub-sessions aren't brought back after a restart: the run that waited for them is gone.
+    const tabs = this.userTabs(agentId);
     if (!tabs.length) return;
     try {
       writeTabs(this.stateDir, agentId, tabs.map((bridge) => ({
@@ -481,6 +527,11 @@ export class AgentRegistry implements AgentHub {
 
   /** After a server restart: the agent's tabs again, each to reopen its own session when it starts. */
   private restoreTabs(agent: AgentBridge) {
+    // Sub-sessions open when the server stopped: their terminals and sandbox /tmp go (their conversations stay).
+    const tabsDir = path.join(agentDir(this.stateDir, agent.id), "tabs");
+    for (const name of fs.existsSync(tabsDir) ? fs.readdirSync(tabsDir) : []) {
+      if (/^\d+$/.test(name) && isSubIndex(Number(name))) fs.rmSync(path.join(tabsDir, name), { recursive: true, force: true });
+    }
     const records = readTabs(this.stateDir, agent.id);
     if (!records.length) return;
     const dir = path.resolve(agent.sessionDirectory());
@@ -492,8 +543,8 @@ export class AgentRegistry implements AgentHub {
         continue;
       }
       const index = parseTabInstanceId(record.instance)?.index;
-      if (!index || this.bridges.has(record.instance)) continue;
-      const tab = this.add(this.tabProfile(agent.profile, index), undefined, undefined, false, { agentId: agent.id, index, openedAt: record.openedAt });
+      if (!index || isSubIndex(index) || this.bridges.has(record.instance)) continue;
+      const tab = this.add(this.tabProfile(agent.profile, { index }), undefined, undefined, false, { agentId: agent.id, index, openedAt: record.openedAt });
       if (file) tab.useSession(file);
     }
   }
@@ -513,14 +564,15 @@ export class AgentRegistry implements AgentHub {
       const holder = this.holderOf(agentId, file);
       if (holder) return { instanceId: holder.id };
     }
-    const tabs = this.tabsOf(agentId);
+    // Sub-sessions don't count: the limit is the user's tabs.
+    const tabs = this.userTabs(agentId);
     const limit = maxSessions(agent.profile);
     if (tabs.length >= limit) throw new Error(`这个 agent 最多同时打开 ${limit} 个会话，请先关闭一个标签页。`);
     const used = new Set(tabs.map((bridge) => bridge.tab?.index ?? 0));
     let index = 1;
     while (used.has(index)) index++;
-    if (index > 8) throw new Error("打开的会话太多了，请先关闭一个标签页。");
-    const bridge = this.add(this.tabProfile(agent.profile, index), undefined, undefined, false, { agentId, index, openedAt: Date.now() });
+    if (index > MAX_TAB_INDEX) throw new Error("打开的会话太多了，请先关闭一个标签页。");
+    const bridge = this.add(this.tabProfile(agent.profile, { index }), undefined, undefined, false, { agentId, index, openedAt: Date.now() });
     if (file) bridge.useSession(file);
     this.saveTabs(agentId);
     this.syncParallel(agentId);
@@ -548,8 +600,13 @@ export class AgentRegistry implements AgentHub {
 
   private async dropTab(bridge: AgentBridge) {
     const tab = bridge.tab;
-    if (!tab) return;
+    if (!tab || this.bridges.get(bridge.id) !== bridge) return;
     const { id } = bridge;
+    // A chat's sub-sessions close with it.
+    for (const child of this.subsOf(id)) await this.dropTab(child);
+    if (tab.sub) this.subs.closed(id);
+    this.subs.parentGone(id);
+    this.watchedParents.delete(id);
     for (const state of this.clients.values()) {
       state.subscriptions.get(id)?.();
       state.subscriptions.delete(id);
@@ -560,7 +617,7 @@ export class AgentRegistry implements AgentHub {
     this.lastRunFiles.delete(id);
     await bridge.shutdown();
     this.activity.forgetReader(id);
-    const paths = tabPaths(this.stateDir, tab.agentId, tab.index);
+    const paths = tabPaths(this.stateDir, tab.agentId, tab.index, tab.sub ? path.dirname(bridge.sessionDirectory()) : undefined);
     execFile("tmux", ["-L", paths.tmuxSocket, "kill-server"], () => {});
     // Its Agent Terminal, sandbox /tmp and browser profile; the sessions are the agent's and stay.
     fs.rmSync(path.dirname(paths.instructionsFile), { recursive: true, force: true });
@@ -568,7 +625,7 @@ export class AgentRegistry implements AgentHub {
 
   /** How a chat tab is named to its siblings and the model: "会话 1" is the agent's own. */
   private tabLabel(bridge: AgentBridge): string {
-    return sessionLabel(bridge.tab?.index ?? 0);
+    return bridge.tab?.sub ? subSessionLabel(bridge.tab.sub.title) : sessionLabel(bridge.tab?.index ?? 0);
   }
 
   /** A chat tab and the agent's other tabs, as they are now (the `<parallel_sessions>` section, sessions_list). */
@@ -590,11 +647,7 @@ export class AgentRegistry implements AgentHub {
       : summary.status === "error" ? "error" : summary.status === "stopped" ? "stopped" : "idle";
     const step = working && summary.step ? describeTool(summary.step.toolName, summary.step.args) : null;
     const changes = working ? this.activity.runFiles(tab.id) : this.lastRunFiles.get(tab.id) ?? new Map<string, string[]>();
-    const files: string[] = [];
-    for (const [workspaceId, paths] of changes) {
-      const name = this.workspaces.get(workspaceId)?.name ?? workspaceId;
-      for (const file of paths) if (files.length < 20) files.push(`${name}/${file}`);
-    }
+    const files = this.fileNames(changes);
     return {
       id: tab.id,
       label: this.tabLabel(tab),
@@ -603,6 +656,7 @@ export class AgentRegistry implements AgentHub {
       ...(step ? { step: shorten(step.summary ? `${step.label}: ${step.summary}` : step.label, 160) } : {}),
       files,
       activeAt: tab.lastActiveAt,
+      ...(tab.tab?.sub ? { sub: { parent: tab.tab.sub.parent, title: tab.tab.sub.title } } : {}),
     };
   }
 
@@ -621,6 +675,204 @@ export class AgentRegistry implements AgentHub {
     const delivered = await target.deliverNote(content, { from: id, label, title });
     this.log(`agent ${bridge.baseAgentId}: note from ${id} to ${target.id} (${delivered})`);
     return { ok: true, delivered };
+  }
+
+  /** Files changed, per workspace, as "<workspace name>/<path>" (at most `max`). */
+  private fileNames(changes: Map<string, string[]>, max = 20): string[] {
+    const files: string[] = [];
+    for (const [workspaceId, paths] of changes) {
+      const name = this.workspaces.get(workspaceId)?.name ?? workspaceId;
+      for (const file of paths) if (files.length < max) files.push(`${name}/${file}`);
+    }
+    return files;
+  }
+
+  // -------------------------------------------------------------------------
+  // Sub-sessions (docs/multi-session-memory-design.md, part 6): a chat hands a
+  // task to a session of its own, a tab under it, and waits for the answer.
+  // -------------------------------------------------------------------------
+
+  /** session_spawn: start a sub-session for a task under the asking chat. Fails at once without a run slot. */
+  private async subSessionSpawn(parentId: string, request: Extract<SessionsRequest, { op: "subsession_spawn" }>): Promise<SessionsReply> {
+    const parent = this.bridges.get(parentId);
+    if (!parent || parent.isBackground || parent.tab?.sub) return { ok: false, error: "Only the agent's own chats start sub-sessions." };
+    if (parent.profile.subSessions !== true) return { ok: false, error: "Sub-sessions are off for you." };
+    const agent = this.bridges.get(parent.baseAgentId);
+    if (!agent) return { ok: false, error: "The agent no longer exists." };
+    const title = typeof request.title === "string" ? request.title.trim().replace(/\s+/g, " ") : "";
+    const task = typeof request.task === "string" ? request.task.trim() : "";
+    if (!title || !task) return { ok: false, error: "Give a title and a task." };
+    if ([...title].length > SUBSESSION_LIMITS.title || task.length > SUBSESSION_LIMITS.task) return { ok: false, error: "The title or the task is too long." };
+    // What the chat's run has left is shared by the sub-sessions it starts.
+    const left = budgetOf(request.budget);
+    const pool = this.subs.poolFor(parentId, left);
+    const share = SubSessions.share(pool, left);
+    if (pool?.exhausted || (share && ((share.maxTokens ?? 1) <= 0 || (share.maxCost ?? 1) <= 0))) {
+      return { ok: false, error: "This run's budget is used up: no sub-session can start." };
+    }
+    // At most `open` sub-sessions of a chat are open: a new one closes the oldest that is done.
+    const open = this.subsOf(parentId).sort((a, b) => a.tab!.openedAt - b.tab!.openedAt);
+    if (open.length >= SUBSESSION_LIMITS.open) {
+      const done = open.find((bridge) => !this.subs.get(bridge.id)?.working && bridge.status !== "running" && !bridge.hasPendingRequests);
+      if (!done) return { ok: false, error: `You already have ${SUBSESSION_LIMITS.open} sub-sessions working; wait for one (session_wait) first.` };
+      await this.dropTab(done);
+    }
+    const index = this.nextSubIndex(agent.id);
+    if (!index) return { ok: false, error: "The agent has too many sub-sessions open; wait for some to finish." };
+    const conversation = parent.summary().sessionTitle ?? null;
+    const label = this.tabLabel(parent);
+    const tab: BridgeTab = {
+      agentId: agent.id,
+      index,
+      openedAt: Date.now(),
+      sub: {
+        parent: parentId,
+        parentLabel: conversation ? `${label} (${JSON.stringify(conversation)})` : label,
+        title,
+        desktop: request.desktop === true && desktopMode(agent.profile) !== "none",
+      },
+    };
+    const bridge = this.add(this.tabProfile(agent.profile, tab), undefined, undefined, false, tab);
+    this.subs.add({ id: bridge.id, agentId: agent.id, parent: parentId, title, openedAt: tab.openedAt, pool });
+    this.subs.started(bridge.id);
+    this.watchParent(parent);
+    this.syncParallel(agent.id);
+    this.scheduleRoster();
+    try {
+      // The conversation's title is in the sub-session's system prompt (parentLabel) and the card's details.
+      await bridge.deliverTask(`[来自「${label}」的子任务「${title}」]\n${task}`, { from: parentId, label, conversation, title }, share);
+    } catch (error) {
+      // It never started (no run slot, no budget left): its tab goes again.
+      this.log(`agent ${agent.id}: sub-session ${bridge.id} could not start: ${(error as Error).message}`);
+      this.subs.forget(bridge.id);
+      await this.dropTab(bridge);
+      this.syncParallel(agent.id);
+      this.scheduleRoster();
+      return { ok: false, error: spawnError(error) };
+    }
+    this.log(`agent ${agent.id}: ${parentId} started sub-session ${bridge.id} (${title})`);
+    return { ok: true, spawned: { id: bridge.id, label: subSessionLabel(title), title } };
+  }
+
+  /** The next free sub-session index of the agent (they go round), or null when all are taken. */
+  private nextSubIndex(agentId: string): number | null {
+    const used = new Set(this.tabsOf(agentId).map((bridge) => bridge.tab?.index ?? 0));
+    const span = MAX_SUB_INDEX - FIRST_SUB_INDEX + 1;
+    const start = this.subCursor.get(agentId) ?? FIRST_SUB_INDEX;
+    for (let step = 0; step < span; step++) {
+      const index = FIRST_SUB_INDEX + ((start - FIRST_SUB_INDEX + step) % span);
+      if (used.has(index)) continue;
+      this.subCursor.set(agentId, index >= MAX_SUB_INDEX ? FIRST_SUB_INDEX : index + 1);
+      return index;
+    }
+    return null;
+  }
+
+  /** If the chat's current run is stopped (or its process goes), the sub-sessions it started stop too. */
+  private watchParent(parent: AgentBridge) {
+    if (this.watchedParents.has(parent.id)) return;
+    this.watchedParents.add(parent.id);
+    void parent.waitSettled().then((result) => {
+      this.watchedParents.delete(parent.id);
+      if (!result.aborted) return;
+      for (const child of this.subsOf(parent.id)) {
+        if (this.subs.get(child.id)?.working) void child.stopWork().catch(() => {});
+      }
+    });
+  }
+
+  /** A sub-session's model reply ended: its share of the chat's run budget. Used up: the run's sub-sessions stop. */
+  private subUsed(id: string, tokens: number, cost: number) {
+    if (!this.subs.used(id, tokens, cost)) return;
+    for (const record of this.subs.poolMates(id)) {
+      this.log(`sub-session ${record.id}: the budget of the run that started it is used up; stopping it`);
+      void this.bridges.get(record.id)?.stopWork().catch(() => {});
+    }
+  }
+
+  /** A sub-session's run settled: its answer is ready for session_wait. */
+  private subSettled(id: string, result: SettledResult) {
+    this.subs.settled(id, {
+      at: Date.now(),
+      aborted: result.aborted,
+      text: result.text,
+      usage: result.usage,
+      ...(result.stopReason ? { stopReason: result.stopReason } : {}),
+      ...(result.error ? { error: result.error } : {}),
+      files: this.fileNames(this.lastRunFiles.get(id) ?? new Map()),
+    });
+    this.scheduleRoster();
+  }
+
+  /** session_wait: until the chat's sub-sessions named are done (or the time is up), then how each stands. */
+  private async subSessionWait(parentId: string, request: Extract<SessionsRequest, { op: "subsession_wait" }>, signal?: AbortSignal): Promise<SessionsReply> {
+    const ids = Array.isArray(request.ids) ? [...new Set(request.ids.filter((id): id is string => typeof id === "string"))].slice(0, 12) : [];
+    if (!ids.length) return { ok: false, error: "Give the ids of the sub-sessions to wait for." };
+    const unknown = ids.filter((id) => this.subs.get(id)?.parent !== parentId);
+    if (unknown.length) {
+      return { ok: false, error: `Not sub-sessions you started (or closed long ago): ${unknown.map((id) => JSON.stringify(id)).join(", ")}. session_spawn gave you their ids.` };
+    }
+    const requested = typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs) ? request.timeoutMs : SUBSESSION_LIMITS.wait.default * 1000;
+    await this.subs.wait(ids, Math.min(SUBSESSION_LIMITS.wait.max * 1000, Math.max(1000, requested)), signal);
+    return { ok: true, results: ids.map((id) => this.subResult(id)) };
+  }
+
+  /** How a sub-session stands, for session_wait. */
+  private subResult(id: string): SubSessionResult {
+    const record = this.subs.get(id);
+    if (!record) return { id, title: "", status: "closed", files: [] };
+    const bridge = this.bridges.get(id);
+    if (record.working && bridge) {
+      const step = bridge.summary().step;
+      const described = step ? describeTool(step.toolName, step.args) : null;
+      return {
+        id,
+        title: record.title,
+        status: "working",
+        ...(described ? { step: shorten(described.summary ? `${described.label}: ${described.summary}` : described.label, 160) } : {}),
+        files: this.fileNames(this.activity.runFiles(id)),
+      };
+    }
+    const last = record.last;
+    if (!last) return { id, title: record.title, status: record.closed ? "closed" : "stopped", ...(record.closed ? {} : { reason: "it has not run" }), files: [] };
+    return {
+      id,
+      title: record.title,
+      ...runOutcome(last, record.pool?.exhausted === true),
+      answer: shortAnswer(last.text, SUBSESSION_LIMITS.answerChars),
+      files: last.files,
+      usage: last.usage,
+      run: record.runs,
+    };
+  }
+
+  /** A sub-session's run goes into the summary of the conversation that started it (with memory on). */
+  private async summarizeSubRun(bridge: AgentBridge, changes: Map<string, string[]>, report: RunReport) {
+    const sub = bridge.tab?.sub;
+    const parent = sub ? this.bridges.get(sub.parent) : undefined;
+    const sessionId = parent?.snapshot().sessionId;
+    if (!sub || !parent || !sessionId) return;
+    const base = bridge.baseAgentId;
+    const dir = this.memoryDir(base);
+    try {
+      const file = parent.currentSessionFile;
+      const now = new Date().toISOString();
+      await this.memory.writeSummary(dir, withSubSession(this.memory.summary(dir, sessionId), {
+        session: sessionId,
+        title: (file ? await sessionTitle(file).catch(() => null) : null) ?? "",
+        started: (file && sessionStarted(file)) || now,
+        now,
+        workspaces: this.launchWorkspaces(bridge.profile).map((workspace) => workspace.id),
+        subTitle: sub.title,
+        outcome: report.stopReason === "error" ? "error" : report.stopReason === "stop" ? "done" : "stopped",
+        answer: report.lastAssistantText,
+        files: this.fileNames(changes, 30),
+        web: bridge.readWeb(report.sessionId),
+      }));
+      this.memoryChanged(base);
+    } catch (error) {
+      this.log(`agent ${base}: could not add sub-session ${bridge.id} to the summary of ${sessionId}: ${(error as Error).message}`);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -648,10 +900,11 @@ export class AgentRegistry implements AgentHub {
     return answerMemoryTool({
       store: this.memory,
       dir: this.memoryDir(base),
-      writable: chat,
+      // A sub-session reads the agent's memory and conversations; the chat that started it writes.
+      writable: chat && !bridge.tab?.sub,
       settings: bridge.profile.memory!,
       workspaces: this.launchWorkspaces(bridge.profile).map((workspace) => workspace.id),
-      sessionDir: bridge.sessionDirectory(),
+      sessionDir: bridge.tab?.sub ? this.bridges.get(base)?.sessionDirectory() ?? bridge.sessionDirectory() : bridge.sessionDirectory(),
       summaries: chat,
       author: actorName(this.actor(id)),
       web: bridge.readWeb(request.session),
@@ -1041,6 +1294,8 @@ export class AgentRegistry implements AgentHub {
   /** After a chat run, the conversation's light summary: what it did, from what the server saw (no model call). */
   private async summarizeRun(bridge: AgentBridge, changes: Map<string, string[]>, report: RunReport) {
     if (bridge.group || bridge.task || !memoryEnabled(bridge.profile) || !report.sessionId) return;
+    // A sub-session has no summary of its own: it goes into the starting conversation's.
+    if (bridge.tab?.sub) return this.summarizeSubRun(bridge, changes, report);
     const base = bridge.baseAgentId;
     const dir = this.memoryDir(base);
     try {
@@ -1073,7 +1328,7 @@ export class AgentRegistry implements AgentHub {
   /** A chat conversation was compacted: its summary becomes the conversation's. */
   private async summarizeCompaction(id: string, text: string) {
     const bridge = this.bridges.get(id);
-    if (!bridge || bridge.group || bridge.task || !memoryEnabled(bridge.profile)) return;
+    if (!bridge || bridge.group || bridge.task || bridge.tab?.sub || !memoryEnabled(bridge.profile)) return;
     const sessionId = bridge.snapshot().sessionId;
     if (!sessionId) return;
     const base = bridge.baseAgentId;
@@ -1838,6 +2093,7 @@ export class AgentRegistry implements AgentHub {
         const id = command.agentId ?? DEFAULT_AGENT_ID;
         const bridge = this.bridges.get(id);
         if (!bridge) throw new Error("这个 agent 已不存在。");
+        if (bridge.tab?.sub && command.type === "new_session") throw new Error("子会话不能开始新对话，可以关掉它的标签页。");
         return bridge.handle(command, client && this.tagged(client, id));
       }
     }
@@ -1917,7 +2173,7 @@ export class AgentRegistry implements AgentHub {
     }
     const agent = this.bridges.get(agentId);
     if (!agent) return;
-    for (const tab of this.tabsOf(agentId).slice(1)) await tab.updateProfile(this.tabProfile(agent.profile, tab.tab!.index));
+    for (const tab of this.tabsOf(agentId).slice(1)) await tab.updateProfile(this.tabProfile(agent.profile, tab.tab!));
     for (const task of this.tasks.tasks()) {
       if (task.agentId !== agentId) continue;
       for (const board of [false, true]) {
@@ -2504,6 +2760,10 @@ export class AgentRegistry implements AgentHub {
         return this.sessionsContext(agentId);
       case "session_send":
         return this.sessionSend(agentId, request);
+      case "subsession_spawn":
+        return this.subSessionSpawn(agentId, request);
+      case "subsession_wait":
+        return this.subSessionWait(agentId, request, signal);
       case "memory_context":
       case "memory_save":
       case "memory_forget":
@@ -2783,9 +3043,9 @@ export class AgentRegistry implements AgentHub {
     const owner = self?.desktopOwner ?? id;
     const desktopUp = dedicated && (await getDesktopStatus(desktopStateDir(owner, this.stateDir))).running;
     const budget = MEMORY_BUDGET.agent + (dedicated && !desktopUp ? MEMORY_BUDGET.desktop : 0);
-    // Group members and tasks never take the last slot: a private chat with the user can always start.
+    // Group members, tasks and sub-sessions never take the last slot: a private chat with the user can always start.
     const max = this.limits.maxRunningAgents;
-    const limit = self?.isBackground && max > 1 ? max - 1 : max;
+    const limit = (self?.isBackground || self?.tab?.sub) && max > 1 ? max - 1 : max;
     const full = () => others().length >= limit || !hasRoomFor(budget);
     while (full()) {
       if (await this.yieldDreams(`agent ${id} needs a run slot`)) continue;
@@ -2805,7 +3065,7 @@ export class AgentRegistry implements AgentHub {
     }
     if (others().length >= limit) {
       throw new CapacityError(
-        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${max} 个${limit < max ? "（群成员最多用 " + limit + " 个，留一个给私聊）" : ""}。请先停止或等待其中一个完成。`,
+        `已有 ${others().length} 个 agent 在运行，这台机器最多同时运行 ${max} 个${limit < max ? "（群成员、定时任务和子会话最多用 " + limit + " 个，留一个给私聊）" : ""}。请先停止或等待其中一个完成。`,
       );
     }
     if (!hasRoomFor(MEMORY_BUDGET.agent)) {
@@ -2946,6 +3206,7 @@ export class AgentRegistry implements AgentHub {
   private async sessionRequest(message: SessionRequest): Promise<unknown> {
     const bridge = this.bridges.get(message.agentId);
     if (!bridge) throw new Error("这个 agent 已不存在。");
+    if (bridge.tab?.sub) throw new Error("子会话只有这一个对话，没有历史会话。");
     // The agent's chat tabs share its conversations; group members and tasks have their own.
     const tabs = bridge.isBackground ? [bridge] : this.tabsOf(bridge.baseAgentId);
     switch (message.type) {
@@ -3370,6 +3631,7 @@ export class AgentRegistry implements AgentHub {
   }
 
   async shutdown() {
+    this.subs.dispose();
     if (this.rosterTimer) clearTimeout(this.rosterTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     for (const waiter of [...this.waiting.values()]) waiter.reject(new AdmitCancelled("服务器正在关闭。"));
@@ -3426,4 +3688,21 @@ function listPath(input: unknown): string {
   const segments = workspaceRelativePath(input);
   if (!segments?.length) throw new Error("路径无效。");
   return segments.join("/");
+}
+
+/** A spawn's budget as CapySpark sent it (what the chat's run has left); null without one. */
+function budgetOf(value: unknown): RunBudget | null {
+  if (!value || typeof value !== "object") return null;
+  const { maxTokens, maxCost } = value as Record<string, unknown>;
+  const budget: RunBudget = {};
+  if (typeof maxTokens === "number" && Number.isFinite(maxTokens)) budget.maxTokens = maxTokens;
+  if (typeof maxCost === "number" && Number.isFinite(maxCost)) budget.maxCost = maxCost;
+  return budget.maxTokens === undefined && budget.maxCost === undefined ? null : budget;
+}
+
+/** Why a sub-session could not start, for the model. */
+function spawnError(error: unknown): string {
+  if (error instanceof CapacityError) return "No run slot is free on this machine for a sub-session now. Do the task yourself, or try again later.";
+  if (error instanceof BudgetExceededError) return "The agent's budget is used up: no sub-session can start.";
+  return `The sub-session could not start: ${(error as Error).message}`;
 }

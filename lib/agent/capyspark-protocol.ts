@@ -149,6 +149,17 @@ export interface CapySparkConfig {
    * `full` or `basic`; undefined (access `off`) gives no section and no tools.
    */
   userProfile?: "full" | "basic";
+  /**
+   * The agent may start sub-sessions (capyspark/modules/subsessions.ts):
+   * session_spawn and session_wait, answered by the server.
+   */
+  subSessions?: boolean;
+  /**
+   * This process is a sub-session: a chat started it for one task (`parent`:
+   * that chat's instance id, `parentLabel` how it is named), and its answer
+   * goes back there. It starts none itself.
+   */
+  subSession?: { parent: string; parentLabel: string; title: string };
 }
 
 /** What `get_capabilities` reports: the tools the model is given and the skills it can load. */

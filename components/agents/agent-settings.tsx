@@ -18,6 +18,8 @@ import {
   PROFILE_TOOLS,
   RECALL_TOOLS,
   SESSION_TOOLS,
+  SUBSESSION_LIMITS,
+  SUBSESSION_TOOLS,
   THINKING_LEVELS,
   type AgentProfile,
   type AgentProfileInput,
@@ -52,6 +54,8 @@ const TOOL_GROUPS: { label: string; tools: readonly string[]; desktop?: boolean 
   { label: "浏览器", tools: BROWSER_TOOLS },
   // Offered only while the agent has several chat tabs open.
   { label: "并行会话", tools: SESSION_TOOLS },
+  // Offered only with sub-sessions on (below the turn limit).
+  { label: "子会话", tools: SUBSESSION_TOOLS },
   // Offered only with memory on.
   { label: "记忆", tools: [...MEMORY_TOOLS, ...RECALL_TOOLS] },
   // Offered unless the user profile is off for the agent.
@@ -286,6 +290,8 @@ interface Draft {
   mcpServers: string[];
   /** Turns per run at most; "" for no limit. */
   maxTurns: string;
+  /** Its chats may hand tasks to sub-sessions (session_spawn). */
+  subSessions: boolean;
   /** The usage budget's fields as typed; "" for no limit. */
   budget: Record<(typeof BUDGET_FIELDS)[number], string>;
   memory: boolean;
@@ -353,6 +359,7 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     mcpMode: !profile.mcp?.servers ? "all" : profile.mcp.servers.length ? "pick" : "none",
     mcpServers: profile.mcp?.servers ?? [],
     maxTurns: profile.limits?.maxTurnsPerRun ? String(profile.limits.maxTurnsPerRun) : "",
+    subSessions: profile.subSessions === true,
     budget: Object.fromEntries(BUDGET_FIELDS.map((field) => [field, profile.budget?.[field] ? String(profile.budget[field]) : ""])) as Draft["budget"],
     memory: profile.memory?.enabled === true,
     memoryTokens: profile.memory?.coreTokens !== undefined ? String(profile.memory.coreTokens) : "",
@@ -449,6 +456,7 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     browser: draft.browser === "harness" ? { mode: "harness" } : undefined,
     mcp: draft.mcpMode === "all" ? undefined : { servers: draft.mcpMode === "none" ? [] : draft.mcpServers },
     limits: draftLimits(draft, base),
+    subSessions: draft.subSessions ? true : undefined,
     budget: draftBudget(draft),
     memory: draftMemory(draft),
     userProfile: draft.userProfile === "full" ? undefined : draft.userProfile,
@@ -1115,6 +1123,12 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
               ))}
             </div>
           </Field>
+          <Check
+            checked={draft.subSessions}
+            onChange={(checked) => set("subSessions", checked)}
+            label="允许开子会话"
+            hint={`对话时可以把独立的任务交给子会话同时去做，再取回结果（每次运行最多 ${SUBSESSION_LIMITS.perRun} 个，花费算在这次运行的预算里，默认不用桌面）。子会话显示在对话标签页下面，可以单独查看和停止；机器没有空闲的运行名额时开不了。`}
+          />
           <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 CapySpark 运行时时生效）。">
             <input
               type="number"

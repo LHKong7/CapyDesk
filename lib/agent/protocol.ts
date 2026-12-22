@@ -181,8 +181,11 @@ export interface AgentSummary {
   group?: { id: string; name: string; agentId: string };
   /** A task instance: the agent `agentId` running scheduled task `id`. */
   task?: { id: string; name: string; agentId: string };
-  /** A session instance: extra chat tab `index` (1–8) of the agent `agentId`; the agent's own tab has none. */
-  tab?: { agentId: string; index: number };
+  /**
+   * A session instance: extra chat tab `index` (1–8) of the agent `agentId`; the agent's own tab has none.
+   * A sub-session (index 9–39) also names the chat that started it (`parent`, an instance id) and its task's `title`.
+   */
+  tab?: { agentId: string; index: number; parent?: string; title?: string };
   /** The title of the conversation it has open, once it has one. */
   sessionTitle?: string;
   /** The workspaces it works with (the primary one first). */

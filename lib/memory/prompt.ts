@@ -108,8 +108,12 @@ export function recentSessionsSection(summaries: SessionSummary[]): string | nul
 /** A summary as session_search shows it. */
 export function summaryText(summary: SessionSummary, max = 600): string {
   const parts = [summaryLine(summary)];
-  const detail = flat([summary.summary, summary.lastRequest && `Latest request: ${summary.lastRequest}`, summary.lastAnswer && `Latest answer: ${summary.lastAnswer}`]
-    .filter(Boolean).join(" "));
+  const detail = flat([
+    summary.summary,
+    summary.lastRequest && `Latest request: ${summary.lastRequest}`,
+    summary.lastAnswer && `Latest answer: ${summary.lastAnswer}`,
+    summary.subSessions?.length && `Sub-sessions: ${summary.subSessions.join("; ")}`,
+  ].filter(Boolean).join(" "));
   if (detail) parts.push(`  ${detail.length > max ? `${detail.slice(0, max)}…` : detail}`);
   return parts.join("\n");
 }

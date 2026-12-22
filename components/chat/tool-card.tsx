@@ -16,6 +16,8 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  GitBranchPlus,
+  GitMerge,
   Globe,
   History,
   Hourglass,
@@ -84,6 +86,8 @@ const ICONS: Record<string, LucideIcon> = {
   knowledge_compute: Calculator,
   sessions_list: Rows3,
   session_send: MessageSquareShare,
+  session_spawn: GitBranchPlus,
+  session_wait: GitMerge,
   memory_save: Brain,
   memory_forget: Archive,
   memory_search: Search,
@@ -124,6 +128,44 @@ function MemoryUndo({ details }: { details: unknown }) {
       {state === "working" ? <Loader2 className="size-3 animate-spin" /> : <Undo2 className="size-3" />}
       {failed ? "撤销失败" : "撤销"}
     </button>
+  );
+}
+
+/** Opens a sub-session's tab (by its instance id). Given by the page for the agent in the chat. */
+export const OpenTabContext = createContext<((id: string) => void) | null>(null);
+
+const SUB_STATUS: Record<string, string> = { done: "完成", stopped: "停下了", error: "出错", working: "仍在工作", closed: "已关闭" };
+
+/** Links to the sub-sessions a session_spawn or session_wait card names (its details). */
+function SubSessionLinks({ name, details }: { name: string; details: unknown }) {
+  const open = useContext(OpenTabContext);
+  if (!open || !details || typeof details !== "object") return null;
+  const items: { id: string; text: string }[] = [];
+  if (name === "session_spawn") {
+    const spawned = details as { id?: unknown; title?: unknown };
+    if (typeof spawned.id === "string") items.push({ id: spawned.id, text: `查看子会话「${String(spawned.title ?? "")}」` });
+  } else {
+    for (const result of ((details as { results?: unknown }).results ?? []) as { id?: unknown; title?: unknown; status?: unknown }[]) {
+      if (typeof result?.id === "string" && result.status !== "closed") {
+        items.push({ id: result.id, text: `「${String(result.title ?? "")}」${SUB_STATUS[String(result.status)] ?? ""}` });
+      }
+    }
+  }
+  if (!items.length) return null;
+  return (
+    <div className="flex shrink-0 items-center gap-1 pr-2">
+      {items.slice(0, 3).map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          onClick={() => open(item.id)}
+          title="打开它的标签页"
+          className="max-w-40 truncate rounded px-1.5 py-0.5 text-[11px] text-teal-300 hover:bg-white/10 hover:text-teal-200"
+        >
+          {item.text}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -240,6 +282,9 @@ export function ToolCard({
         <StatusIcon status={status} />
       </button>
       {call.name === "memory_save" && status === "done" && <MemoryUndo details={result?.details ?? run?.result?.details} />}
+      {(call.name === "session_spawn" || call.name === "session_wait") && status === "done" && (
+        <SubSessionLinks name={call.name} details={result?.details ?? run?.result?.details} />
+      )}
       </div>
 
       {open && (

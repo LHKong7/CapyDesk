@@ -836,6 +836,9 @@ export class AgentTest {
     if (others.length) {
       this.add("tool:others", "tools", "其他工具", skip(`${others.map((tool) => tool.name).join("、")}：测试不调用。`));
     }
+    if (this.input.profile.subSessions) {
+      this.add("tool:subsessions", "tools", "子会话", skip("session_spawn、session_wait：测试实例不开子会话，测试不调用。"));
+    }
   }
 
   /** The test's throwaway memory (removed with the test's directory). */

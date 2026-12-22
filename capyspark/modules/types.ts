@@ -4,7 +4,7 @@
  * desktop tools, workspaces, groups, MCP — compiled in, with only the hooks
  * they use. A module that throws in `beforeToolCall` blocks the call.
  */
-import type { HostReply, HostRequest, CapySparkConfig, CapySparkConfigPatch } from "../../lib/agent/capyspark-protocol";
+import type { HostReply, HostRequest, CapySparkConfig, CapySparkConfigPatch, RunBudget } from "../../lib/agent/capyspark-protocol";
 import type { ServerReply, ServerRequest } from "../../lib/agent/approval-shared";
 import type { LoopEvent, ToolCallInfo } from "../loop";
 import type { AgentMessage } from "../messages";
@@ -30,6 +30,10 @@ export interface ModuleSession {
   readonly contextWindow?: number;
   /** Tell the user something (a chat notice). */
   notify(level: "info" | "warning" | "error", message: string): void;
+  /** The current run's budget and what it used so far (sub-sessions' work included); null between runs. */
+  runBudget?(): { budget: RunBudget | null; used: { tokens: number; cost: number } } | null;
+  /** Work done for the current run elsewhere (a sub-session's): it counts toward the run's budget. */
+  addRunUsage?(tokens: number, cost: number): void;
 }
 
 export interface ModuleContext {

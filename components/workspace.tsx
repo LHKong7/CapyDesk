@@ -16,7 +16,7 @@ import { ApprovalInbox, ApprovalInboxContent, pendingAgents } from "@/components
 import { FileLinkContext, toBase64, type UploadFiles } from "@/components/chat/attachments";
 import { VoiceContext } from "@/components/chat/voice";
 import { ChatPanel, IconButton, type ChatHeaderAction } from "@/components/chat/chat-panel";
-import { MemoryUndoContext, PathLabelContext } from "@/components/chat/tool-card";
+import { MemoryUndoContext, OpenTabContext, PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
 import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
@@ -31,7 +31,7 @@ import { SessionsDialog } from "@/components/chat/sessions-dialog";
 import { MemoryDialog, type MemoryView } from "@/components/memory/memory-dialog";
 import { dreamCountsText } from "@/components/memory/dreams";
 import { ProfileDialog, type ProfileView } from "@/components/profile/profile-dialog";
-import { SessionTabs, tabsOf, tabTitle } from "@/components/chat/session-tabs";
+import { SessionTabs, tabName, tabsOf, tabTitle, userTabCount } from "@/components/chat/session-tabs";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
 import { BoardDialog } from "@/components/tasks/board-dialog";
 import { TasksDialog } from "@/components/tasks/tasks-dialog";
@@ -42,7 +42,7 @@ import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
 import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList, SkillInput } from "@/lib/agent/protocol";
 import type { DreamState, DreamSuggestion } from "@/lib/memory/memory-config";
 import { isValidCron } from "@/lib/tasks/cron";
-import { maxSessions, parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
+import { maxSessions, parseTabInstanceId } from "@/lib/agent/agent-config";
 import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
@@ -149,7 +149,9 @@ export function Workspace() {
   /** The agent itself, when one of its tabs is open (its dreams are on it). */
   const baseSummary = baseId ? agents?.find((item) => item.id === baseId) : undefined;
   const agentTabs = baseId ? tabsOf(agents, baseId) : [];
-  const tabLimit = state?.profile ? maxSessions(state.profile) : agentTabs.length + 1;
+  // Sub-sessions don't count toward the agent's tab limit.
+  const userTabs = userTabCount(agentTabs);
+  const tabLimit = state?.profile ? maxSessions(state.profile) : userTabs + 1;
   const [tabError, setTabError] = useState<string | null>(null);
   const panelWorkspaces = useMemo(() => {
     if (groupSummary && !showingMember) {
@@ -198,6 +200,8 @@ export function Workspace() {
   const undoMemory = useCallback(async (change: { id: string; commit: string; revision: number }) => {
     await hub.request({ type: "memory_undo", agentId: selectedId, ...change });
   }, [hub, selectedId]);
+  /** A sub-session's tab: one conversation, no history to switch to (docs/multi-session-memory-design.md, part 6). */
+  const subTab = Boolean(summary?.tab?.parent);
   const { request } = hub;
   const spent = useAgentSpent(request, dialog === "settings" ? profile?.id ?? null : null);
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
@@ -390,6 +394,11 @@ export function Workspace() {
     chat = (
       <PathLabelContext.Provider value={pathLabel}>
       <MemoryUndoContext.Provider value={undoMemory}>
+      <OpenTabContext.Provider value={member || taskOf ? null : (id: string) => {
+        // A session_spawn or session_wait card opens the sub-session's tab, while it is open.
+        if (agentTabs.some((tab) => tab.id === id)) selectAgent(id);
+        else setTabError("这个子会话已经关闭了。");
+      }}>
       <RunReportContext.Provider value={openReport}>
       <ChatPanel
         agent={agent}
@@ -400,7 +409,8 @@ export function Workspace() {
         } : undefined}
         onShowDesktop={() => setMobileView("desktop")}
         upload={upload}
-        onOpenSessions={member || taskOf ? undefined : () => setDialog("sessions")}
+        onOpenSessions={member || taskOf || subTab ? undefined : () => setDialog("sessions")}
+        canStartOver={!subTab}
         title={taskOf ? (
           <span className="flex min-w-0 items-center gap-1.5">
             <IconButton title="返回" className="shrink-0" onClick={() => selectAgent(taskOf.agentId)}>
@@ -436,7 +446,7 @@ export function Workspace() {
           <SessionTabs
             tabs={agentTabs}
             selectedId={selectedId}
-            canAdd={agent.connected && agentTabs.length < tabLimit}
+            canAdd={agent.connected && userTabs < tabLimit}
             onSelect={selectAgent}
             onNew={() => openTab()}
             onClose={closeTab}
@@ -446,6 +456,7 @@ export function Workspace() {
         ) : undefined}
       />
       </RunReportContext.Provider>
+      </OpenTabContext.Provider>
       </MemoryUndoContext.Provider>
       </PathLabelContext.Provider>
     );
@@ -563,8 +574,8 @@ export function Workspace() {
           agentName={summary.name}
           request={hub.request}
           busy={summary.status === "running" || summary.requests.length > 0}
-          tabNames={Object.fromEntries(agentTabs.map((tab) => [tab.id, `${sessionLabel(tab.tab?.index ?? 0)} · ${tabTitle(tab)}`]))}
-          canOpenTab={agentTabs.length < tabLimit}
+          tabNames={Object.fromEntries(agentTabs.map((tab) => [tab.id, `${tabName(tab)} · ${tabTitle(tab)}`]))}
+          canOpenTab={userTabs < tabLimit}
           onOpened={(tab) => {
             if (tab && tab !== summary.id) selectAgent(tab);
             else agent.returnToLatest();

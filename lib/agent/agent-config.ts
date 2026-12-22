@@ -86,6 +86,12 @@ export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge
  */
 export const SESSION_TOOLS = ["sessions_list", "session_send"] as const;
 /**
+ * Sub-sessions (capyspark/modules/subsessions.ts, docs/multi-session-memory-design.md,
+ * part 6): the agent hands a task to another session of its own and waits for
+ * it. Offered only with `profile.subSessions`, in the agent's chats.
+ */
+export const SUBSESSION_TOOLS = ["session_spawn", "session_wait"] as const;
+/**
  * CapySpark's memory tools (capyspark/modules/memory.ts): the agent's notes,
  * offered only with memory on (`profile.memory`). In a group or a scheduled
  * task it only has memory_search.
@@ -179,6 +185,11 @@ export interface AgentProfile {
    * approval), `basic` (name, language, time zone, locale) or `off`.
    */
   userProfile?: UserProfileAccess;
+  /**
+   * Sub-sessions: in its chats the agent may hand tasks to sessions of its own
+   * that work at the same time (session_spawn, session_wait). Off unless set.
+   */
+  subSessions?: boolean;
   createdAt?: number;
 }
 
@@ -192,18 +203,47 @@ export function isAgentId(id: string): boolean {
 // ---------------------------------------------------------------------------
 // Parallel sessions (docs/multi-session-memory-design.md): an agent's chat
 // can have several tabs. The first is the agent itself; each further one is
-// a session instance `c-<n>-<agent id>` (n 1–8) with its own CapySpark process.
+// a session instance `c-<n>-<agent id>` with its own CapySpark process: the
+// user's tabs n 1–8, sub-sessions (tabs a chat opened for a task) n 9–39.
 // ---------------------------------------------------------------------------
 
 /** Tabs an agent may have open at once, its own included. */
 export const MAX_SESSIONS = 9;
 export const DEFAULT_MAX_SESSIONS = 4;
+/** The indexes of the user's extra tabs end here; sub-sessions take the ones after. */
+export const MAX_TAB_INDEX = 8;
+export const FIRST_SUB_INDEX = 9;
+export const MAX_SUB_INDEX = 39;
 
-const TAB_INSTANCE = /^c-([1-8])-(.+)$/;
+/** Limits of sub-sessions (docs/multi-session-memory-design.md, part 6). */
+export const SUBSESSION_LIMITS = {
+  /** Sub-sessions one run of a chat may start. */
+  perRun: 3,
+  /** Sub-sessions of one chat open at once; a new one closes the oldest that isn't working. */
+  open: 3,
+  title: 60,
+  task: 8000,
+  /** session_wait's time limit in seconds. */
+  wait: { default: 600, max: 1800 },
+  /** Of each answer, what session_wait passes on. */
+  answerChars: 6000,
+} as const;
 
-/** The id of an agent's `index`th extra tab (1–8). */
+const TAB_INSTANCE = /^c-([1-9]|[1-3][0-9])-(.+)$/;
+
+/** The id of an agent's `index`th extra tab (1–8) or sub-session (9–39). */
 export function tabInstanceId(agentId: string, index: number): string {
   return `c-${index}-${agentId}`;
+}
+
+/** A sub-session's index (rather than one of the user's tabs). */
+export function isSubIndex(index: number): boolean {
+  return index >= FIRST_SUB_INDEX && index <= MAX_SUB_INDEX;
+}
+
+/** How a sub-session is named in tabs, the inbox and to the model: 子会话「标题」. */
+export function subSessionLabel(title: string): string {
+  return `子会话「${title}」`;
 }
 
 export function parseTabInstanceId(id: string): { agentId: string; index: number } | null {
@@ -452,6 +492,10 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
   if (memory) profile.memory = memory;
   const userProfile = normalizeUserProfileAccess(input.userProfile);
   if (userProfile) profile.userProfile = userProfile;
+  if (input.subSessions !== undefined && input.subSessions !== null) {
+    if (typeof input.subSessions !== "boolean") throw new Error("子会话设置无效。");
+    if (input.subSessions) profile.subSessions = true;
+  }
 
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
@@ -467,6 +511,8 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
     p.memory?.enabled === true, p.memory?.inGroups !== false,
     // The user profile's access decides the profile tools; the profile itself is read as each run starts.
     p.userProfile ?? "full",
+    // Sub-sessions on or off changes the tools.
+    p.subSessions === true,
   ]);
   return launch(before) !== launch(after);
 }

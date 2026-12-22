@@ -77,7 +77,9 @@ function setup(t: TestContext, profile: Partial<AgentProfile> = {}) {
 test("tab ids and paths: the agent's settings, sessions and sandbox home; the tab's own terminal, tmp and browser", () => {
   assert.equal(tabInstanceId("dev", 2), "c-2-dev");
   assert.deepEqual(parseTabInstanceId("c-2-dev"), { agentId: "dev", index: 2 });
-  assert.equal(parseTabInstanceId("c-9-dev"), null);
+  // 9–39 are sub-sessions (scripts/test-agent-subsessions.ts).
+  assert.deepEqual(parseTabInstanceId("c-12-dev"), { agentId: "dev", index: 12 });
+  assert.equal(parseTabInstanceId("c-40-dev"), null);
   assert.equal(parseTabInstanceId("c-0-dev"), null);
   assert.equal(parseTabInstanceId("dev"), null);
   const dir = "/state";
@@ -91,7 +93,9 @@ test("tab ids and paths: the agent's settings, sessions and sandbox home; the ta
   assert.equal(tab.tmuxSocket, "capydesk-agent-c-2-dev");
   // The default agent's tabs share its session directory, which follows its working directory.
   assert.equal(tabPaths(dir, "main", 1).sessionDir, undefined);
+  // A sub-session's paths need its agent's session directory.
   assert.throws(() => tabPaths(dir, "dev", 9));
+  assert.throws(() => tabPaths(dir, "dev", 40, "/x"));
 
   const config = buildCapySparkConfig({
     profile: { id: "c-2-dev", name: "开发者" },

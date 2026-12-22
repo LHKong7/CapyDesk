@@ -440,6 +440,45 @@ test("a run budget ends the run after the turn that reaches it", async (t) => {
   assert.equal(faux.getPendingResponseCount(), 1);
 });
 
+test("what sub-sessions used counts toward the run's budget (runBudget, addRunUsage)", async (t) => {
+  // A tool that adds usage as session_wait does for a finished sub-session.
+  let seen: ReturnType<AgentSession["runBudget"]> = null;
+  const { session, faux, events, nextSettle } = setup(t, {
+    modules: [(context) => ({
+      name: "fake-sub",
+      tools: () => [{
+        name: "fake_wait", label: "fake_wait", description: "", parameters: { type: "object", properties: {} }, approval: "never", access: "observe",
+        async execute() {
+          seen = context.session.runBudget!();
+          context.session.addRunUsage!(5000, 0.5);
+          return { content: [{ type: "text", text: "done" }], details: {} };
+        },
+      }],
+    })],
+  });
+  await session.init();
+  assert.equal(session.runBudget(), null, "no run");
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("fake_wait", {})], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxText("never reached")]),
+  ]);
+  const settled = nextSettle();
+  await session.prompt("work", undefined, undefined, { maxTokens: 4000 });
+  await settled;
+  assert.deepEqual(seen!.budget, { maxTokens: 4000 });
+  assert.ok(seen!.used.tokens > 0 && seen!.used.tokens < 4000, "the run's own usage so far");
+  assert.equal(report(events).stopReason, "budget");
+  assert.equal(faux.getPendingResponseCount(), 1);
+
+  // The next run starts from nothing again.
+  await new Promise((resolve) => setImmediate(resolve));
+  faux.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+  const again = nextSettle();
+  await session.prompt("more", undefined, undefined, { maxTokens: 4000 });
+  await again;
+  assert.equal(report(events).stopReason, "stop");
+});
+
 test("screenshots beyond the newest few are replaced by a note in what the model sees", async () => {
   const { pruneScreenshots, PRUNED_SCREENSHOT } = await import("./pruning");
   const shot = (i: number) => ({

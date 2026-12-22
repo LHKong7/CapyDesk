@@ -80,6 +80,8 @@ export interface SessionSummary {
   /** The latest request and the start of the latest answer. */
   lastRequest?: string;
   lastAnswer?: string;
+  /** Sub-sessions the conversation started: 「title」 (outcome): the start of the answer (part 6). */
+  subSessions?: string[];
 }
 
 export const MEMORY_LIMITS = {

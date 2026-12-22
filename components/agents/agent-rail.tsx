@@ -3,7 +3,7 @@
 import { AppWindow, BarChart3, BookOpen, CalendarClock, FolderTree, Kanban, Library, Loader2, LogOut, MonitorOff, Plus, UserRound, Users } from "lucide-react";
 
 import { STATUS_TEXT } from "@/components/chat/chat-panel";
-import { parseTabInstanceId, sessionLabel } from "@/lib/agent/agent-config";
+import { parseTabInstanceId, sessionLabel, subSessionLabel } from "@/lib/agent/agent-config";
 import type { AgentSummary, ResourceInfo } from "@/lib/agent/protocol";
 import type { GroupSummary } from "@/lib/group/group-config";
 import { describeTool } from "@/lib/agent/tool-meta";
@@ -28,6 +28,7 @@ const MiB = 1024 * 1024;
 export function agentLabel(agent: Pick<AgentSummary, "name" | "group" | "task" | "tab" | "sessionTitle">): string {
   if (agent.group) return `${agent.name} · 群「${agent.group.name}」`;
   if (agent.task) return `${agent.name} · 任务「${agent.task.name}」`;
+  if (agent.tab?.parent) return `${agent.name} · ${subSessionLabel(agent.tab.title ?? "")}`;
   return agent.tab ? `${agent.name} · ${agent.sessionTitle ? `「${agent.sessionTitle}」` : sessionLabel(agent.tab.index)}` : agent.name;
 }
 

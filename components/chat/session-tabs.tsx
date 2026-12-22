@@ -1,22 +1,41 @@
 "use client";
 
-import { Plus, X } from "lucide-react";
+import { CornerDownRight, Plus, X } from "lucide-react";
 import { useState } from "react";
 
-import { sessionLabel } from "@/lib/agent/agent-config";
+import { sessionLabel, subSessionLabel } from "@/lib/agent/agent-config";
 import type { AgentSummary } from "@/lib/agent/protocol";
 
-/** An agent's chat tabs: its own first, then its session instances by index (docs/multi-session-memory-design.md). */
+/**
+ * An agent's chat tabs: its own first, then its session instances by index
+ * (docs/multi-session-memory-design.md), each followed by the sub-sessions it
+ * started (part 6).
+ */
 export function tabsOf(agents: AgentSummary[] | null, agentId: string): AgentSummary[] {
   const own = agents?.find((agent) => agent.id === agentId && !agent.group && !agent.task && !agent.tab);
   if (!own) return [];
-  const extra = (agents ?? []).filter((agent) => agent.tab?.agentId === agentId);
-  return [own, ...extra.sort((a, b) => a.tab!.index - b.tab!.index)];
+  const extra = (agents ?? []).filter((agent) => agent.tab?.agentId === agentId).sort((a, b) => a.tab!.index - b.tab!.index);
+  const subs = (parent: string) => extra.filter((agent) => agent.tab?.parent === parent);
+  const users = extra.filter((agent) => !agent.tab?.parent);
+  const ordered = [own, ...users].flatMap((tab) => [tab, ...subs(tab.id)]);
+  // A sub-session whose chat is gone (it closes with it, but the roster may lag) still shows.
+  return [...ordered, ...extra.filter((agent) => !ordered.includes(agent))];
 }
 
-/** How a tab is named: its conversation's title, or "新会话". */
+/** The user's own tabs (its sub-sessions left out): what the agent's tab limit counts. */
+export function userTabCount(tabs: AgentSummary[]): number {
+  return tabs.filter((tab) => !tab.tab?.parent).length;
+}
+
+/** How a tab is named: a sub-session by its task, others by their conversation's title, or "新会话". */
 export function tabTitle(tab: AgentSummary): string {
+  if (tab.tab?.parent) return tab.tab.title || "子会话";
   return tab.sessionTitle || "新会话";
+}
+
+/** How a tab is named in full: "会话 2", or "子会话「…」". */
+export function tabName(tab: AgentSummary): string {
+  return tab.tab?.parent ? subSessionLabel(tab.tab.title ?? "") : sessionLabel(tab.tab?.index ?? 0);
 }
 
 /**
@@ -41,6 +60,7 @@ export function SessionTabs({ tabs, selectedId, canAdd, onSelect, onNew, onClose
     <div role="tablist" aria-label="会话标签页" className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-white/10 bg-zinc-900/50 px-2 py-1">
       {tabs.map((tab) => {
         const index = tab.tab?.index ?? 0;
+        const sub = Boolean(tab.tab?.parent);
         const selected = tab.id === selectedId;
         const working = tab.status === "running" || tab.status === "starting";
         const waiting = tab.requests.length > 0;
@@ -55,9 +75,10 @@ export function SessionTabs({ tabs, selectedId, canAdd, onSelect, onNew, onClose
               role="tab"
               aria-selected={selected}
               onClick={() => onSelect(tab.id)}
-              title={`${sessionLabel(index)} · ${tabTitle(tab)}（${state}）`}
+              title={sub ? `${tabName(tab)}：agent 在对话中开启的子会话（${state}）` : `${tabName(tab)} · ${tabTitle(tab)}（${state}）`}
               className="flex min-w-0 items-center gap-1.5 py-1 pl-2 pr-1.5 text-xs"
             >
+              {sub && <CornerDownRight aria-label="子会话" className="size-3 shrink-0 text-zinc-500" />}
               <span
                 aria-label={state}
                 className={`size-1.5 shrink-0 rounded-full ${waiting ? "bg-amber-400" : working ? "animate-pulse bg-sky-400" : tab.status === "error" ? "bg-red-400" : "bg-zinc-600"}`}
@@ -67,8 +88,8 @@ export function SessionTabs({ tabs, selectedId, canAdd, onSelect, onNew, onClose
             {index > 0 && (
               <button
                 type="button"
-                aria-label={`关闭${sessionLabel(index)}`}
-                title={confirm === tab.id ? "它正在工作，再点一次停止并关闭" : "关闭标签页（会话保留在历史会话里）"}
+                aria-label={`关闭${tabName(tab)}`}
+                title={confirm === tab.id ? "它正在工作，再点一次停止并关闭" : sub ? "关闭子会话（它的对话会保留）" : "关闭标签页（会话保留在历史会话里）"}
                 onClick={() => {
                   if (working && confirm !== tab.id) {
                     setConfirm(tab.id);

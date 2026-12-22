@@ -23,6 +23,8 @@ import {
   desktopMode,
   isAgentId,
   isSkillName,
+  isSubIndex,
+  MAX_SUB_INDEX,
   tabInstanceId,
   THINKING_LEVELS,
   type AgentProfile,
@@ -128,21 +130,33 @@ export function taskPaths(stateDir: string, taskId: string, agentId: string, boa
  * directory (every tab shows the same conversations) and its sandbox home,
  * but its own Agent Terminal, sandbox tmp/ and browser profile under
  * `agents/<id>/tabs/<n>/`.
+ *
+ * A sub-session (n 9–39) keeps its conversations apart, in the `subsessions/`
+ * folder of the agent's session directory (`agentSessionDir`: where the
+ * agent's own tab keeps them), so they never show in the conversation list
+ * nor get continued by a tab.
  */
-export function tabPaths(stateDir: string, agentId: string, index: number): AgentPaths {
-  if (!isAgentId(agentId) || !Number.isInteger(index) || index < 1 || index > 8) throw new Error("Invalid session instance.");
+export function tabPaths(stateDir: string, agentId: string, index: number, agentSessionDir?: string): AgentPaths {
+  if (!isAgentId(agentId) || !Number.isInteger(index) || index < 1 || index > MAX_SUB_INDEX) throw new Error("Invalid session instance.");
+  const sub = isSubIndex(index);
+  if (sub && !agentSessionDir) throw new Error("A sub-session needs its agent's session directory.");
   const agent = agentPaths(stateDir, agentId);
   const root = path.join(agentDir(stateDir, agentId), "tabs", String(index));
   const id = tabInstanceId(agentId, index);
   return {
     id,
     settingsFile: agent.settingsFile,
-    sessionDir: agent.sessionDir,
+    sessionDir: sub ? subSessionDir(agentSessionDir!) : agent.sessionDir,
     instructionsFile: path.join(root, "instructions.md"),
     sandboxHome: path.join(path.dirname(agent.instructionsFile), "home"),
     terminalDir: path.join(root, "agent-terminal"),
     tmuxSocket: `capydesk-agent-${id}`,
   };
+}
+
+/** Where an agent's sub-sessions keep their conversations: a folder in its session directory. */
+export function subSessionDir(agentSessionDir: string): string {
+  return path.join(agentSessionDir, "subsessions");
 }
 
 /** The id of an agent's test instance (lib/agent/agent-test.ts); never a stored agent's id. */
@@ -264,6 +278,8 @@ export interface CapySparkLaunch {
   parallelSessions?: boolean;
   /** A dream's tidying run (lib/memory/dream.ts): the memory tools in dream mode, at most `changes` changes. */
   dream?: { changes: number };
+  /** A sub-session (docs/multi-session-memory-design.md, part 6): the chat that started it, and its task's title. */
+  subSession?: { parent: string; parentLabel: string; title: string };
 }
 
 /** An agent profile as CapySpark's configuration (sent with `init`). */
@@ -284,9 +300,12 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const skillDirs = skills.map((name) => path.join(launch.skillsDir, name));
   // Memory: read and written in chats (and a test's throwaway memory); only read in groups and scheduled tasks.
   const task = parseTaskInstanceId(profile.id) !== null;
+  // A sub-session reads the agent's memory; the chat that started it writes it.
   const memory = launch.dream ? { writable: true, dream: { changes: launch.dream.changes } }
     : profile.memory?.enabled !== true || (launch.group && profile.memory.inGroups === false) ? undefined
-    : { writable: !launch.group && !task };
+    : { writable: !launch.group && !task && !launch.subSession };
+  // Sub-sessions: only in the agent's own chats, and one level deep.
+  const subSessions = profile.subSessions === true && !launch.group && !task && !launch.selfTest && !launch.dream && !launch.subSession;
   // The user profile: the agent's access (members, tasks and tabs follow it); an agent test sees only the basics.
   const access = profile.userProfile ?? "full";
   const userProfile = access === "off" ? undefined : launch.selfTest ? "basic" : access;
@@ -329,5 +348,7 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     ...(launch.parallelSessions ? { parallelSessions: true } : {}),
     ...(memory ? { memory } : {}),
     ...(userProfile ? { userProfile } : {}),
+    ...(subSessions ? { subSessions: true } : {}),
+    ...(launch.subSession ? { subSession: launch.subSession } : {}),
   };
 }

@@ -92,7 +92,38 @@ export type SessionsRequest =
   /** This tab and its siblings, for the `<parallel_sessions>` section and `sessions_list`. */
   | { op: "sessions_context" }
   /** Leave a note in a sibling's conversation (`to`: its id as sessions_context gives it). */
-  | { op: "session_send"; to: string; text: string };
+  | { op: "session_send"; to: string; text: string }
+  /**
+   * Start a sub-session for a task (capyspark/modules/subsessions.ts).
+   * `budget`: what the asking run has left, shared with its sub-sessions.
+   */
+  | { op: "subsession_spawn"; title: string; task: string; desktop: boolean; budget?: { maxTokens?: number; maxCost?: number } }
+  /** Wait until these sub-sessions are done, at most `timeoutMs`. */
+  | { op: "subsession_wait"; ids: string[]; timeoutMs: number };
+
+/** How a sub-session stands, as session_wait reports it. */
+export interface SubSessionResult {
+  id: string;
+  title: string;
+  /**
+   * `done`: its run ended with an answer; `stopped`: it was stopped (by the
+   * user, a limit or its budget); `error`: it failed; `working`: still at it
+   * when the wait ended; `closed`: its tab was closed before it answered.
+   */
+  status: "done" | "stopped" | "error" | "working" | "closed";
+  /** Its last answer (shortened), when it has one. */
+  answer?: string | null;
+  /** Why it stopped (`max_turns`, `budget`, the error, …). */
+  reason?: string;
+  /** What it is doing, while it works. */
+  step?: string;
+  /** Files its latest run changed ("<workspace>/<path>"), at most 20. */
+  files: string[];
+  /** What its latest run used. */
+  usage?: { tokens: number; cost: number } | null;
+  /** How many runs it has finished: with `id`, which run the answer and usage are from. */
+  run?: number;
+}
 
 export interface SiblingSession {
   /** The tab's instance id (the agent's own id for its first tab): what session_send takes. */
@@ -109,12 +140,16 @@ export interface SiblingSession {
   files: string[];
   /** When it last worked (ms since the epoch). */
   activeAt?: number;
+  /** A sub-session: the chat that started it (its id) and its task's title. */
+  sub?: { parent: string; title: string };
 }
 
 export type SessionsReply =
   | { ok: true; self: { id: string; label: string }; siblings: SiblingSession[] }
   /** `queued`: the sibling isn't running; the note waits for its next start. */
   | { ok: true; delivered: "now" | "queued" }
+  | { ok: true; spawned: { id: string; label: string; title: string } }
+  | { ok: true; results: SubSessionResult[] }
   | { ok: false; error: string };
 
 /** Custom message type of a note from another session of the same agent (session_send). */
@@ -125,6 +160,18 @@ export interface SessionNoteDetails {
   from: string;
   label: string;
   title: string | null;
+}
+
+/** Custom message type of a sub-session's task, from the chat that started it (session_spawn). */
+export const SUBSESSION_TASK_TYPE = "capydesk-subsession-task";
+
+export interface SubSessionTaskDetails {
+  /** The chat that started it: its instance id, label and conversation title. */
+  from: string;
+  label: string;
+  conversation: string | null;
+  /** The task's title. */
+  title: string;
 }
 
 /**

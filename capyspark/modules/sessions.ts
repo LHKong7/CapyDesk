@@ -33,8 +33,11 @@ const STATUS: Record<SiblingSession["status"], string> = {
 const quote = (text: string) => JSON.stringify(text);
 
 /** One sibling, as the section and sessions_list show it. */
-export function describeSibling(sibling: SiblingSession, now = Date.now()): string {
-  const lines = [`- id ${quote(sibling.id)} (${sibling.label}${sibling.title ? `, ${quote(sibling.title)}` : ", no conversation yet"}): ${STATUS[sibling.status]}`];
+export function describeSibling(sibling: SiblingSession, now = Date.now(), self?: string): string {
+  const named = sibling.sub
+    ? `a sub-session started by ${sibling.sub.parent === self ? "this session" : `session ${quote(sibling.sub.parent)}`} for ${quote(sibling.sub.title)}`
+    : `${sibling.label}${sibling.title ? `, ${quote(sibling.title)}` : ", no conversation yet"}`;
+  const lines = [`- id ${quote(sibling.id)} (${named}): ${STATUS[sibling.status]}`];
   if (sibling.step) lines.push(`  current step: ${sibling.step}`);
   if (sibling.files.length) {
     lines.push(`  changed ${sibling.status === "running" || sibling.status === "waiting" ? "in this run so far" : "in its latest run"}: ${sibling.files.join(", ")}`);
@@ -51,7 +54,7 @@ export function parallelSessionsGuide(context: Context): string | null {
   if (!context.siblings.length) return null;
   return [
     `The user has several conversations with you open at the same time, each in its own tab and session. This one is ${context.self.label}. The others, as of the start of this run:`,
-    ...context.siblings.map((sibling) => describeSibling(sibling)),
+    ...context.siblings.map((sibling) => describeSibling(sibling, Date.now(), context.self.id)),
     "",
     "They are you, working on other tasks in the same workspaces:",
     "- Don't edit a file another session is changing; if you must, re-read it first (writing a file another session changed since you read it is refused).",
@@ -91,7 +94,7 @@ export function sessionsModule(context: ModuleContext): CapySparkModule | null {
       current = latest;
       if (!latest.siblings.length) return text("No other sessions are open now.");
       return {
-        content: [{ type: "text", text: [`This is ${latest.self.label}. Other sessions:`, ...latest.siblings.map((sibling) => describeSibling(sibling))].join("\n") }],
+        content: [{ type: "text", text: [`This is ${latest.self.label}. Other sessions:`, ...latest.siblings.map((sibling) => describeSibling(sibling, Date.now(), latest.self.id))].join("\n") }],
         details: { siblings: latest.siblings },
       };
     },

@@ -34,6 +34,7 @@ import { memoryModule } from "./modules/memory";
 import { permissionModule } from "./modules/permission";
 import { profileModule } from "./modules/profile";
 import { sessionsModule } from "./modules/sessions";
+import { subSessionsModule } from "./modules/subsessions";
 import { sudoModule } from "./modules/sudo";
 import type { HostClient, ModuleFactory } from "./modules/types";
 import { preferOomKill } from "./oom";
@@ -156,6 +157,8 @@ async function init(config: CapySparkConfig) {
     (context) => dreamModule(context),
     // The agent's other chat tabs: the parallel_sessions section, sessions_list and session_send.
     (context) => sessionsModule(context),
+    // Sub-sessions: session_spawn and session_wait in a chat; the sub_session section in a sub-session.
+    (context) => subSessionsModule(context),
     (context) => workspacesModule(context),
     (context) => desktopModule(context),
   ];

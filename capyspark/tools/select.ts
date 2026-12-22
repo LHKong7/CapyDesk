@@ -13,12 +13,16 @@ import {
   PROFILE_TOOLS,
   RECALL_TOOLS,
   SESSION_TOOLS,
+  SUBSESSION_TOOLS,
 } from "../../lib/agent/agent-config";
 import type { CapySparkConfig } from "../../lib/agent/capyspark-protocol";
 import type { ToolDef } from "./types";
 
 const PRESETS: Record<string, string[]> = {
-  terminal: ["read", "bash", "edit", "write", ...DOCUMENT_TOOLS, ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS, ...SESSION_TOOLS, ...MEMORY_TOOLS, ...RECALL_TOOLS, ...PROFILE_TOOLS],
+  terminal: [
+    "read", "bash", "edit", "write", ...DOCUMENT_TOOLS, ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS,
+    ...SESSION_TOOLS, ...SUBSESSION_TOOLS, ...MEMORY_TOOLS, ...RECALL_TOOLS, ...PROFILE_TOOLS,
+  ],
   // Reading the web is reading: pages opened by URL, read, scrolled and seen, but nothing clicked or typed.
   // The knowledge tools only read; a note to another session of the agent, to its own memory or a proposal for the user profile changes no file.
   readonly: [

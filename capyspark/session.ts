@@ -114,6 +114,8 @@ export class AgentSession implements ModuleSession {
   private templates: PromptTemplate[] = [];
   private budget: RunBudget | null = null;
   private runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop" as RunStopReason, errorMessage: undefined as string | undefined };
+  /** Work done for the current run elsewhere (its sub-sessions'): it counts toward the run's budget. */
+  private runExternal = { tokens: 0, cost: 0 };
 
   constructor(config: CapySparkConfig, private readonly deps: SessionDeps) {
     this.config = config;
@@ -216,6 +218,22 @@ export class AgentSession implements ModuleSession {
   appendCustomEntry(customType: string, data: unknown) {
     const entry = this.file.appendCustom(customType, data);
     this.deps.emit({ type: "entry_appended", entry });
+  }
+
+  /** The current run's budget and what it used so far, its sub-sessions' work included; null between runs. */
+  runBudget(): { budget: RunBudget | null; used: { tokens: number; cost: number } } | null {
+    if (!this.run) return null;
+    return {
+      budget: this.budget,
+      used: { tokens: this.runState.usage.totalTokens + this.runExternal.tokens, cost: this.runState.usage.cost.total + this.runExternal.cost },
+    };
+  }
+
+  /** Work done for the current run elsewhere (a sub-session): counted toward its budget from the next turn. */
+  addRunUsage(tokens: number, cost: number) {
+    if (!this.run) return;
+    this.runExternal.tokens += Math.max(0, tokens);
+    this.runExternal.cost += Math.max(0, cost);
   }
 
   async complete(request: { systemPrompt: string; prompt: string; maxTokens?: number; signal?: AbortSignal }): Promise<string> {
@@ -484,9 +502,9 @@ export class AgentSession implements ModuleSession {
           this.runState.stopReason = "max_turns";
           return "end";
         }
-        const { budget } = this;
-        if (budget && ((budget.maxTokens && this.runState.usage.totalTokens >= budget.maxTokens)
-          || (budget.maxCost && this.runState.usage.cost.total >= budget.maxCost))) {
+        const { budget, runExternal } = this;
+        if (budget && ((budget.maxTokens && this.runState.usage.totalTokens + runExternal.tokens >= budget.maxTokens)
+          || (budget.maxCost && this.runState.usage.cost.total + runExternal.cost >= budget.maxCost))) {
           this.runState.stopReason = "budget";
           return "end";
         }
@@ -507,6 +525,7 @@ export class AgentSession implements ModuleSession {
     const controller = new AbortController();
     this.budget = budget ?? null;
     this.runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop", errorMessage: undefined };
+    this.runExternal = { tokens: 0, cost: 0 };
     this.runReplies = new WeakSet();
     const done = this.execute(prompts, controller).finally(() => {
       this.run = null;

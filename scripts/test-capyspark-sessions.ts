@@ -116,7 +116,7 @@ test("sessions_list asks again; session_send passes the note on and keeps to the
   const replies: Record<string, SessionsReply> = { "dev": { ok: true, delivered: "now" }, "c-2-dev": { ok: true, delivered: "queued" } };
   const { context: ctx, requests } = context((request) => {
     if (request.op === "sessions_context") return { ok: true, self: { id: "c-1-dev", label: "会话 2" }, siblings };
-    return replies[request.to] ?? { ok: false, error: "No other session has the id \"x\"" };
+    return (request.op === "session_send" && replies[request.to]) || { ok: false, error: "No other session has the id \"x\"" };
   });
   const mod = sessionsModule(ctx)!;
   await mod.promptSections!();

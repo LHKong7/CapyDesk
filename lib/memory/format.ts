@@ -84,6 +84,9 @@ export function serializeEntry(entry: MemoryEntry): string {
   }, entry.body);
 }
 
+/** Sub-sessions kept in one conversation's summary (the latest). */
+export const SUB_SESSION_LINES = 10;
+
 /** An entry file; throws with what is wrong. */
 export function parseEntry(file: string): MemoryEntry {
   const { frontmatter: fm, body } = split(file);
@@ -144,6 +147,7 @@ export function serializeSummary(summary: SessionSummary): string {
     ...(summary.origin ? { origin: summary.origin } : {}),
     ...(summary.lastRequest ? { last_request: summary.lastRequest } : {}),
     ...(summary.lastAnswer ? { last_answer: summary.lastAnswer } : {}),
+    ...(summary.subSessions?.length ? { sub_sessions: summary.subSessions } : {}),
   }, body.join("\n\n"));
 }
 
@@ -172,6 +176,9 @@ export function parseSummary(source: string): SessionSummary {
     ...(summary ? { summary } : {}),
     ...(lastRequest ? { lastRequest } : {}),
     ...(lastAnswer ? { lastAnswer } : {}),
+    ...(Array.isArray(fm.sub_sessions) && fm.sub_sessions.length
+      ? { subSessions: fm.sub_sessions.filter((line): line is string => typeof line === "string").slice(0, SUB_SESSION_LINES) }
+      : {}),
   };
 }
 

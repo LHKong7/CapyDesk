@@ -58,6 +58,7 @@ export function ChatPanel({
   title,
   headerActions = [],
   onOpenSessions,
+  canStartOver = true,
   onUndoRun,
   onCheckUndo,
   upload,
@@ -81,6 +82,8 @@ export function ChatPanel({
   headerActions?: ChatHeaderAction[];
   /** Open the list of earlier conversations ("历史会话"); absent: not offered. */
   onOpenSessions?: () => void;
+  /** "新对话" is offered (not in a sub-session, which has one conversation). */
+  canStartOver?: boolean;
   /** The agent's chat tabs, under the header (components/chat/session-tabs.tsx). */
   tabs?: ReactNode;
   /** A line under the header and tabs (the latest dream's wake report). */
@@ -147,7 +150,7 @@ export function ChatPanel({
     },
   ];
   if (onOpenSessions) actions.push({ id: "history", label: "历史会话", icon: <History className="size-4" />, onClick: onOpenSessions, disabled: !state });
-  actions.push({ id: "new", label: "新对话", icon: <SquarePen className="size-4" />, onClick: () => send({ type: "new_session" }), disabled: !state || status === "starting" });
+  if (canStartOver) actions.push({ id: "new", label: "新对话", icon: <SquarePen className="size-4" />, onClick: () => send({ type: "new_session" }), disabled: !state || status === "starting" });
   if (onShowDesktop) actions.push({ id: "desktop", label: "查看桌面", icon: <Monitor className="size-4" />, onClick: onShowDesktop, mobileOnly: true });
 
   return (

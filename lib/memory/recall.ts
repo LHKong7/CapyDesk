@@ -9,6 +9,7 @@ import { stat } from "node:fs/promises";
 import type { RunStopReason } from "../agent/capyspark-protocol";
 import { searchSessions } from "../agent/session-list";
 import { conversationTurns } from "../report/build";
+import { SUB_SESSION_LINES } from "./format";
 import type { MemoryTrust, SessionOutcome, SessionSummary } from "./memory-config";
 import { summaryText } from "./prompt";
 import type { MemoryStore } from "./store";
@@ -17,6 +18,8 @@ const FILES = 30;
 const REQUEST_CHARS = 200;
 const ANSWER_CHARS = 300;
 const SUMMARY_CHARS = 6000;
+/** Of a sub-session's answer, what the starting conversation's summary keeps. */
+const SUB_ANSWER_CHARS = 120;
 /** What session_read shows at once. */
 export const READ_CHARS = 8000;
 
@@ -73,6 +76,56 @@ export function lightSummary(previous: SessionSummary | undefined, facts: RunFac
     ...(previous?.summary ? { summary: previous.summary } : {}),
     ...(lastRequest ? { lastRequest } : {}),
     ...(lastAnswer ? { lastAnswer } : {}),
+    ...(previous?.subSessions?.length ? { subSessions: previous.subSessions } : {}),
+  };
+}
+
+/** What one run of a sub-session did, for the summary of the conversation that started it. */
+export interface SubSessionFacts {
+  /** The starting conversation. */
+  session: string;
+  title: string;
+  started: string;
+  now: string;
+  workspaces: string[];
+  /** The sub-session's task title and how its run ended. */
+  subTitle: string;
+  outcome: "done" | "stopped" | "error";
+  answer?: string | null;
+  /** Files the sub-session's run changed. */
+  files: string[];
+  /** The sub-session read the web. */
+  web?: boolean;
+}
+
+/**
+ * A sub-session's run goes into the summary of the conversation that started
+ * it (docs/multi-session-memory-design.md, part 6): its files, and one line
+ * per sub-session (the latest run of each, by title).
+ */
+export function withSubSession(previous: SessionSummary | undefined, facts: SubSessionFacts): SessionSummary {
+  const base: SessionSummary = previous ?? {
+    session: facts.session,
+    title: facts.title || "（无标题）",
+    started: facts.started,
+    updated: facts.now,
+    level: "light",
+    workspaces: facts.workspaces,
+    files: [],
+    outcome: "partial",
+    trust: "private",
+  };
+  const outcome = { done: "完成", stopped: "停下了", error: "出错" }[facts.outcome];
+  const answer = facts.answer ? `：${cut(flat(facts.answer), SUB_ANSWER_CHARS)}` : "";
+  const head = `「${facts.subTitle}」`;
+  const lines = [...(base.subSessions ?? []).filter((line) => !line.startsWith(head)), `${head}（${outcome}）${answer}`].slice(-SUB_SESSION_LINES);
+  return {
+    ...base,
+    updated: facts.now,
+    workspaces: [...new Set([...base.workspaces, ...facts.workspaces])],
+    files: [...new Set([...base.files, ...facts.files])].slice(0, FILES),
+    trust: facts.web ? "web" : base.trust,
+    subSessions: lines,
   };
 }
 

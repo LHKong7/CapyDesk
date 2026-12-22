@@ -126,6 +126,10 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
       return { label: "查看其他会话", summary: "其他标签页在做什么" };
     case "session_send":
       return { label: "给其他会话留言", summary: `${str(args.to, 30)}：${str(args.text, 60)}` };
+    case "session_spawn":
+      return { label: "开子会话", summary: `「${str(args.title, 40)}」${args.task ? `：${str(args.task, 60)}` : ""}` };
+    case "session_wait":
+      return { label: "等待子会话", summary: Array.isArray(args.ids) ? args.ids.map((id) => str(id, 20)).join("、") : "" };
     case "memory_save":
       return { label: args.id ? "修改记忆" : "记住", summary: str(args.title, 60) };
     case "memory_forget":

@@ -28,7 +28,7 @@
 |---|---|---|
 | 一个 agent 有很多历史会话，可以切换 | 已有：会话列表、搜索、打开、重命名、删除（`lib/agent/session-list.ts`、`components/chat/sessions-dialog.tsx`）。但 agent 工作时不能切换，同一时间只有一个会话在跑 | 不变 |
 | **用户同时和一个 agent 开几个会话**，比如一个在改代码、一个在查资料 | 没有 | 第一部分 |
-| **agent 自己开会话**，把子任务交出去并行做 | 没有 | 第六部分（以后） |
+| **agent 自己开会话**，把子任务交出去并行做 | 没有 | 第六部分 |
 
 两种多会话底层用同一套机制（会话实例），记忆的设计对两者都适用。
 
@@ -508,6 +508,7 @@ memory?: {
 };
 userProfile?: "full" | "basic" | "off";  // 用户资料的权限，默认 full
 limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，默认 4，最大 9
+subSessions?: boolean;                   // 对话时能开子会话（第六部分），默认 false
 ```
 
 在 `normalizeProfile`（`lib/agent/agent-config.ts`）里校验：`dreaming.enabled` 需要 `memory.enabled`；cron 用 `isValidCron` 检查。`memory.enabled` 和 `userProfile` 在 `off` 与其他值之间切换会改变 agent 有哪些工具，列入 `needsRestart`；其余在运行时通过服务器请求读取，改了不用重启。`MEMORY_TOOLS`、`SESSION_TOOLS`、`PROFILE_TOOLS` 加进 `agent-config.ts`，三种工具预设都包含，但只在对应功能开启时提供，和知识库工具只在挂载了知识库时出现一样。
@@ -518,7 +519,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - agent 的聊天头部加“记忆”按钮，打开记忆面板：按类型分组、搜索、置顶、编辑、归档、待确认、版本历史、会话摘要列表、梦境报告、导出、清空。
 - 全局设置加“用户资料”：基本信息、条目（常驻/按需）、待确认的提议、版本历史、导出。
 
-## 第六部分（以后）：agent 自己开启子会话
+## 第六部分：agent 自己开启子会话
 
 在会话实例之上，agent 可以把子任务交给自己的另一个会话并行做，类似群里 @ 一个成员。
 
@@ -539,7 +540,8 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 | 路径 | 内容 |
 |---|---|
 | `agents/<id>/tabs.json` | 打开的标签页和各自的会话（`main` 也在 `agents/main/` 下） |
-| `agents/<id>/tabs/<n>/` | 附加实例的 Agent 终端、`tmp/`、浏览器配置 |
+| `agents/<id>/tabs/<n>/` | 附加实例的 Agent 终端、`tmp/`、浏览器配置（子会话是 9–39，关闭或服务器重启后删除） |
+| `<agent 的会话目录>/subsessions/` | 子会话的对话（不在会话列表里） |
 | `agents/<id>/memory/entries/<条目 id>.md` | 记忆条目 |
 | `agents/<id>/memory/sessions/<session id>.md` | 会话摘要（删除会话时一起进回收站） |
 | `agents/<id>/memory/dreams/<日期>-<序号>.md` | 醒来报告（保留最近 60 份） |
@@ -558,7 +560,7 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 | 2 记忆（已实现） | `MemoryStore`、记忆条目、版本、`memory_save`/`memory_forget`/`memory_search`、写入检查、`<agent_memory>` 与预算、轻摘要和压缩摘要、`<recent_sessions>`、`session_search`/`session_read`、BM25 索引、实例的读写规则、记忆面板、工具卡片的撤销 |
 | 3 用户资料（已实现） | `ProfileStore`、`profile` 模块（段落、`user_profile_read`、`user_profile_propose`）、权限、设置页面、待确认的提议、“移到用户资料”。不依赖阶段 2，可以先做 |
 | 4 梦境（已实现） | `ModelGateway.complete`、用量来源 `dream`、调度（cron、空闲、让路）、阶段一流水线、梦境实例和它的配置、写入规则、醒来报告和整次撤销、设置 |
-| 5 子会话（以后） | `session_spawn`/`session_wait`、子标签页、预算拆分 |
+| 5 子会话（已实现） | `session_spawn`/`session_wait`、子标签页、预算拆分 |
 
 ## 需要先验证
 
@@ -611,6 +613,17 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - **向用户资料的提议**：来源可信度取这次回顾的会话里最低的（有群、任务或网页会话就不是 `private`），报告里记下每条提议的结果（待确认、并入已有的提议、资料里已有……）。
 - **设置和界面**：“现在整理”、上次梦境的结果放在记忆面板的“梦境”页（不在设置里）：显示进行中的阶段和进度（可停止）、下次时间和在等什么、每份报告（改动的前后对比、每处或整次撤销、提议、建议、回顾的会话、用量）。打开“梦境”页或点聊天顶部提示条的“×”算看过，提示条就不再出现。设置里的范围：空闲 0–1440 分钟，每次上限 token 1000–1 亿、费用 0–1000 美元；关掉记忆时梦境一起关，其他选项保留。
 
+阶段 5 实现时和上文不同或补充的地方：
+
+- **开关**：`profile.subSessions`（默认关，“允许开子会话”在 agent 设置的运行限制一节），改了要重启 agent（工具会变）。只有 agent 自己的聊天（主实例和用户开的标签页）有这两个工具；群成员、任务、测试和梦境实例没有，子会话自己也没有（只有一层）。工具在“终端和文件”预设里，不在“只读”预设里（子会话能改文件）。
+- **子会话是附加实例**：`c-<n>-<id>`，`n` 是 9–39（用户的标签页是 1–8），轮流分配，关掉的 id 不会马上重用。它有 agent 的配置，去掉浏览器网关、sudo 和 `subSessions`，没要桌面就是 `desktop: none`；对话在 agent 会话目录下的 `subsessions/` 里，所以不出现在会话列表里，也不能“新对话”或打开别的会话。和群成员、任务一样不占最后一个运行名额；没有名额（或 agent 的预算用完）时 `session_spawn` 立刻失败，子会话的标签页随即关掉。
+- **同时最多开着 3 个**（每个聊天）：再开时关掉最早一个已经做完的；3 个都在做就失败，让模型先 `session_wait`。每轮最多开 3 个由 CapySpark 记。父会话关掉时它的子会话一起关；父会话这一轮被停下（中止）时，还在做的子会话也停下。子会话不写进 `tabs.json`，服务器重启后不恢复，留下的目录在 agent 启动时删除。
+- **任务的投递**：一条 `capydesk-subsession-task` 自定义消息（`followUp`，空闲时开始一轮），开头是“[来自「会话 1」的子任务「标题」]”；父会话的对话标题在子会话的 `<sub_session>` 段落里。聊天里画成卡片（“来自「…」的子任务”），不算用户消息，但算这一轮的请求（工作区版本的说明）。
+- **预算拆分**：`session_spawn` 把父会话这一轮剩下的预算带给服务器；服务器给父会话的每一轮建一个“池”，这一轮开的子会话共用它，每个子会话的上限是池里剩下的和父会话当下剩下的较小者；子会话的用量记进池，用完时停下池里所有还在做的子会话（`session_wait` 报“the run's budget was used up”）。`session_wait` 把做完的子会话的用量加进父会话这一轮（`AgentSession.addRunUsage`，同一轮结果只加一次），这一轮的预算检查把它算在内，像这些活是父会话自己做的一样。用量照常记在 agent 名下（来源 `chat`）。
+- **`session_wait`**：等全部做完、超时（默认 600 秒，最多 1800 秒）或被中止；每个子会话报状态（完成、停下及原因、出错、还在做和当前步骤、已关闭）、最后的回答（最多 6000 字）、这一轮改过的文件和用量。只能等自己开的子会话。
+- **记忆**：子会话读 agent 的记忆、资料和会话（`session_search`/`session_read` 找的是 agent 的会话），不能写记忆（`writable: false`），资料的提议照常。它没有自己的摘要：每轮做完在父会话的摘要里加一行“「标题」（完成）：回答的开头”（`withSubSession`，同一标题替换旧的一行，最多 10 行，`sub_sessions`），改过的文件并入摘要的文件，用过网页工具时摘要记为 `web`；`session_search` 显示这些行。
+- **界面**：子会话的标签页排在开它的标签页后面，带一个“↳”图标，名字是任务标题，可以关掉；“+”和标签页上限只算用户的标签页。审批、智能体栏和收件箱里是“名称 · 子会话「标题」”。`session_spawn`、`session_wait` 的工具卡片上有打开子会话标签页的链接。agent 测试不运行这两个工具（测试实例不开子会话），只列出来。
+
 ## 测试
 
 - `scripts/test-agent-sessions.ts`（`test:agents`）：会话实例的创建、会话锁、`tabs.json` 和服务器重启后的恢复、上限、关闭标签页、独占桌面的租约、`sessions_context`/`session_send`、`parallelSessions` 的同步。
@@ -621,4 +634,6 @@ limits?: { …; maxSessions?: number };    // 同时打开的会话标签页，�
 - `scripts/test-capyspark-profile.ts`（`test:capyspark`）：`profile` 模块的段落、两个工具、按需读取的审批卡片（允许一次、本次会话都允许、拒绝）和每轮上限，经一个假的 host。
 - `scripts/test-capyspark-memory.ts`（`test:capyspark`）：`memory`、`sessions` 模块的段落和工具、梦境模式（`sessions` 必填、不置顶、没有 `<recent_sessions>`、每次 40 处）和 `dream_suggest`，经一个假的 host；`pi-parity.test.ts` 不受影响（只加模块，不改 `loop.ts` 和 `session.ts` 的行为）。
 - agent 测试（测试对话框）：脚本模型调用记忆、会话和资料工具各一次，检查在一个会话里记下的内容出现在新会话的提示词里。
+- `scripts/test-agent-subsessions.ts`（`test:agents`）：子会话的 id、路径和配置、`subSessions` 的校验、服务器的账本（结果、等待的超时和中止、预算池）、摘要里的一行，注册表的拒绝（没开、不是 agent 的聊天、没有运行名额时立刻失败）、重启后清理；最后经 CapySpark 和 `scripts/mock-llm.mjs` 完整地开一个子会话、等它的回答（任务是父会话的消息、对话在 `subsessions/`、摘要、关掉标签页）。
+- `scripts/test-capyspark-subsessions.ts`（`test:capyspark`）：`subsessions` 模块的工具、`<sub_session>` 段落、每轮上限、带给服务器的剩余预算、`session_wait` 的结果和用量只加一次；`capyspark/session.test.ts` 检查加进来的用量会让这一轮因预算停下。
 - `scripts/mock-llm.mjs`：能回答梦境摘要请求（固定格式，偏好一节引用用户说“记住、喜欢、不要……”的原话），在梦境实例里把这些偏好各存一条并引用会话（摘要里引用的 `PLAN:` 仍然优先），这样端到端测试不需要真实模型。
