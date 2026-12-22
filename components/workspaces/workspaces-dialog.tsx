@@ -252,7 +252,7 @@ export function WorkspacesDialog({
                         setConfirmDelete(null);
                       })
                       : setConfirmDelete(workspace.id))}
-                    className={`inline-flex h-7 min-w-7 items-center justify-center rounded px-1 text-xs ${confirmDelete === workspace.id ? "text-red-200 hover:bg-red-500/15" : "text-zinc-400 hover:bg-white/10 hover:text-white"}`}
+                    className={`inline-flex h-7 min-w-7 pointer-coarse:min-w-9 items-center justify-center rounded px-1 text-xs ${confirmDelete === workspace.id ? "text-red-200 hover:bg-red-500/15" : "text-zinc-400 hover:bg-white/10 hover:text-white"}`}
                   >
                     {confirmDelete === workspace.id ? "确认删除" : <Trash2 className="size-3.5" />}
                   </button>

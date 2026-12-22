@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { Button, inputClass, Modal } from "@/components/agents/agent-settings";
 import type { AgentsConnection } from "@/components/use-agents";
+import { hasPhoneKeyboard } from "@/components/use-app-viewport";
 import type { SessionInfo, SessionMatch } from "@/lib/agent/protocol";
 
 /** "14:30" today, "昨天 14:30", "11月3日", "2025年11月3日". */
@@ -148,7 +149,8 @@ export function SessionsDialog({ agentId, agentName, request, busy, tabNames = {
           className={`${inputClass} pl-8`}
           placeholder="搜索所有会话里的消息"
           value={query}
-          autoFocus
+          // On a phone it would bring up the keyboard over the list.
+          autoFocus={!hasPhoneKeyboard()}
           onChange={(e) => setQuery(e.target.value)}
         />
         {query && (
@@ -242,7 +244,7 @@ export function SessionsDialog({ agentId, agentName, request, busy, tabNames = {
                 )}
                 {working === session.id && <Loader2 className="size-3.5 shrink-0 animate-spin text-zinc-400" />}
                 {!renaming && (
-                  <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+                  <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100 pointer-coarse:opacity-100">
                     {onOpenInTab && !isCurrent && !elsewhere && canOpenTab && (
                       <button
                         type="button"

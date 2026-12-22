@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { Button, Field, inputClass } from "@/components/agents/agent-settings";
+import { backdropClass, Button, dialogSheetClass, Field, inputClass } from "@/components/agents/agent-settings";
 import { fileIcon, formatSize, toBase64 } from "@/components/chat/attachments";
 import { Markdown } from "@/components/chat/markdown";
 import { formatAge } from "@/components/files/later-changes";
@@ -147,7 +147,10 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
     setDir(result.path);
   });
 
+  // Phones show the list of files or one page: "overview" is the list there, and back leads to it.
+  const inPage = view.kind !== "overview";
   const crumbs = dir ? dir.split("/") : [];
+  const errorNote = error && <p className="m-3 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">{error}</p>;
   const toolbar: { label: string; icon: ReactNode; onClick: () => void }[] = [
     { label: "新建概念", icon: <Plus className="size-3.5" />, onClick: () => setView({ kind: "new" }) },
     { label: "上传", icon: <Upload className="size-3.5" />, onClick: () => setView({ kind: "upload" }) },
@@ -159,27 +162,35 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={base.name} className="flex h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-white/10 bg-zinc-900 shadow-2xl">
-        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-4 py-3">
-          <button type="button" onClick={onBack} aria-label="返回知识库列表" className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white">
+    <div className={`${backdropClass} bg-black/60 wide:p-4`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={base.name} className={`flex w-full flex-col overflow-hidden border-white/10 bg-zinc-900 shadow-2xl phone:h-full wide:h-[94dvh] wide:max-w-6xl wide:rounded-xl wide:border ${dialogSheetClass}`}>
+        <div className="flex items-center gap-2 border-b border-white/10 px-4 py-3 phone:flex-wrap phone:gap-y-1 phone:px-2 phone:py-1.5">
+          <button type="button" onClick={onBack} aria-label="返回知识库列表" className={`rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white ${inPage ? "phone:hidden" : ""}`}>
             <ArrowLeft className="size-4" />
           </button>
+          {inPage && (
+            <button type="button" onClick={() => setView({ kind: "overview" })} aria-label="返回文件列表" className="rounded p-1 text-zinc-400 wide:hidden">
+              <ArrowLeft className="size-4" />
+            </button>
+          )}
           <div className="min-w-0 flex-1">
             <h2 className="truncate font-semibold text-zinc-100">{base.name}</h2>
             <div className="truncate text-xs text-zinc-500"><CountsLine counts={base.counts} /></div>
           </div>
-          {toolbar.map((item) => (
-            <button key={item.label} type="button" onClick={item.onClick} className="inline-flex items-center gap-1 rounded-md border border-white/10 px-2 py-1 text-xs text-zinc-200 hover:bg-white/10">
-              {item.icon} <span className="max-sm:hidden">{item.label}</span>
-            </button>
-          ))}
-          <button type="button" aria-label="关闭" onClick={onClose} className="ml-1 text-zinc-400 hover:text-white">
-            <X className="size-4" />
+          {/* On phones a row of its own that scrolls sideways, with the list only. */}
+          <div className={`flex shrink-0 items-center gap-2 phone:order-last phone:w-full phone:overflow-x-auto phone:px-2 phone:pb-1 ${inPage ? "phone:hidden" : ""}`}>
+            {toolbar.map((item) => (
+              <button key={item.label} type="button" onClick={item.onClick} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 px-2 py-1 text-xs text-zinc-200 hover:bg-white/10">
+                {item.icon} {item.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" aria-label="关闭" onClick={onClose} className="ml-1 text-zinc-400 hover:text-white pointer-coarse:size-11">
+            <X className="size-4 pointer-coarse:size-5" />
           </button>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <nav className="flex max-h-[40%] min-h-0 shrink-0 flex-col border-white/10 max-md:border-b md:max-h-none md:w-72 md:border-r">
+        <div className="flex min-h-0 flex-1 phone:pb-[env(safe-area-inset-bottom)]">
+          <nav className={`flex min-h-0 flex-col border-white/10 phone:flex-1 wide:w-72 wide:shrink-0 wide:border-r ${inPage ? "phone:hidden" : ""}`}>
             <div className="flex flex-wrap items-center gap-0.5 border-b border-white/5 px-3 py-2 text-xs text-zinc-400">
               <button type="button" onClick={() => setDir("")} className="hover:text-white">根目录</button>
               {crumbs.map((part, index) => (
@@ -189,7 +200,8 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
                 </span>
               ))}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+              {!inPage && <div className="wide:hidden">{errorNote}</div>}
               {listing === "loading" ? (
                 <div className="flex justify-center p-4 text-zinc-500"><Loader2 className="size-4 animate-spin" /></div>
               ) : "error" in listing ? (
@@ -240,8 +252,8 @@ export function KnowledgeBaseView({ base, identity, tick, request, onBack, onClo
               {listing !== "loading" && !("error" in listing) && listing.truncated && <p className="p-2 text-[11px] text-zinc-500">文件太多，只列出了一部分。</p>}
             </div>
           </nav>
-          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-            {error && <p className="m-3 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">{error}</p>}
+          <main className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${inPage ? "" : "phone:hidden"}`}>
+            {errorNote}
             {view.kind === "overview" && <Overview base={base} types={types} />}
             {view.kind === "open" && (
               <OpenView

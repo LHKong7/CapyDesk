@@ -10,11 +10,15 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#09090b",
+  // Reach under a phone's notch and home indicator; the layout keeps clear of them (env(safe-area-inset-*)).
+  viewportFit: "cover",
+  // Android: the keyboard shrinks the page. iOS ignores this (components/use-app-viewport.ts).
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang="en" className="h-full antialiased">
+    <html lang="zh-CN" className="h-full antialiased">
       <body className="h-full overflow-hidden">{children}</body>
     </html>
   );

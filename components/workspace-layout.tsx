@@ -3,6 +3,8 @@
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 
+import { useAppViewport } from "./use-app-viewport";
+
 const STORAGE_KEY = "capydesk:workspace-layout";
 const MIN_RAIL = 144;
 const MAX_RAIL = 400;
@@ -32,14 +34,17 @@ function readLayout(): Layout {
   }
 }
 
-export function WorkspaceLayout({ mobileView, rail, chat, rightTabs, right, children }: {
+export function WorkspaceLayout({ mobileView, nav, rail, chat, rightTabs, right, children }: {
+  /** Phones show the chat or the right pane, and switch with `nav`. */
   mobileView: "chat" | "desktop";
+  nav: ReactNode;
   rail: ReactNode;
   chat: ReactNode;
   rightTabs: ReactNode;
   right: ReactNode;
   children: ReactNode;
 }) {
+  useAppViewport();
   const root = useRef<HTMLDivElement>(null);
   const railId = useId();
   const chatId = useId();
@@ -96,25 +101,25 @@ export function WorkspaceLayout({ mobileView, rail, chat, rightTabs, right, chil
   return (
     <div
       ref={root}
-      className="flex h-dvh overflow-hidden bg-zinc-950 text-zinc-100"
+      className="flex h-(--app-height) overflow-hidden bg-zinc-950 text-zinc-100 phone:fixed phone:inset-x-0 phone:top-(--app-top) phone:flex-col phone:pt-[env(safe-area-inset-top)] phone:landscape:flex-row phone:landscape:pr-[env(safe-area-inset-right)] phone:landscape:pb-[env(safe-area-inset-bottom)]"
       style={{ "--chat-width": `${chatWidth}px`, "--chat-min": `${MIN_CHAT}px`, "--right-min": `${MIN_RIGHT}px` } as CSSProperties}
     >
-      <div id={railId} className={`hidden h-full ${chatOpen ? "md:block" : ""}`} style={{ width: railWidth, minWidth: MIN_RAIL }}>
+      <div id={railId} className={`hidden h-full ${chatOpen ? "wide:block" : ""}`} style={{ width: railWidth, minWidth: MIN_RAIL }}>
         {rail}
       </div>
       {chatOpen && divider("rail", railId, "调整 Agent 列表宽度", railWidth, MIN_RAIL, railMax)}
       <aside
         id={chatId}
         aria-label="聊天"
-        className={`h-full w-full flex-col md:w-(--chat-width) md:min-w-(--chat-min) ${
-          mobileView === "chat" ? "flex" : "hidden"
-        } ${chatOpen ? "md:flex" : "md:hidden"}`}
+        className={`flex-col phone:min-h-0 phone:min-w-0 phone:flex-1 wide:h-full wide:w-(--chat-width) wide:min-w-(--chat-min) ${
+          mobileView === "chat" ? "phone:flex" : "phone:hidden"
+        } ${chatOpen ? "wide:flex" : "wide:hidden"}`}
       >
         {chat}
       </aside>
       {chatOpen && divider("chat", chatId, "调整聊天宽度", chatWidth, MIN_CHAT, chatMax)}
-      <section className={`h-full min-w-0 flex-1 flex-col ${mobileView === "desktop" ? "flex" : "hidden"} md:flex md:min-w-(--right-min)`}>
-        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-white/10 bg-zinc-900 px-2">
+      <section className={`min-w-0 flex-1 flex-col phone:min-h-0 ${mobileView === "desktop" ? "phone:flex" : "phone:hidden"} wide:flex wide:h-full wide:min-w-(--right-min)`}>
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-white/10 bg-zinc-900 px-2 phone:hidden">
           <button
             type="button"
             title={toggleLabel}
@@ -122,7 +127,7 @@ export function WorkspaceLayout({ mobileView, rail, chat, rightTabs, right, chil
             aria-expanded={chatOpen}
             aria-controls={`${railId} ${chatId}`}
             onClick={() => save({ chatOpen: !chatOpen })}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-300 hover:bg-white/10 hover:text-white max-md:hidden"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-300 hover:bg-white/10 hover:text-white"
           >
             {chatOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
           </button>
@@ -130,6 +135,7 @@ export function WorkspaceLayout({ mobileView, rail, chat, rightTabs, right, chil
         </div>
         {right}
       </section>
+      {nav}
       {children}
     </div>
   );
@@ -172,7 +178,7 @@ function WorkspaceDivider({ label, controls, value, min, max, dragging, onPrevie
       aria-valuenow={value}
       aria-valuetext={`${value} 像素`}
       title={`${label}，双击恢复默认`}
-      className={`group relative hidden shrink-0 cursor-col-resize touch-none select-none place-items-center focus-visible:outline-none md:grid ${dragging ? "bg-sky-400/10" : "hover:bg-white/5"}`}
+      className={`group relative hidden shrink-0 cursor-col-resize touch-none select-none place-items-center focus-visible:outline-none wide:grid ${dragging ? "bg-sky-400/10" : "hover:bg-white/5"}`}
       style={{ width: DIVIDER_WIDTH }}
       onPointerDown={(event) => {
         if (!event.isPrimary || event.button !== 0 || drag.current) return;

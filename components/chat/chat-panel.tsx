@@ -5,7 +5,6 @@ import {
   History,
   KeyRound,
   Loader2,
-  Monitor,
   RotateCcw,
   SquarePen,
   TriangleAlert,
@@ -14,6 +13,7 @@ import {
 import Image from "next/image";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { Popover } from "@/components/popover";
 import type { AgentConnection } from "@/components/use-agents";
 import { LaterChanges } from "@/components/files/later-changes";
 import { APPROVAL_MODES, type AgentStatus, type ApprovalMode, type ModelRef, type AgentSnapshot, type LaterChange } from "@/lib/agent/protocol";
@@ -45,7 +45,6 @@ export type ChatHeaderAction = {
   icon: ReactNode;
   badge?: number;
   disabled?: boolean;
-  mobileOnly?: boolean;
 } & (
   | { onClick: () => void; renderPanel?: never }
   | { onClick?: never; renderPanel: (close: () => void) => ReactNode }
@@ -54,7 +53,6 @@ export type ChatHeaderAction = {
 export function ChatPanel({
   agent,
   providers,
-  onShowDesktop,
   title,
   headerActions = [],
   onOpenSessions,
@@ -74,8 +72,6 @@ export function ChatPanel({
   onUndoRun?: (workspaceId: string, commit: string) => Promise<void>;
   /** Before undoing: files of that version changed since, by whom. */
   onCheckUndo?: (workspaceId: string, commit: string) => Promise<LaterChange[]>;
-  /** Mobile only: switch to the desktop view. */
-  onShowDesktop?: () => void;
   /** Shown at the start of the header instead of the product name, e.g. the agent's name. */
   title?: ReactNode;
   /** Extra header buttons, before the built-in ones. */
@@ -151,7 +147,6 @@ export function ChatPanel({
   ];
   if (onOpenSessions) actions.push({ id: "history", label: "历史会话", icon: <History className="size-4" />, onClick: onOpenSessions, disabled: !state });
   if (canStartOver) actions.push({ id: "new", label: "新对话", icon: <SquarePen className="size-4" />, onClick: () => send({ type: "new_session" }), disabled: !state || status === "starting" });
-  if (onShowDesktop) actions.push({ id: "desktop", label: "查看桌面", icon: <Monitor className="size-4" />, onClick: onShowDesktop, mobileOnly: true });
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-zinc-950">
@@ -160,7 +155,7 @@ export function ChatPanel({
       {banner}
 
       {state && (
-        <div className="flex items-center gap-3 border-b border-white/10 px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-3 border-b border-white/10 px-3 py-1.5 text-xs phone:gap-2 phone:keyboard:hidden">
           {state.models.length > 0 && (
             <ModelPicker
               model={state.model}
@@ -363,8 +358,9 @@ function ModelPicker({
   const providers = [...new Set(models.map((m) => m.provider))];
   return (
     <label className="flex min-w-0 flex-1 items-center gap-1.5">
-      <span className="shrink-0 text-zinc-500">模型</span>
+      <span className="shrink-0 text-zinc-500 phone:hidden">模型</span>
       <select
+        aria-label="模型"
         value={model ? key(model) : ""}
         disabled={disabled}
         onChange={(e) => {
@@ -398,8 +394,9 @@ function ModelPicker({
 function ApprovalPicker({ mode, onChange }: { mode: ApprovalMode; onChange: (mode: ApprovalMode) => void }) {
   return (
     <label className="flex shrink-0 items-center gap-1.5" title={APPROVAL_MODE_LABELS[mode].description}>
-      <span className="text-zinc-500">审批</span>
+      <span className="text-zinc-500 phone:hidden">审批</span>
       <select
+        aria-label="审批"
         value={mode}
         onChange={(e) => onChange(e.target.value as ApprovalMode)}
         className={`rounded border bg-zinc-950 px-2 py-1 outline-none focus:border-sky-500 ${
@@ -477,7 +474,7 @@ function Welcome({ onPick, disabled, hasDesktop }: {
       <h2 className="text-lg font-semibold text-zinc-100">想让 Agent 做什么？</h2>
       <p className="mt-2 text-sm leading-relaxed text-zinc-400">
         {hasDesktop
-          ? "Agent 会在右边的 Ubuntu 桌面上完成任务：在终端里运行命令、打开应用、点击和输入。你可以随时插话、停止或接管桌面。"
+          ? "Agent 会在 Ubuntu 桌面上完成任务：在终端里运行命令、打开应用、点击和输入。你可以随时插话、停止或接管桌面。"
           : "这个 Agent 没有桌面，只通过终端和文件完成任务：读写文件、运行命令，过程显示在聊天里。你可以随时插话或停止。"}
       </p>
       <div className="mt-6 space-y-2 text-left">
@@ -487,7 +484,7 @@ function Welcome({ onPick, disabled, hasDesktop }: {
             type="button"
             disabled={disabled}
             onClick={() => onPick(example)}
-            className="w-full rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-zinc-300 hover:border-sky-500/40 hover:bg-sky-500/5 disabled:opacity-50"
+            className="w-full rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-zinc-300 pointer-coarse:min-h-11 hover:border-sky-500/40 hover:bg-sky-500/5 disabled:opacity-50"
           >
             {example}
           </button>
@@ -525,7 +522,6 @@ function ChatHeader({ title, status, actions }: {
   const headerRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
   const statusRef = useRef<HTMLDivElement>(null);
-  const actionsRef = useRef<HTMLDivElement>(null);
   const inlineRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(true);
@@ -570,18 +566,11 @@ function ChatHeader({ title, status, actions }: {
 
   useEffect(() => {
     if (!open) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (!actionsRef.current?.contains(event.target as Node)) setOpen(null);
-    };
     const onEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") closeAndFocus();
     };
-    document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("keydown", onEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", onEscape);
-    };
+    return () => document.removeEventListener("keydown", onEscape);
   }, [open, closeAndFocus]);
 
   const select = (action: ChatHeaderAction) => {
@@ -589,7 +578,7 @@ function ChatHeader({ title, status, actions }: {
     setOpen(action.renderPanel && open !== action.id ? action.id : null);
     action.onClick?.();
   };
-  const panel = actions.find((action) => action.id === open)?.renderPanel?.(closeAndFocus);
+  const active = actions.find((action) => action.id === open);
   const pending = actions.reduce((count, action) => count + (action.badge ?? 0), 0);
 
   return (
@@ -598,11 +587,11 @@ function ChatHeader({ title, status, actions }: {
         {title ?? <span data-chat-title className="block truncate font-semibold tracking-tight">CapyDesk</span>}
       </div>
       <div ref={statusRef} className="shrink-0"><AgentStatusPill status={status} /></div>
-      <div ref={actionsRef} className="ml-auto flex shrink-0 items-center">
+      <div className="ml-auto flex shrink-0 items-center">
         <div ref={inlineRef} inert={compact} className={`flex w-max items-center gap-0.5 ${compact ? "invisible absolute right-3" : ""}`}>
           {actions.map((action) => (
             <IconButton key={action.id} id={`${menuId}-${action.id}`} title={action.label} disabled={action.disabled}
-              pressed={action.renderPanel ? open === action.id : undefined} className={action.mobileOnly ? "md:hidden" : ""} onClick={() => select(action)}>
+              pressed={action.renderPanel ? open === action.id : undefined} onClick={() => select(action)}>
               <span className="relative">{action.icon}<HeaderCount count={action.badge} /></span>
             </IconButton>
           ))}
@@ -611,26 +600,27 @@ function ChatHeader({ title, status, actions }: {
           <button ref={moreRef} id={moreId} type="button" aria-label={pending ? `更多操作，${pending} 个请求待处理` : "更多操作"}
             title="更多操作" aria-expanded={menuOpen} aria-controls={menuOpen ? menuId : undefined}
             onClick={() => setOpen(menuOpen ? null : "more")}
-            className={`relative inline-flex size-8 items-center justify-center rounded-md transition ${menuOpen ? "bg-white/15 text-white" : "text-zinc-300 hover:bg-white/10 hover:text-white"}`}>
+            className={`relative inline-flex size-8 pointer-coarse:size-10 items-center justify-center rounded-md transition ${menuOpen ? "bg-white/15 text-white" : "text-zinc-300 hover:bg-white/10 hover:text-white"}`}>
             <Ellipsis className="size-4" aria-hidden />
             <HeaderCount count={pending} />
           </button>
         )}
         {menuOpen && (
-          <div id={menuId} className="absolute right-3 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-52 max-w-[calc(100%_-_1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-1.5 shadow-2xl">
+          <Popover id={menuId} title="更多操作" onClose={() => setOpen(null)} className="wide:right-3 wide:w-52 wide:max-w-[calc(100%_-_1.5rem)] wide:p-1.5">
             {actions.map((action) => (
               <button key={action.id} type="button" disabled={action.disabled} onClick={() => select(action)}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-zinc-200 hover:bg-white/10 focus-visible:bg-white/10 disabled:opacity-40 ${action.mobileOnly ? "md:hidden" : ""}`}>
+                className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm text-zinc-200 hover:bg-white/10 focus-visible:bg-white/10 disabled:opacity-40 phone:min-h-12 phone:gap-3 phone:px-1 phone:text-base">
                 <span className="shrink-0 text-zinc-400" aria-hidden>{action.icon}</span>
-                <span>{action.label}</span>
+                <span className="min-w-0 flex-1">{action.label}</span>
+                {action.badge ? <span className="rounded-full bg-amber-400 px-1.5 text-[11px] font-semibold text-zinc-950 wide:hidden">{action.badge}</span> : null}
               </button>
             ))}
-          </div>
+          </Popover>
         )}
-        {panel && (
-          <div className="absolute right-3 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-80 max-w-[calc(100%_-_1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-4 shadow-2xl">
-            {panel}
-          </div>
+        {active?.renderPanel && (
+          <Popover title={active.label} onClose={() => setOpen(null)} className="wide:right-3 wide:w-80 wide:max-w-[calc(100%_-_1.5rem)] wide:p-4">
+            {active.renderPanel(closeAndFocus)}
+          </Popover>
         )}
       </div>
     </header>
@@ -672,7 +662,7 @@ export function IconButton({
       aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
-      className={`inline-flex size-8 items-center justify-center rounded-md transition disabled:pointer-events-none disabled:opacity-40 ${
+      className={`inline-flex size-8 pointer-coarse:size-10 items-center justify-center rounded-md transition disabled:pointer-events-none disabled:opacity-40 ${
         pressed ? "bg-white/15 text-white" : "text-zinc-300 hover:bg-white/10 hover:text-white"
       } ${className}`}
     >

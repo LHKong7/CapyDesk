@@ -22,6 +22,7 @@ import type { DesktopAgentChip } from "@/components/desktop-status";
 import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
 import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
+import { MobileNav } from "@/components/mobile-nav";
 import { useAgents } from "@/components/use-agents";
 import { WorkspaceLayout } from "@/components/workspace-layout";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
@@ -253,21 +254,23 @@ export function Workspace() {
       selectedId={selectedId}
       onSelect={chooseAgent}
       onCreate={() => setDialog("create")}
-      onOpenSkills={() => setDialog("skills")}
-      onOpenKnowledge={() => setDialog("knowledge")}
-      onOpenWorkspaces={() => setDialog("workspaces")}
-      onOpenUsage={() => setDialog("usage")}
-      onOpenTasks={() => setDialog("tasks")}
-      onOpenBoard={() => setDialog("board")}
-      onOpenProfile={() => openProfile(profilePending ? "proposals" : "basics")}
-      profilePending={profilePending}
       groups={hub.groups}
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
       onCreateGroup={() => setDialog("create-group")}
-      onSignOut={onSignOut}
     />
   );
+  /** The pages of the machine, not of one agent: at the foot of the agent list, or on phones under 更多. */
+  const pages = {
+    onOpenSkills: () => setDialog("skills"),
+    onOpenKnowledge: () => setDialog("knowledge"),
+    onOpenWorkspaces: () => setDialog("workspaces"),
+    onOpenUsage: () => setDialog("usage"),
+    onOpenTasks: () => setDialog("tasks"),
+    onOpenBoard: () => setDialog("board"),
+    onOpenProfile: () => openProfile(profilePending ? "proposals" : "basics"),
+    onSignOut,
+  };
   const inbox: ComponentProps<typeof ApprovalInbox> = {
     agents,
     excludeId: inGroup && !showingMember ? "" : selectedId,
@@ -309,7 +312,6 @@ export function Workspace() {
         onOpenSettings={() => setDialog("group")}
         onOpenMember={openMember}
         onLoadEarlier={hub.loadEarlierGroupMessages}
-        onShowDesktop={() => setMobileView("desktop")}
         canOpenFile={canOpenGroupFile}
         onOpenFile={openGroupFile}
         upload={upload}
@@ -407,7 +409,6 @@ export function Workspace() {
         onUndoRun={hub.versions ? async (workspaceId, commit) => {
           await hub.request({ type: "undo_run", workspaceId, commit });
         } : undefined}
-        onShowDesktop={() => setMobileView("desktop")}
         upload={upload}
         onOpenSessions={member || taskOf || subTab ? undefined : () => setDialog("sessions")}
         canStartOver={!subTab}
@@ -472,13 +473,7 @@ export function Workspace() {
           resources={hub.resources}
           onSelect={chooseAgent}
           onCreate={() => setDialog("create")}
-          onOpenSkills={() => setDialog("skills")}
-          onOpenKnowledge={() => setDialog("knowledge")}
-          onOpenWorkspaces={() => setDialog("workspaces")}
-          onOpenUsage={() => setDialog("usage")}
-          onOpenTasks={() => setDialog("tasks")}
-          onOpenBoard={() => setDialog("board")}
-          onOpenProfile={() => openProfile(profilePending ? "proposals" : "basics")}
+          {...pages}
           profilePending={profilePending}
           runningTasks={hub.tasks.filter((task) => task.running).length}
           groups={hub.groups}
@@ -486,7 +481,18 @@ export function Workspace() {
           unread={unread}
           onSelectGroup={openGroup}
           onCreateGroup={() => setDialog("create-group")}
-          onSignOut={onSignOut}
+        />
+      )}
+      nav={(
+        <MobileNav
+          {...pages}
+          current={mobileView === "chat" ? "chat" : rightTab}
+          onPick={(tab) => {
+            setMobileView(tab === "chat" ? "chat" : "desktop");
+            if (tab !== "chat") setRightTab(tab);
+          }}
+          requests={(agents ?? []).reduce((sum, item) => sum + item.requests.length, 0)}
+          profilePending={profilePending}
         />
       )}
       chat={(
@@ -512,7 +518,6 @@ export function Workspace() {
                 ) : undefined
               }
               agent={desktopAgent}
-              onShowChat={() => setMobileView("chat")}
             />
           </div>
           {rightTab === "files" && (
@@ -523,8 +528,7 @@ export function Workspace() {
                 request={hub.request}
                 agents={own}
                 ticks={hub.fileTicks}
-                onShowChat={() => setMobileView("chat")}
-                reveal={reveal}
+                  reveal={reveal}
                 onRevealed={clearReveal}
               />
             </div>

@@ -131,8 +131,12 @@ export function MessageList({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <HistoryToolbar {...history} />
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      {/* On phones "浏览历史" is at the start of the messages, so it takes no height from them. */}
+      <div className={history.view.active || history.view.error ? "" : "phone:hidden"}><HistoryToolbar {...history} /></div>
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 phone:px-3">
+        {!history.view.active && !history.view.error && (
+          <div className="-mt-3 mb-2 flex justify-center wide:hidden"><HistoryToolbar {...history} /></div>
+        )}
         {visible.length === 0 && (!running || historical) ? (
           empty
         ) : (
@@ -158,7 +162,7 @@ export function MessageList({
         )}
       </div>
       {footer && (
-        <div aria-label="当前任务状态" className="max-h-[40dvh] shrink-0 space-y-3 overflow-y-auto border-t border-white/10 px-4 py-3">
+        <div aria-label="当前任务状态" className="max-h-[40dvh] shrink-0 space-y-3 phone:max-h-[60%] phone:px-3 overflow-y-auto border-t border-white/10 px-4 py-3">
           {footer}
         </div>
       )}
@@ -170,7 +174,7 @@ function HistoryToolbar({ view, available, connected, onBrowse, onEarlier, onNew
   if (!available && !view.active) return null;
   const buttonClass = "inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-white/10 disabled:opacity-40";
   return (
-    <div className="shrink-0 space-y-1 border-b border-white/10 px-3 py-1.5" aria-label="聊天历史导航" aria-busy={view.loading}>
+    <div className={`shrink-0 space-y-1 px-3 py-1.5 ${view.active || view.error ? "border-b border-white/10" : "wide:border-b wide:border-white/10"}`} aria-label="聊天历史导航" aria-busy={view.loading}>
       {view.active ? (
         <>
           <div className="flex items-center gap-1">
@@ -298,7 +302,7 @@ function Message({
           <button
             type="button"
             onClick={() => openReport!(reportId)}
-            className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-zinc-500 opacity-0 transition hover:text-sky-300 focus:opacity-100 group-hover/user:opacity-100"
+            className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-zinc-500 opacity-0 transition hover:text-sky-300 focus:opacity-100 group-hover/user:opacity-100 pointer-coarse:opacity-100"
           >
             <ClipboardList className="size-3" /> 运行报告
           </button>

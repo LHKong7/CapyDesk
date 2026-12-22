@@ -367,9 +367,9 @@ export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, 
             const missingAgent = !agentName.has(task.agentId);
             return (
               <li key={task.id} className="rounded-lg border border-white/10 px-3 py-2.5">
-                <div className="flex items-start gap-3">
+                <div className="flex items-start gap-3 phone:flex-wrap">
                   <span className={`mt-0.5 ${task.enabled ? "text-sky-300" : "text-zinc-600"}`}>{TRIGGER_ICONS[task.trigger.kind]}</span>
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 phone:basis-2/3">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium text-zinc-100">{task.name}</span>
                       {!task.enabled && <span className="shrink-0 rounded bg-white/5 px-1.5 text-[11px] text-zinc-500">已暂停</span>}
@@ -386,7 +386,7 @@ export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, 
                       )}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
+                  <div className="flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
                     {task.running ? (
                       <IconAction title="停止" onClick={() => void act(`stop-${task.id}`, () => request({ type: "stop_task", taskId: task.id }))}>
                         <Square className="size-3.5" />

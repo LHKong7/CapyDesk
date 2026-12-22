@@ -76,7 +76,7 @@ export function SessionTabs({ tabs, selectedId, canAdd, onSelect, onNew, onClose
               aria-selected={selected}
               onClick={() => onSelect(tab.id)}
               title={sub ? `${tabName(tab)}：agent 在对话中开启的子会话（${state}）` : `${tabName(tab)} · ${tabTitle(tab)}（${state}）`}
-              className="flex min-w-0 items-center gap-1.5 py-1 pl-2 pr-1.5 text-xs"
+              className="flex min-w-0 items-center gap-1.5 py-1 pl-2 pr-1.5 text-xs pointer-coarse:px-2.5"
             >
               {sub && <CornerDownRight aria-label="子会话" className="size-3 shrink-0 text-zinc-500" />}
               <span
@@ -86,6 +86,7 @@ export function SessionTabs({ tabs, selectedId, canAdd, onSelect, onNew, onClose
               <span className="truncate">{tabTitle(tab)}</span>
             </button>
             {index > 0 && (
+              // By touch only the open tab can be closed: the others are for switching.
               <button
                 type="button"
                 aria-label={`关闭${tabName(tab)}`}
@@ -99,7 +100,7 @@ export function SessionTabs({ tabs, selectedId, canAdd, onSelect, onNew, onClose
                   onClose(tab.id);
                 }}
                 onBlur={() => setConfirm((current) => (current === tab.id ? null : current))}
-                className={`mr-1 rounded p-0.5 ${confirm === tab.id ? "text-red-300" : "text-zinc-500 opacity-60 hover:bg-white/10 hover:text-white group-hover:opacity-100"}`}
+                className={`mr-1 rounded p-0.5 ${selected ? "" : "pointer-coarse:hidden"} ${confirm === tab.id ? "text-red-300" : "text-zinc-500 opacity-60 hover:bg-white/10 hover:text-white group-hover:opacity-100 pointer-coarse:opacity-100"}`}
               >
                 <X className="size-3" />
               </button>

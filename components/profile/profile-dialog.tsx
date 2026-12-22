@@ -428,9 +428,9 @@ export function ProfileDialog({ initialView = "basics", tick, identity, request,
     );
     return (
       <li key={entry.id} className="group px-3 py-2">
-        <div className="flex items-start gap-2">
+        <div className="flex items-start gap-2 phone:flex-wrap">
           <span className={`mt-0.5 shrink-0 rounded px-1.5 text-[11px] ${KIND_TONE[entry.kind]}`}>{KIND_TEXT[entry.kind]}</span>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 phone:basis-2/3">
             <div className="flex items-center gap-1.5">
               <span className="min-w-0 truncate text-sm text-zinc-100">{entry.title}</span>
               <span className={`shrink-0 rounded px-1 text-[10px] ${entry.visibility === "on_request" ? "bg-amber-500/15 text-amber-200" : "bg-white/5 text-zinc-400"}`}>
@@ -444,7 +444,7 @@ export function ProfileDialog({ initialView = "basics", tick, identity, request,
             </p>
           </div>
           {working === entry.id && <Loader2 className="mt-1 size-3.5 shrink-0 animate-spin text-zinc-400" />}
-          <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+          <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100 phone:w-full phone:justify-end pointer-coarse:opacity-100">
             {iconButton("编辑", <Pencil className="size-3.5" />, () => setDraft(draftOf(entry)))}
             {overview?.versions && iconButton("历史版本", <History className="size-3.5" />, () => setHistoryOf(historyOf === entry.id ? null : entry.id))}
             {iconButton(confirm === entry.id ? "再点一次删除" : "删除", <Trash2 className="size-3.5" />, () => {

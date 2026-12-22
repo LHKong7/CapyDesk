@@ -5,6 +5,7 @@ import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEve
 
 import type { ImageContent } from "@earendil-works/pi-ai";
 
+import { hasPhoneKeyboard } from "@/components/use-app-viewport";
 import { withAttachments } from "@/lib/agent/attachments";
 
 import { PendingFiles, useAttachments, type UploadFiles } from "./attachments";
@@ -87,8 +88,8 @@ export function Composer({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Don't send while an IME (e.g. Chinese input) is composing.
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+    // Don't send while an IME (e.g. Chinese input) is composing. A phone's keyboard has no Shift+Enter: there Enter is a new line.
+    if (e.key === "Enter" && !e.shiftKey && !hasPhoneKeyboard() && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       void submit();
     }
@@ -106,7 +107,7 @@ export function Composer({
 
   return (
     <div
-      className={`border-t border-white/10 bg-zinc-900/60 p-3 ${dragging ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
+      className={`border-t border-white/10 bg-zinc-900/60 p-3 phone:p-2 ${dragging ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
       onDragOver={(e) => {
         if (!e.dataTransfer.types.includes("Files") || disabled) return;
         e.preventDefault();
@@ -230,7 +231,8 @@ export function Composer({
               onClick={() => void submit()}
               disabled={disabled || attachments.uploading || voiceBusy || empty}
               title="发送 (Enter)"
-              className="rounded-lg bg-sky-500 p-1.5 text-zinc-950 hover:bg-sky-400 disabled:opacity-40"
+              aria-label="发送"
+              className="rounded-lg bg-sky-500 p-1.5 text-zinc-950 hover:bg-sky-400 disabled:opacity-40 pointer-coarse:size-10"
             >
               <ArrowUp className="size-4" />
             </button>

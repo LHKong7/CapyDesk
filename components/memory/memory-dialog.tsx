@@ -385,9 +385,9 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
     }
     return (
       <li key={entry.id} className="group px-3 py-2">
-        <div className="flex items-start gap-2">
+        <div className="flex items-start gap-2 phone:flex-wrap">
           <span className={`mt-0.5 shrink-0 rounded px-1.5 text-[11px] ${KIND_TONE[entry.kind]}`}>{KIND_TEXT[entry.kind]}</span>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 phone:basis-2/3">
             <div className="flex items-center gap-1.5">
               {entry.pinned && <Pin className="size-3 shrink-0 text-sky-300" />}
               <span className="min-w-0 truncate text-sm text-zinc-100">{entry.title}</span>
@@ -402,7 +402,7 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
             </p>
           </div>
           {busy && <Loader2 className="mt-1 size-3.5 shrink-0 animate-spin text-zinc-400" />}
-          <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+          <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100 phone:w-full phone:justify-end pointer-coarse:opacity-100">
             {entry.status === "pending" && (
               <>
                 {iconButton("确认：放进记忆", <Check className="size-3.5" />, () => status("active"), "text-emerald-300 hover:text-emerald-200")}
@@ -498,12 +498,12 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
       )}
 
       {view !== "dreams" && <div className="flex flex-wrap items-center gap-2">
-        <label className="relative min-w-40 flex-1">
+        <label className="relative min-w-40 flex-1 phone:basis-full">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-zinc-500" />
           <input className={`${inputClass} pl-8`} placeholder="筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         {view !== "sessions" && (
-          <select className={fieldClass} value={kind} onChange={(e) => setKind(e.target.value as MemoryKind | "all")} aria-label="类型">
+          <select className={`${fieldClass} phone:flex-1`} value={kind} onChange={(e) => setKind(e.target.value as MemoryKind | "all")} aria-label="类型">
             <option value="all">全部类型</option>
             {MEMORY_KINDS.map((item) => <option key={item} value={item}>{KIND_TEXT[item]}</option>)}
           </select>
@@ -516,13 +516,13 @@ export function MemoryDialog({ agentId, agentName, coreTokens, workspaces, tick,
         </Button>
       </div>}
 
-      <div className="flex gap-1 border-b border-white/10">
+      <div className="flex gap-1 border-b border-white/10 phone:overflow-x-auto">
         {tabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setView(tab.id)}
-            className={`-mb-px border-b-2 px-3 py-1.5 text-xs ${view === tab.id ? "border-sky-400 text-white" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}
+            className={`shrink-0 border-b-2 px-3 py-1.5 text-xs wide:-mb-px ${view === tab.id ? "border-sky-400 text-white" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}
           >
             {tab.label}
             {counts[tab.id] > 0 && (tab.id === "dreams"

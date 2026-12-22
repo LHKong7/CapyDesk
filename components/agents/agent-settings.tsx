@@ -166,6 +166,11 @@ function formatUsage(usage: AgentUsage): string {
   return parts.join(" · ");
 }
 
+/** Behind a dialog: it sits in the middle, or on phones at the bottom, above the keyboard. */
+export const backdropClass = "fixed inset-x-0 top-(--app-top) z-50 flex h-(--app-height) items-end justify-center wide:items-center";
+/** A dialog on phones: a sheet up to just under the top of the screen. */
+export const dialogSheetClass = "phone:max-h-[calc(100%-env(safe-area-inset-top)-1.5rem)] phone:rounded-t-2xl phone:border-t phone:transition-[translate] phone:duration-200 phone:starting:translate-y-full motion-reduce:transition-none";
+
 export function Modal({ title, onClose, children, footer, wide }: {
   title: string;
   onClose: () => void;
@@ -180,16 +185,17 @@ export function Modal({ title, onClose, children, footer, wide }: {
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[90dvh] w-full ${wide ? "max-w-3xl" : "max-w-lg"} flex-col rounded-xl border border-white/10 bg-zinc-900 shadow-2xl`}>
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+    <div className={`${backdropClass} bg-black/60 wide:p-4`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`flex w-full flex-col border-white/10 bg-zinc-900 shadow-2xl wide:max-h-[90dvh] wide:rounded-xl wide:border ${wide ? "wide:max-w-3xl" : "wide:max-w-lg"} ${dialogSheetClass}`}>
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 phone:py-1.5 phone:pr-2">
           <h2 className="min-w-0 wrap-anywhere font-semibold text-zinc-100">{title}</h2>
-          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 text-zinc-400 hover:text-white">
-            <X className="size-4" />
+          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 text-zinc-400 hover:text-white pointer-coarse:size-11">
+            <X className="size-4 pointer-coarse:size-5" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-sm">{children}</div>
-        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-4 py-3">{footer}</div>
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4 text-sm">{children}</div>
+        {/* On phones the buttons share the width; the span that pushes them to the right has nothing to do. */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-4 py-3 phone:pb-[max(0.75rem,env(safe-area-inset-bottom))] phone:[&>button]:grow phone:[&>button]:justify-center phone:[&>span:empty]:hidden">{footer}</div>
       </div>
     </div>
   );
@@ -252,7 +258,7 @@ export function Button({ primary, danger, disabled, onClick, children }: {
       ? "border border-red-500/40 text-red-200 hover:bg-red-500/10"
       : "border border-white/10 text-zinc-200 hover:bg-white/10";
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm disabled:opacity-50 ${tone}`}>
+    <button type="button" disabled={disabled} onClick={onClick} className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm disabled:opacity-50 pointer-coarse:min-h-10 ${tone}`}>
       {children}
     </button>
   );
@@ -760,7 +766,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
                     aria-label={`颜色 ${color}`}
                     aria-pressed={draft.color === color}
                     onClick={() => set("color", color)}
-                    className={`size-6 rounded-full border-2 ${draft.color === color ? "border-white" : "border-transparent"}`}
+                    className={`size-6 rounded-full border-2 pointer-coarse:size-8 pointer-coarse:min-h-0 ${draft.color === color ? "border-white" : "border-transparent"}`}
                     style={{ backgroundColor: color }}
                   />
                 ))}
@@ -903,7 +909,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
           <>
             agent 启动时只看到技能的名称和描述，任务需要时才读取全文。
             {onOpenSkills && (
-              <button type="button" onClick={onOpenSkills} className="ml-1 text-sky-300 hover:text-sky-200">
+              <button type="button" onClick={onOpenSkills} className="ml-1 min-h-0 text-sky-300 hover:text-sky-200">
                 管理技能库
               </button>
             )}
@@ -943,7 +949,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
             agent 平时只看到知识库的名称和说明，需要时用 knowledge_load 加载，再查阅里面的概念和它们的可信度。
             “可维护”让它用写文件和编辑工具修改知识库：它不能确认内容、不能改复核日期和计算证明，改动会记在它名下、留版本。
             {onOpenKnowledge && (
-              <button type="button" onClick={onOpenKnowledge} className="ml-1 text-sky-300 hover:text-sky-200">
+              <button type="button" onClick={onOpenKnowledge} className="ml-1 min-h-0 text-sky-300 hover:text-sky-200">
                 管理知识库
               </button>
             )}
@@ -1040,7 +1046,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
           <>
             用户资料是你写下或确认过的关于你自己的信息（称呼、语言、习惯、偏好），所有 agent 共用，会随提示词发给这个 agent 用的模型服务商。agent 发现新的偏好只能提议，由你在“待确认”里决定。
             {onOpenProfile && (
-              <button type="button" onClick={onOpenProfile} className="ml-1 text-sky-300 hover:text-sky-200">
+              <button type="button" onClick={onOpenProfile} className="ml-1 min-h-0 text-sky-300 hover:text-sky-200">
                 编辑用户资料
               </button>
             )}
