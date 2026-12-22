@@ -126,7 +126,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | Command | Fields | Does |
 |---|---|---|
 | `init` | `config: CapySparkConfig` | First command; replies with `get_state`'s data |
-| `prompt` | `message`, `images?`, `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}`. The answer comes before the run's first event, so the bridge always sends a behavior and counts the agent as working from a "started" |
+| `prompt` | `message`, `images?`, `audio?` (recordings, [Voice messages](#voice-messages)), `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}`. The answer comes before the run's first event, so the bridge always sends a behavior and counts the agent as working from a "started" |
 | `inject` | `messages: InjectedMessage[]`, `deliver: "context" \| "followUp"`, `budget?` | Custom messages (group messages); see [Injected messages](#injected-messages) |
 | `abort` | | Cancels open host requests, aborts the run and waits until it settles |
 | `clear_queue` | | Drops queued steering and follow-ups |
@@ -155,6 +155,7 @@ CapySpark's own:
 |---|---|
 | `agent_settled` | `{aborted, report: RunReport}` after every run, once retries, compaction and queued messages are done |
 | `entry_appended` | A custom session entry was written (approval decisions, `REVIEW_ENTRY_TYPE`) |
+| `audio_refused` | `{provider, id}`: the provider refused a recording and answered without it; the model counts as one that doesn't hear |
 | `notice` | `{level, message}` for the chat (a run that could not start, a module's message) |
 | `module_error` | `{mod, error}`: a module hook threw; the run goes on |
 
@@ -250,7 +251,7 @@ agent_end
 2. A threshold compaction check.
 3. Each module's `beforeRun()`.
 4. `refreshSections()`: reload skills, prompt templates, context files and module sections, and rebuild the system prompt sections ([System prompt](#system-prompt)).
-5. Build the user message. `/skill:name args` expands to the skill, then `/template args` to a prompt template. The images are fitted to the model's limits (`processImage`), and their notes follow the text.
+5. Build the user message. `/skill:name args` expands to the skill, then `/template args` to a prompt template. The images are fitted to the model's limits (`processImage`), and their notes follow the text. Recordings come last.
 6. Put a system message first if the sections or the tool loadout changed (`systemUpdate`), then run the loop.
 7. After each loop run, the post-run checks, in pi's order. Each can continue the agent with another loop run:
    - **Retry.** A transient error reply (pi-ai's `isRetryableAssistantError`, not a context overflow) is hidden from the context and retried after 2, 4, then 8 s, capped at 60 s. `auto_retry_start` comes before each wait, and `auto_retry_end` when a reply succeeds or the attempts run out. An abort during the wait ends the retry with "Retry cancelled".
@@ -558,6 +559,21 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Credentials.** Keys stay in the gateway: `lib/agent/settings.ts` writes `auth.json` (mode 600), and only the gateway reads it. Keys starting with `!` are rejected, because `ModelRuntime` would run them as a command. A saved key or custom model refreshes every agent's model list without a restart (`credentialsSaved`).
 - **`CAPYSPARK_OFFLINE`** is passed on as pi's `PI_OFFLINE` (no catalog fetches).
 
+### Voice messages
+
+A user message can hold recordings (`AudioContent` in `lib/agent/audio.ts`: 16 kHz mono WAV); what was said is in its text (`withVoice`). pi-ai's messages have no audio, so `capyspark/gateway/audio.ts` replaces each recording by a marker in the text and puts the provider's audio part in its place in `onPayload`, just before the request is sent:
+
+| API | Part |
+|---|---|
+| Chat Completions | `input_audio` with base64 and `format: "wav"`; a data URL for DashScope and Xiaomi; Qwen's omni models are asked for text only (`modalities`) |
+| Responses (OpenAI, Codex) | `input_audio` with a data URL in `audio_url` |
+| Gemini, Vertex | `inlineData` |
+| Mistral | `input_audio` with the base64 |
+
+- **Which models hear** (`Hearing`): the `audio` field of the model in `models.json` if it is there, else `takesAudio` (by API and id). `models.list` and `models.get` say so in `audio`. Other models get a note in place of the recording.
+- **A refusal.** Events are held back until the model answers. When the request fails with an error that can mean the audio (400, 415, 422, "not supported", not a login or a limit), it is sent again without recordings; if that works, the model counts as deaf until its credentials or settings change, and the caller gets `llm.notice` `audio_refused`.
+- **Transcripts** come from `voice.transcribe` (server only, `capyspark/gateway/voice.ts`).
+
 ## Session files
 
 `capyspark/session-file.ts`. This is pi's version 3 format, so sessions pi wrote continue under CapySpark, and `lib/agent/history-store.ts` reads both.
@@ -569,7 +585,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Size.** Files are read in 1 MiB chunks, so a session past V8's longest string (about 512 MiB) still opens.
 - **Location.** `<sessionDir>/<timestamp>_<id>.jsonl`. For `main` this is `<capySparkDir>/sessions/--<cwd with dashes>--/`, where pi kept it; other agents use `agents/<id>/sessions/`, and group members `groups/<id>/members/<agent>/sessions/`. `continue` opens the newest file, passing over files that aren't sessions. `open` (a restart) reopens the file; a session that never reached the disk (new, no message yet), or an empty file, begins again at that path with its id, so a restart never falls back to an older conversation.
 - **Projection.** `projection()` rebuilds the context from the active branch: messages, context edits applied, compaction summaries in place of older entries, and the current model and thinking level.
-- **Images.** `releaseImages()` replaces image data that left the context with a marker, so large base64 strings don't stay in memory. The file keeps them.
+- **Images and recordings.** `releaseImages()` replaces their data with a marker once they left the context, so large base64 strings don't stay in memory. The file keeps them. A recording is a content block of CapyDesk's own, `{type: "audio", mimeType: "audio/wav", data}`, which pi doesn't have.
 
 ## Compaction and screenshot pruning
 
@@ -587,6 +603,8 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - `releasePrunedScreenshots` also drops the pruned base64 from memory.
 
 `settings.json` `images.blockImages` replaces every image with a note.
+
+**Recordings** of voice messages are pruned the same way (`releaseOldRecordings`): past 6 of them, or 10 MB of base64, the oldest go until 3 (5 MB) are left; the newest message always keeps its own. Their transcripts stay in the text. For compaction a second counts as 32 tokens.
 
 ## Skills and prompt templates
 
@@ -669,6 +687,8 @@ Tests use `node:test` through tsx. `npm run test:capyspark` runs `scripts/test-c
 | `scripts/test-capyspark-tools.ts` | The built-in tools, including rg/fd against their fallbacks |
 | `scripts/test-capyspark-compaction.ts` | Token estimates, where the cut falls, split turns, repeated compaction, failures |
 | `scripts/test-capyspark-gateway.ts` | The gateway: providers from `ModelRuntime`, streaming over the socket, unknown tokens, reconnecting after a restart |
+| `scripts/test-capyspark-audio.ts` | Voice messages: which models hear, the request for each provider API, a provider that refuses, a worker with a recording in its session, pruning |
+| `scripts/test-capyspark-voice.ts` | Dictation through the gateway: providers that take audio, the requests of each kind |
 | `scripts/test-capyspark-mcp.ts` | MCP: configuration and values, OAuth files, exposure and `tool_search`, results, resources, the sandbox, real stdio and HTTP servers |
 | `scripts/test-capyspark-documents.ts` | `lib/document/` (XML and ZIP round trips, Word and PowerPoint edits across runs, Excel cells, shared formulas and recalculation, new documents) and the document tools and module |
 | `scripts/test-capyspark-browser.ts` | Browser discovery, the URL policy, keys, snapshot rendering, pieces and change lists; with a Chrome or Chromium installed (else skipped), the browser itself, headless, against a local site: reading (shadow DOM, iframes, hidden parts), clicks, a covered element, styled radio buttons, dialogs, forms, refs of an earlier page, new tabs, scrolling, screenshots, long pages, downloads, a browser that dies, the WebSocket transport, and the module's checks before approval |

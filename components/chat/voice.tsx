@@ -3,10 +3,14 @@
 import { Loader2, Mic, Square, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { clock } from "@/lib/agent/attachments";
 import { appendDictation, encodeWav, VOICE_LANGUAGES, VOICE_LIMITS, wavBase64, type VoiceLanguage, type VoiceSettings } from "@/lib/agent/voice";
 
-/** Voice input for the composers: the settings, and a recording (base64 WAV) written down by the server's model. */
-export const VoiceContext = createContext<{ settings: VoiceSettings; transcribe: (data: string) => Promise<string> } | null>(null);
+/** Voice input for the composers: the settings, and a recording (base64 WAV) written down by a model (the settings' by default). */
+export const VoiceContext = createContext<{
+  settings: VoiceSettings;
+  transcribe: (data: string, model?: { provider: string; id: string }) => Promise<string>;
+} | null>(null);
 
 // --- the browser's speech recognition (not in TypeScript's DOM types) ---------------
 
@@ -42,6 +46,11 @@ const RECOGNITION_ERRORS: Record<string, string> = {
   "language-not-supported": "浏览器不支持识别这种语言。",
 };
 
+/** Whether this browser can record at all (HTTPS or localhost, a microphone API). */
+export function canRecord(): boolean {
+  return typeof window !== "undefined" && window.isSecureContext && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
+}
+
 /** What the button can do here, or why not. */
 export function voiceSupport(settings: VoiceSettings): { ok: true } | { ok: false; reason: string } {
   if (typeof window === "undefined") return { ok: false, reason: "" };
@@ -59,6 +68,8 @@ export function voiceSupport(settings: VoiceSettings): { ok: true } | { ok: fals
 // --- recordings as 16 kHz mono WAV ----------------------------------------------------
 
 const SAMPLE_RATE = 16_000;
+/** Under 0.3 s: a tap, not something said. */
+const MIN_WAV_BYTES = SAMPLE_RATE * 2 * 0.3;
 
 /** A recording in whatever the browser recorded (WebM, MP4) as 16 kHz mono WAV, which every model API takes. */
 async function toWav(recording: Blob): Promise<ArrayBuffer> {
@@ -81,18 +92,18 @@ const browserLanguage = (language: VoiceLanguage) => VOICE_LANGUAGES.find((item)
 
 const subscribeNothing = () => () => {};
 
-const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-
 type VoiceState = "idle" | "listening" | "recording" | "transcribing";
 
 /**
  * The microphone button of a composer. Browser recognition writes into the
  * text box while you speak; a model gets the recording when you stop.
- * Spoken text goes after what is typed.
+ * Spoken text goes after what is typed. With `message`, the chat's model
+ * hears: the recording itself becomes part of the message.
  */
-export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }: {
+export function VoiceButton({ text, setText, message, disabled, onBusyChange, onNotice }: {
   text: string;
   setText: (text: string) => void;
+  message?: { add: (wav: ArrayBuffer) => void; secondsLeft: number };
   disabled?: boolean;
   /** Listening, recording or waiting for the transcript: the message shouldn't be sent yet. */
   onBusyChange: (busy: boolean) => void;
@@ -149,7 +160,7 @@ export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }:
     setState("listening");
   }, [setText, onNotice]);
 
-  const record = useCallback(async (transcribe: (data: string) => Promise<string>) => {
+  const record = useCallback(async (deliver: (wav: ArrayBuffer) => Promise<void> | void, maxSeconds: number) => {
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -165,7 +176,7 @@ export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }:
     const timer = setInterval(() => {
       const elapsed = Math.floor((Date.now() - started) / 1000);
       setSeconds(elapsed);
-      if (elapsed >= VOICE_LIMITS.seconds && recorder.state === "recording") recorder.stop();
+      if (elapsed >= maxSeconds && recorder.state === "recording") recorder.stop();
     }, 250);
     recorder.ondataavailable = (event) => {
       if (event.data.size) chunks.push(event.data);
@@ -182,11 +193,10 @@ export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }:
       try {
         const wav = await toWav(new Blob(chunks, { type: recorder.mimeType }));
         if (wav.byteLength > VOICE_LIMITS.bytes) throw new Error("录音太长了。");
-        const spoken = await transcribe(wavBase64(wav));
-        if (spoken.trim()) setText(appendDictation(textRef.current, spoken));
-        else onNotice("没有识别出文字。");
+        if (wav.byteLength < MIN_WAV_BYTES) throw new Error("录音太短了。");
+        await deliver(wav);
       } catch (error) {
-        onNotice(`语音识别失败：${(error as Error).message}`);
+        onNotice(`语音没有录成：${(error as Error).message}`);
       } finally {
         setState("idle");
       }
@@ -201,10 +211,19 @@ export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }:
     setSeconds(0);
     recorder.start(1000);
     setState("recording");
-  }, [setText, onNotice]);
+  }, [onNotice]);
 
   if (!voice) return null;
-  const support = hydrated ? voiceSupport(voice.settings) : { ok: true as const };
+  const asMessage = hydrated && message && canRecord() ? message : null;
+  const support = hydrated && !asMessage ? voiceSupport(voice.settings) : { ok: true as const };
+
+  const dictate = async (wav: ArrayBuffer) => {
+    const spoken = await voice.transcribe(wavBase64(wav)).catch((error: Error) => {
+      throw new Error(`识别失败，${error.message}`);
+    });
+    if (spoken.trim()) setText(appendDictation(textRef.current, spoken));
+    else onNotice("没有识别出文字。");
+  };
 
   const toggle = () => {
     onNotice(null);
@@ -217,16 +236,20 @@ export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }:
       onNotice(support.reason);
       return;
     }
-    if (voice.settings.mode === "browser") listen(voice.settings);
-    else void record(voice.transcribe);
+    if (asMessage) {
+      if (asMessage.secondsLeft < 1) onNotice("这条消息的语音已经够多了，先发出去，或者删掉一段。");
+      else void record(asMessage.add, asMessage.secondsLeft);
+    } else if (voice.settings.mode === "browser") listen(voice.settings);
+    else void record(dictate, VOICE_LIMITS.seconds);
   };
 
   const active = state === "listening" || state === "recording";
   const title = !support.ok
     ? support.reason
     : state === "listening" ? "正在听写，点击结束"
-      : state === "recording" ? "正在录音，点击结束并识别"
-        : state === "transcribing" ? "正在识别…"
+      : state === "recording" ? (asMessage ? "正在录音，点击结束" : "正在录音，点击结束并识别")
+        : state === "transcribing" ? "正在处理录音…"
+          : asMessage ? "发语音：当前模型能直接听录音"
           : voice.settings.mode === "browser" ? "语音输入（浏览器识别）" : `语音输入（${voice.settings.model?.id ?? "多模态大模型"}）`;
 
   return (
@@ -255,7 +278,7 @@ export function VoiceButton({ text, setText, disabled, onBusyChange, onNotice }:
           </button>
         </>
       )}
-      {state === "transcribing" && <span className="text-xs text-zinc-400">识别中…</span>}
+      {state === "transcribing" && <span className="text-xs text-zinc-400">{asMessage ? "处理中…" : "识别中…"}</span>}
     </span>
   );
 }

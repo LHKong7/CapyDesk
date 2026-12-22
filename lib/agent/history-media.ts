@@ -13,11 +13,22 @@ const TYPES = {
   "image/gif": "gif",
   "image/webp": "webp",
 } as const;
-const IMAGE_ID = /^[a-f0-9]{64}\.(png|jpeg|gif|webp)$/;
+/** One `bytes=` range within `size`; null for none (or several: the whole file is a valid answer). */
+export function parseRange(header: string | undefined, size: number): { start: number; end: number } | "invalid" | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "");
+  if (!match || (!match[1] && !match[2])) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return start < size && start <= end ? { start, end } : "invalid";
+}
 
-type ImageBlock = Extract<ContentBlock, { type: "image" }> & { url?: string };
+/** Recordings of voice messages (lib/agent/audio.ts), kept and served like images. */
+const AUDIO_TYPES = { "audio/wav": "wav" } as const;
+const MEDIA_ID = /^[a-f0-9]{64}\.(png|jpeg|gif|webp|wav)$/;
 
-/** Store UI images outside transcript JSON; the session's original messages stay intact. */
+type MediaBlock = Extract<ContentBlock, { type: "image" | "audio" }>;
+
+/** Store UI images and recordings outside transcript JSON; the session's original messages stay intact. */
 export class HistoryMedia {
   private readonly directory: string;
 
@@ -28,15 +39,15 @@ export class HistoryMedia {
     fs.chmodSync(this.directory, 0o700);
   }
 
-  private projectImage(image: ImageBlock): ImageBlock {
+  private projectMedia<T extends MediaBlock>(image: T): T {
     if (!image.data) {
       // Only our own immutable image URLs are valid in a projected transcript.
-      if (image.url && (!image.url.startsWith(PREFIX) || !IMAGE_ID.test(image.url.slice(PREFIX.length)))) {
+      if (image.url && (!image.url.startsWith(PREFIX) || !MEDIA_ID.test(image.url.slice(PREFIX.length)))) {
         throw new Error("Invalid history image URL.");
       }
       return image;
     }
-    const extension = TYPES[image.mimeType as keyof typeof TYPES];
+    const extension = image.type === "audio" ? AUDIO_TYPES[image.mimeType] : TYPES[image.mimeType as keyof typeof TYPES];
     if (!extension) throw new Error("Unsupported history image type.");
     // Buffer.from alone silently discards malformed characters. Validate with
     // flat scans rather than a repeated-group regex, even for large images.
@@ -67,7 +78,7 @@ export class HistoryMedia {
   }
 
   private projectContent(content: ContentBlock[]): ContentBlock[] {
-    return content.map((block) => block.type === "image" ? this.projectImage(block) : block);
+    return content.map((block) => block.type === "image" || block.type === "audio" ? this.projectMedia(block) : block);
   }
 
   projectMessage(message: ChatMessage): ChatMessage {
@@ -125,7 +136,7 @@ export class HistoryMedia {
       return true;
     }
     const id = pathname.slice(PREFIX.length);
-    const match = IMAGE_ID.exec(id);
+    const match = MEDIA_ID.exec(id);
     if (!match) {
       res.writeHead(404).end();
       return true;
@@ -142,15 +153,34 @@ export class HistoryMedia {
       res.writeHead(404).end();
       return true;
     }
-    res.setHeader("Content-Type", `image/${match[1]}`);
-    res.setHeader("Content-Length", size);
+    const audio = match[1] === "wav";
+    res.setHeader("Content-Type", audio ? "audio/wav" : `image/${match[1]}`);
+    let start = 0;
+    let end = size - 1;
     res.statusCode = 200;
+    if (audio) {
+      // Safari plays media only from servers that answer range requests.
+      res.setHeader("Accept-Ranges", "bytes");
+      const range = parseRange(req.headers.range, size);
+      if (range === "invalid") {
+        fs.closeSync(fd);
+        res.setHeader("Content-Range", `bytes */${size}`);
+        res.writeHead(416).end();
+        return true;
+      }
+      if (range) {
+        ({ start, end } = range);
+        res.statusCode = 206;
+        res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+      }
+    }
+    res.setHeader("Content-Length", end - start + 1);
     if (req.method === "HEAD") {
       fs.closeSync(fd);
       res.end();
       return true;
     }
-    const stream = fs.createReadStream("", { fd, autoClose: true });
+    const stream = fs.createReadStream("", { fd, autoClose: true, ...(res.statusCode === 206 ? { start, end } : {}) });
     const closeStream = () => stream.destroy();
     res.once("close", closeStream);
     stream.once("close", () => res.off("close", closeStream));

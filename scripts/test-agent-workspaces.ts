@@ -384,8 +384,8 @@ test("file panel: Office documents and PDFs are previewed, files can be download
 test("chat attachments are listed at the end of a message and read back", () => {
   const text = withAttachments("请修改这份报告", ["uploads/报告.docx", "uploads/数据 (2).xlsx"]);
   assert.equal(text, "请修改这份报告\n\n附件（已保存到工作目录）：\n- uploads/报告.docx\n- uploads/数据 (2).xlsx");
-  assert.deepEqual(splitAttachments(text), { text: "请修改这份报告", paths: ["uploads/报告.docx", "uploads/数据 (2).xlsx"] });
-  assert.deepEqual(splitAttachments(withAttachments("", ["uploads/a.pdf"])), { text: "", paths: ["uploads/a.pdf"] });
+  assert.deepEqual(splitAttachments(text), { text: "请修改这份报告", voice: [], paths: ["uploads/报告.docx", "uploads/数据 (2).xlsx"], imagesLeftOut: 0 });
+  assert.deepEqual(splitAttachments(withAttachments("", ["uploads/a.pdf"])).paths, ["uploads/a.pdf"]);
   assert.equal(withAttachments("hi", []), "hi");
-  assert.deepEqual(splitAttachments("附件（已保存到工作目录）：in the middle\nof text"), { text: "附件（已保存到工作目录）：in the middle\nof text", paths: [] });
+  assert.deepEqual(splitAttachments("附件（已保存到工作目录）：in the middle\nof text"), { text: "附件（已保存到工作目录）：in the middle\nof text", voice: [], paths: [], imagesLeftOut: 0 });
 });

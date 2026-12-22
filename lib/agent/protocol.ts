@@ -16,6 +16,7 @@ import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-conf
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import type { SudoChallenge } from "./sudo-shared";
+import type { AudioContent } from "./audio";
 import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
@@ -37,7 +38,7 @@ export const APPROVAL_MODES: ApprovalMode[] = ["user", "agent", "auto"];
 
 export type AgentStatus = "stopped" | "starting" | "idle" | "running" | "error";
 
-export type ContentBlock = TextContent | ThinkingContent | (ImageContent & { url?: string }) | ToolCall;
+export type ContentBlock = TextContent | ThinkingContent | (ImageContent & { url?: string }) | (AudioContent & { url?: string }) | ToolCall;
 
 /** A transcript message as pi reports it (user, assistant, toolResult, custom, …). */
 export interface ChatMessage {
@@ -78,6 +79,8 @@ export interface ModelRef {
   id: string;
   /** Whether the model accepts images (needed to see screenshots). */
   images?: boolean;
+  /** Whether the model accepts recordings (lib/agent/audio.ts). */
+  audio?: boolean;
 }
 
 export interface ReviewRecord {
@@ -289,7 +292,14 @@ export interface HistoryPage {
  * agent does not need to be subscribed, e.g. to answer an approval.
  */
 export type AgentCommand = (
-  | { type: "prompt"; text: string; images?: ImageContent[]; behavior?: "steer" | "followUp" }
+  | {
+      type: "prompt";
+      text: string;
+      images?: ImageContent[];
+      /** Recordings for a model that hears; their transcripts are in `text` (`withVoice`). */
+      audio?: AudioContent[];
+      behavior?: "steer" | "followUp";
+    }
   | { type: "abort" }
   | { type: "restart" }
   | { type: "new_session" }

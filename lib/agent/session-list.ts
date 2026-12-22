@@ -10,7 +10,7 @@ import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { SESSION_NOTE_TYPE } from "./approval-shared";
-import { splitAttachments } from "./attachments";
+import { saidText, splitAttachments } from "./attachments";
 import type { SessionInfo, SessionMatch } from "./protocol";
 
 export type { SessionInfo, SessionMatch };
@@ -89,8 +89,7 @@ function contentText(content: unknown): string {
 
 /** A message's text as a title: attachments and whitespace removed, shortened. */
 export function titleOf(text: string): string {
-  const { text: body, paths } = splitAttachments(text);
-  const line = body.replace(/\s+/g, " ").trim() || paths.map((file) => path.basename(file)).join("、");
+  const line = saidText(text).replace(/\s+/g, " ").trim() || splitAttachments(text).paths.map((file) => path.basename(file)).join("、");
   const chars = [...line];
   return chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS).join("")}…` : line;
 }
@@ -268,7 +267,7 @@ export async function searchSessions(
       if (!shown) return;
       const index = shown.text.toLowerCase().indexOf(lower);
       if (index === -1) return;
-      const text = shown.role === "user" || shown.role === "custom" ? splitAttachments(shown.text).text : shown.text;
+      const text = shown.role === "user" || shown.role === "custom" ? saidText(shown.text) : shown.text;
       const at = text.toLowerCase().indexOf(lower);
       hits.push({ entryId: entry.id, role: shown.role, snippet: snippet(at === -1 ? shown.text : text, at === -1 ? index : at, needle.length), at: shown.at });
       if (hits.length >= hitsPerSession) return false;

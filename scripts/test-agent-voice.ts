@@ -19,13 +19,16 @@ import {
   transcriptionPrompt,
   wavBase64,
 } from "../lib/agent/voice";
+import { saidText, splitAttachments, withAttachments, withVoice } from "../lib/agent/attachments";
+import { apiCarriesAudio, audioSeconds, CLIP_LIMITS, takesAudio } from "../lib/agent/audio";
 import { readVoiceSettings, voiceSettingsPath, writeVoiceSettings } from "../lib/agent/voice-store";
 
 test("voice settings are checked and kept to known fields", () => {
-  assert.deepEqual(normalizeVoiceSettings({ mode: "browser", language: "zh", extra: 1 }), { mode: "browser", language: "zh" });
+  assert.deepEqual(normalizeVoiceSettings({ mode: "browser", language: "zh", extra: 1 }), { mode: "browser", language: "zh", direct: true });
+  assert.equal(normalizeVoiceSettings({ mode: "browser", language: "zh", direct: false }).direct, false);
   assert.deepEqual(
     normalizeVoiceSettings({ mode: "model", language: "nope", model: { provider: " openai ", id: " gpt-4o-mini-audio-preview " } }),
-    { mode: "model", language: "auto", model: { provider: "openai", id: "gpt-4o-mini-audio-preview" } },
+    { mode: "model", language: "auto", direct: true, model: { provider: "openai", id: "gpt-4o-mini-audio-preview" } },
   );
   // The model stays when switching back to the browser, so switching again needs no new choice.
   assert.deepEqual(normalizeVoiceSettings({ mode: "browser", language: "auto", model: { provider: "groq", id: "whisper-large-v3" } }).model, { provider: "groq", id: "whisper-large-v3" });
@@ -96,4 +99,60 @@ test("voice messages from the browser are checked", () => {
   assert.equal(parseClientMessage(JSON.stringify({ type: "transcribe", requestId: "r1", data: "" })), null);
   assert.equal(parseClientMessage(JSON.stringify({ type: "transcribe", requestId: "r1", data: "x", model: "openai" })), null);
   assert.equal(parseClientMessage(JSON.stringify({ type: "transcribe", requestId: "r1", data: "x", language: "klingon" })), null);
+});
+
+test("a voice message's text holds what was said, and is taken apart again", () => {
+  const voice = [{ seconds: 12.4, transcript: "打开终端，\n看看磁盘" }, { seconds: 0.4, transcript: "" }, { seconds: 75, transcript: "- 列表 1:15 也行" }];
+  const text = withAttachments(withVoice("先看这个", voice), ["uploads/a.pdf"]);
+  assert.equal(text, "先看这个\n\n语音消息（文字由录音自动转写）：\n- 0:12 打开终端， 看看磁盘\n- 0:01 （没有转写出文字）\n- 1:15 - 列表 1:15 也行\n\n附件（已保存到工作目录）：\n- uploads/a.pdf");
+  assert.deepEqual(splitAttachments(text), {
+    text: "先看这个",
+    voice: [{ seconds: 12, transcript: "打开终端， 看看磁盘" }, { seconds: 1, transcript: "" }, { seconds: 75, transcript: "- 列表 1:15 也行" }],
+    paths: ["uploads/a.pdf"],
+    imagesLeftOut: 0,
+  });
+  assert.equal(saidText(text), "先看这个\n打开终端， 看看磁盘\n语音 0:01\n- 列表 1:15 也行");
+  assert.equal(saidText(withVoice("", [{ seconds: 3, transcript: "你好" }])), "你好");
+  assert.equal(withVoice("只有字", []), "只有字");
+  const typed = "语音消息（文字由录音自动转写）：不是这样的格式";
+  assert.deepEqual(splitAttachments(typed), { text: typed, voice: [], paths: [], imagesLeftOut: 0 });
+
+  // CapySpark's notes about images come after the blocks: for the model, not the reader.
+  const notes = "[Image: original 4000x3000, displayed at 2000x1500. Multiply coordinates by 2.00 to map to original image.]\n[Image omitted: could not be resized below the inline image size limit.]";
+  assert.deepEqual({ ...splitAttachments(`${text}\n\n${notes}`) }, { ...splitAttachments(text), imagesLeftOut: 1 });
+  assert.equal(saidText(`看图\n\n${notes}`), "看图");
+  assert.equal(saidText("看图\n\n[Image of a cat]"), "看图\n\n[Image of a cat]");
+});
+
+test("which models take recordings, by API and name", () => {
+  const hears = (api: string, id: string, provider = "p") => takesAudio({ api, provider, id });
+  for (const [api, id] of [
+    ["google-generative-ai", "gemini-2.5-flash"], ["google-vertex", "gemini-3.1-pro-preview"],
+    ["openai-completions", "google/gemini-2.5-pro"], ["openai-completions", "~google/gemini-2.5-pro:batch"],
+    ["openai-completions", "qwen3-omni-flash"], ["openai-completions", "Qwen/Qwen3-Omni-30B-A3B-Instruct"],
+    ["openai-completions", "gpt-audio-mini"], ["openai-completions", "gpt-4o-audio-preview"], ["openai-completions", "voxtral-small-2507"],
+    ["mistral-conversations", "voxtral-mini-latest"],
+  ]) assert.ok(hears(api, id), `${api} ${id}`);
+  for (const [api, id] of [
+    ["google-generative-ai", "gemini-2.5-flash-image"], ["google-generative-ai", "gemini-2.5-flash-preview-tts"], ["google-generative-ai", "gemma-3-27b-it"],
+    ["openai-completions", "gpt-4o"], ["openai-completions", "deepseek-chat"], ["openai-completions", "qwen3-omni-flash-realtime"], ["openai-completions", "qwen3-max"],
+    ["openai-responses", "gpt-5"], ["mistral-conversations", "mistral-large-latest"], ["anthropic-messages", "gemini-2.5-pro"],
+  ]) assert.ok(!hears(api, id), `${api} ${id}`);
+  assert.ok(!hears("openai-completions", "gemini-2.5-pro", "github-copilot"), "a provider that takes no audio");
+  assert.ok(apiCarriesAudio("openai-completions") && !apiCarriesAudio("anthropic-messages"));
+});
+
+test("recordings in a prompt are checked: WAV as base64, within one message's limits", () => {
+  const data = wavBase64(encodeWav(new Float32Array(16_000)));
+  assert.ok(Math.abs(audioSeconds(data.length) - 1) < 0.01);
+  const clip = { type: "audio", mimeType: "audio/wav", data };
+  const prompt = (audio: unknown) => parseClientMessage(JSON.stringify({ type: "prompt", text: "听", audio }));
+  assert.deepEqual((prompt([clip]) as { audio: unknown }).audio, [clip]);
+  assert.ok(parseClientMessage(JSON.stringify({ type: "prompt", text: "听" })));
+  assert.equal(prompt(Array.from({ length: CLIP_LIMITS.count + 1 }, () => clip)), null, "too many");
+  assert.equal(prompt([{ ...clip, mimeType: "audio/mpeg" }]), null);
+  assert.equal(prompt([{ ...clip, data: "/etc/passwd" }]), null, "not a WAV");
+  assert.equal(prompt([{ ...clip, data: `${data}\n` }]), null, "not base64");
+  assert.equal(prompt([{ ...clip, data: `UklGR${"A".repeat(CLIP_LIMITS.base64)}` }]), null, "too large");
+  assert.equal(prompt("UklGRg=="), null);
 });

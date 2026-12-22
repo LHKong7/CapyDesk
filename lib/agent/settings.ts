@@ -7,6 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { resolveStateDir } from "../desktop/config";
+import { apiCarriesAudio, takesAudio } from "./audio";
 import { agentPaths, DEFAULT_AGENT_ID } from "./profile";
 import { APPROVAL_MODES, type ApprovalMode } from "./protocol";
 import {
@@ -210,6 +211,7 @@ function normalizeCustomConfig(input: CustomProviderConfig): CustomProviderConfi
   if (typeof input.supportsImages !== "boolean" || typeof input.noAuth !== "boolean") {
     throw new Error("模型图片能力或认证设置无效。");
   }
+  if (input.supportsAudio !== undefined && typeof input.supportsAudio !== "boolean") throw new Error("模型语音能力设置无效。");
   if (!Number.isSafeInteger(input.contextWindow) || input.contextWindow < 1 ||
       !Number.isSafeInteger(input.maxTokens) || input.maxTokens < 1 || input.maxTokens > input.contextWindow) {
     throw new Error("上下文和最大输出需为正整数，最大输出不能超过上下文长度。");
@@ -220,6 +222,7 @@ function normalizeCustomConfig(input: CustomProviderConfig): CustomProviderConfi
     baseUrl: url.href.replace(/\/+$/, ""),
     api: input.api,
     supportsImages: input.supportsImages,
+    ...(input.supportsAudio !== undefined ? { supportsAudio: input.supportsAudio && apiCarriesAudio(input.api) } : {}),
     contextWindow: input.contextWindow,
     maxTokens: input.maxTokens,
     noAuth: input.noAuth,
@@ -252,6 +255,9 @@ export function readCustomProviders(stateDir = resolveStateDir()): CustomProvide
             api: (model.api ?? value.api) as CustomProviderConfig["api"],
             modelId: typeof model.id === "string" ? model.id : "",
             supportsImages: Array.isArray(effective.input) && effective.input.includes("image"),
+            supportsAudio: typeof model.audio === "boolean"
+              ? model.audio
+              : takesAudio({ api: String(model.api ?? value.api ?? ""), provider, id: String(model.id ?? "") }),
             contextWindow: typeof effective.contextWindow === "number" ? effective.contextWindow : 128000,
             maxTokens: typeof effective.maxTokens === "number" ? effective.maxTokens : 16384,
             noAuth,
@@ -309,6 +315,8 @@ export function saveCustomProvider(input: CustomProviderInput, stateDir = resolv
     api: config.api,
     baseUrl: config.baseUrl,
     input: config.supportsImages ? ["text", "image"] : ["text"],
+    // CapyDesk's own field (pi's models have none for audio): the model gateway reads it.
+    ...(config.supportsAudio !== undefined ? { audio: config.supportsAudio } : {}),
     contextWindow: config.contextWindow,
     maxTokens: config.maxTokens,
   };

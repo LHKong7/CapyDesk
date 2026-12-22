@@ -57,14 +57,14 @@ export function useAttachments(upload?: UploadFiles) {
     setError(null);
   }, []);
 
-  /** Upload everything; null (with the error shown) when it fails. */
-  const send = useCallback(async (): Promise<string[] | null> => {
-    if (!files.length) return [];
+  /** Upload everything, `extra` files too; null (with the error shown) when it fails. */
+  const send = useCallback(async (extra: File[] = []): Promise<string[] | null> => {
+    if (!files.length && !extra.length) return [];
     if (!upload) return null;
     setUploading(true);
     setError(null);
     try {
-      return await upload(files);
+      return await upload([...files, ...extra]);
     } catch (failure) {
       setError(`上传失败：${(failure as Error).message}`);
       return null;

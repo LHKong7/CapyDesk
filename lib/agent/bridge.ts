@@ -26,6 +26,8 @@ import {
   type ServerRequest,
 } from "./approval-shared";
 import type { AgentProcess } from "./agent-process";
+import { saidText } from "./attachments";
+import type { AudioContent } from "./audio";
 import {
   GROUP_MESSAGE_TYPE,
   SESSION_NOTE_TYPE,
@@ -1098,6 +1100,12 @@ export class AgentBridge {
         if (review) this.setMeta({ reviews: { ...this.meta.reviews, [review.toolCallId]: review } });
         break;
       }
+      case "audio_refused": {
+        // The composer stops offering recordings to it.
+        const deaf = (model: ModelRef) => model.provider === event.provider && model.id === event.id ? { ...model, audio: false } : model;
+        this.setMeta({ model: this.meta.model && deaf(this.meta.model), models: this.meta.models.map(deaf) });
+        break;
+      }
       case "module_error":
         this.notify("error", `CapySpark 模块出错（${event.mod}）：${event.error}`);
         break;
@@ -1155,7 +1163,7 @@ export class AgentBridge {
       const message = this.transcript.messages[i];
       // Notes from other tabs came in along the way; they asked for nothing.
       if (message.role !== "user" && !(message.role === "custom" && message.display && message.customType !== SESSION_NOTE_TYPE)) continue;
-      const text = messageText(message).replace(/\s+/g, " ").trim();
+      const text = saidText(messageText(message)).replace(/\s+/g, " ").trim();
       if (text) return [...text].length > 80 ? `${[...text].slice(0, 80).join("")}…` : text;
     }
     return "";
@@ -1273,9 +1281,15 @@ export class AgentBridge {
    * A user prompt: steered into or queued after current work (`behavior`).
    * A budget (a group round's remainder) only reaches CapySpark; agent has none.
    */
-  private async sendPrompt(rawText: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp", roundBudget?: RunBudget) {
+  private async sendPrompt(
+    rawText: string,
+    images: ImageContent[] | undefined,
+    behavior: "steer" | "followUp",
+    roundBudget?: RunBudget,
+    audio?: AudioContent[],
+  ) {
     const text = rawText.trim();
-    if (!text && !images?.length) return;
+    if (!text && !images?.length && !audio?.length) return;
     const budget = this.runBudget(roundBudget);
     const agent = await this.ensureStarted();
     // A new conversation is named after its first message, as the conversation list names it.
@@ -1291,6 +1305,7 @@ export class AgentBridge {
       type: "prompt",
       message: text,
       images,
+      ...(audio?.length ? { audio } : {}),
       streamingBehavior: behavior,
       ...(budget ? { budget } : {}),
     });
@@ -1519,7 +1534,7 @@ export class AgentBridge {
         return;
       }
       case "prompt":
-        await this.sendPrompt(message.text, message.images, message.behavior ?? "steer");
+        await this.sendPrompt(message.text, message.images, message.behavior ?? "steer", undefined, message.audio);
         return;
       case "abort": {
         this.cancelPendingRequests();
@@ -1723,6 +1738,7 @@ function toModelRef(model: Json): ModelRef {
     provider: String(model.provider),
     id: String(model.id),
     images: Array.isArray(input) ? input.includes("image") : undefined,
+    audio: model.audio === true,
   };
 }
 
@@ -1759,7 +1775,8 @@ function emptyHistoryPage(): HistoryPage {
 
 function withoutImages(event: AgentEvent): AgentEvent {
   const content = (blocks: ChatMessage["content"]): ChatMessage["content"] => typeof blocks === "string" ? blocks
-    : blocks.map((block) => block.type === "image" ? { type: "text" as const, text: "[图片暂时无法加载]" } : block);
+    : blocks.map((block) => block.type === "image" ? { type: "text" as const, text: "[图片暂时无法加载]" }
+      : block.type === "audio" ? { type: "text" as const, text: "[录音暂时无法加载]" } : block);
   if (event.type === "message_start" || event.type === "message_end") return { ...event, message: { ...event.message, content: content(event.message.content) } };
   if (event.type === "tool_execution_end") return { ...event, result: event.result && { ...event.result, content: content(event.result.content ?? []) as Exclude<ChatMessage["content"], string> } };
   if (event.type === "tool_execution_update") return { ...event, partialResult: event.partialResult && { ...event.partialResult, content: content(event.partialResult.content ?? []) as Exclude<ChatMessage["content"], string> } };

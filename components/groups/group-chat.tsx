@@ -9,7 +9,7 @@ import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { agentActivity } from "@/components/agents/agent-rail";
 import { AttachedFiles, PendingFiles, useAttachments, type UploadFiles } from "@/components/chat/attachments";
 import { IconButton } from "@/components/chat/chat-panel";
-import { isInlineImage, readImage } from "@/components/chat/composer";
+import { splitImages } from "@/components/chat/images";
 import { VoiceButton } from "@/components/chat/voice";
 import { Markdown } from "@/components/chat/markdown";
 import type { GroupView } from "@/components/use-agents";
@@ -346,10 +346,9 @@ function GroupComposer({ members, disabled, onSend, upload }: {
 
   const addFiles = async (files: Iterable<File>) => {
     const list = [...files];
-    const asImages = attachments.enabled ? list.filter(isInlineImage) : list;
-    if (attachments.enabled) attachments.add(list.filter((file) => !isInlineImage(file)));
-    const read = (await Promise.all(asImages.map(readImage))).filter(Boolean) as ImageContent[];
-    if (read.length) setImages((current) => [...current, ...read].slice(0, MAX_IMAGES));
+    const { images: read, others } = await splitImages(list);
+    if (attachments.enabled) attachments.add(others);
+    if (read.length) setImages((current) => [...current, ...read.map((image) => image.content)].slice(0, MAX_IMAGES));
   };
 
   const empty = !text.trim() && !images.length && !attachments.files.length;

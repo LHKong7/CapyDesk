@@ -17,6 +17,7 @@ import path from "node:path";
 
 import type { ImageContent, SystemMessage, TextContent, Usage } from "@earendil-works/pi-ai";
 
+import { isAudio } from "../lib/agent/audio";
 import type { AgentMessage, CustomMessage } from "./messages";
 
 export const SESSION_VERSION = 3;
@@ -559,15 +560,17 @@ export class SessionFile {
 }
 
 export const RELEASED_IMAGE = "[Image no longer in the context.]";
+export const RELEASED_RECORDING = "[Recording no longer in the context.]";
 
-/** Content with every image replaced by a note, or null when there is none. */
+/** Content with every image and recording replaced by a note, or null when there is none. */
 function withoutImageData(content: unknown): { blocks: unknown[]; count: number } | null {
   if (!Array.isArray(content)) return null;
   let count = 0;
   const blocks = content.map((block) => {
-    if (!block || typeof block !== "object" || (block as { type?: unknown }).type !== "image") return block;
+    const audio = isAudio(block);
+    if (!audio && (!block || typeof block !== "object" || (block as { type?: unknown }).type !== "image")) return block;
     count++;
-    return { type: "text", text: RELEASED_IMAGE };
+    return { type: "text", text: audio ? RELEASED_RECORDING : RELEASED_IMAGE };
   });
   return count ? { blocks, count } : null;
 }

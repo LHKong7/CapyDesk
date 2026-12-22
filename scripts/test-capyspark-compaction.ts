@@ -136,6 +136,9 @@ test("estimates tokens as characters / 4, an image as 4800 characters", () => {
     call("1", "read", { path: "a" }),
   ])), Math.ceil((8 + 4 + 4 + JSON.stringify({ path: "a" }).length) / 4));
   assert.equal(estimateTokens({ ...result("1", "screenshot", ""), content: [{ type: "image", data: "AAAA", mimeType: "image/png" }] }), 1200);
+  // Ten seconds of a voice message: 32 tokens a second, not its base64.
+  const recording = { type: "audio", mimeType: "audio/wav", data: "A".repeat(((44 + 320_000) / 3) * 4) };
+  assert.equal(estimateTokens({ role: "user", content: [recording], timestamp: 1 } as unknown as Parameters<typeof estimateTokens>[0]), 320);
   assert.equal(estimateTokens({ role: "custom", customType: "note", content: sized(7), display: true, timestamp: 0 }), 7);
   assert.equal(estimateTokens({ role: "compactionSummary", summary: "x".repeat(10), tokensBefore: 0, timestamp: 0 }), 3);
 });

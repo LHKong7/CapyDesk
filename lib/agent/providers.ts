@@ -105,6 +105,8 @@ export type CustomProviderConfig = {
   api: CustomProviderApi;
   modelId: string;
   supportsImages: boolean;
+  /** The model takes recordings (voice messages, lib/agent/audio.ts); unset: judged by its name. */
+  supportsAudio?: boolean;
   contextWindow: number;
   maxTokens: number;
   noAuth: boolean;

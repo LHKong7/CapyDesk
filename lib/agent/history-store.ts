@@ -8,6 +8,11 @@ import type { ChatMessage, ReviewRecord } from "./protocol";
 const CHUNK_BYTES = 64 * 1024;
 const PAGE_MESSAGES = 40;
 const PAGE_BYTES = 1024 * 1024;
+/**
+ * What the user attached (photos, recordings of voice messages) counts for a
+ * part of its size: one of them would otherwise be a page of its own.
+ */
+const ATTACHED_SHARE = 1 / 8;
 // The WebSocket accepts up to 25 MiB of already-encoded JSON, including images.
 export const MAX_HISTORY_RECORD_BYTES = 32 * 1024 * 1024;
 const STALE = "聊天历史已变化，请重新加载聊天。";
@@ -158,6 +163,11 @@ async function checkHeader(handle: FileHandle, size: number, sessionId: string) 
   throw new Error("会话文件缺少完整的历史文件头。");
 }
 
+function attachedBytes(message: ChatMessage): number {
+  if (!Array.isArray(message.content)) return 0;
+  return message.content.reduce((sum, block) => sum + ((block.type === "image" || block.type === "audio") && typeof block.data === "string" ? block.data.length : 0), 0);
+}
+
 function messageFromEntry(entry: Entry): StoredMessage | null {
   const timestamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
   const time = Number.isFinite(timestamp) ? { timestamp } : {};
@@ -304,6 +314,7 @@ export class SessionHistory {
           bytes += line.bytes;
           const message = messageFromEntry(entry);
           if (message) messages.push(message);
+          if (message?.role === "user") bytes -= attachedBytes(message) * (1 - ATTACHED_SHARE);
           if (wanted === null) break;
           // Reading backwards through the assistant includes all its newer tool results.
           // A single large group may exceed the budget, but it must not be split.

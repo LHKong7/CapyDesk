@@ -17,16 +17,18 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import type { Context, Model, Provider } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type AssistantMessageEvent, type Context, isContextOverflow, type Model, type Provider } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { configureHttpDispatcher, DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "./gateway/http";
 import { createLlamaProvider } from "./gateway/llama/provider.js";
 import { McpService } from "./gateway/mcp";
+import { AudioFlags, Hearing, mayRefuseAudio, prepareAudio, withoutAudio } from "./gateway/audio";
 import { transcribe, voiceProviders } from "./gateway/voice";
 import { readJsonl, response, writeJsonl, type Json } from "./jsonl";
 import { slimEvent } from "./llm";
 import { readCapySparkSettings } from "./settings";
+import type { AudioContent } from "../lib/agent/audio";
 
 type Runtime = Awaited<ReturnType<typeof ModelRuntime.create>>;
 
@@ -69,6 +71,8 @@ configureHttpDispatcher(idleTimeout);
 
 let runtime: Runtime;
 let mcp: McpService;
+/** Which models take recordings (capyspark/gateway/audio.ts). */
+const hearing = new Hearing(new AudioFlags(path.join(capySparkDir, "models.json")));
 
 /** Refresh the remote catalogs (pi.dev, OpenRouter, Radius, llama.cpp); best effort, 15 s. */
 async function refreshCatalog(providers?: string[], force = false) {
@@ -121,6 +125,7 @@ function modelRef(model: Model<string>) {
     id: model.id,
     name: model.name,
     input: model.input,
+    audio: hearing.hears(model),
     reasoning: model.reasoning,
     contextWindow: model.contextWindow,
   };
@@ -147,11 +152,67 @@ async function modelsRequest(record: Json): Promise<unknown> {
       const model = runtime.getModel(String(record.provider), String(record.modelId));
       if (!model) return { model: null };
       const available = (await runtime.getAvailable(model.provider)).some((m) => m.id === model.id);
-      return { model, available };
+      return { model: { ...model, audio: hearing.hears(model) }, available };
     }
     default:
       throw new Error(`unknown request ${String(record.type)}`);
   }
+}
+
+/**
+ * One model call. Recordings go to models that hear; when the provider turns
+ * such a request down before answering, it is sent again without them, and if
+ * that works, the model is taken as one that doesn't hear from then on.
+ */
+async function streamModel(
+  model: Model<string>,
+  context: Context,
+  options: Json,
+  forward: (event: AssistantMessageEvent) => void,
+): Promise<{ message: AssistantMessage; refusedAudio?: boolean }> {
+  const audio = hearing.hears(model) ? prepareAudio(model, context) : null;
+  if (audio) {
+    const stream = runtime.streamSimple(model, audio.context, { ...options, onPayload: audio.onPayload });
+    // Held back until the model answers: a refused request leaves no trace.
+    let held: AssistantMessageEvent[] | null = [];
+    for await (const event of stream) {
+      if (held && (event.type === "start" || event.type === "error")) {
+        held.push(event);
+        continue;
+      }
+      held?.forEach(forward);
+      held = null;
+      forward(event);
+    }
+    const message = await stream.result();
+    const refused = held !== null && message.stopReason === "error" && mayRefuseAudio(message.errorMessage)
+      && !isContextOverflow(message, model.contextWindow);
+    if (!refused) {
+      held?.forEach(forward);
+      return { message };
+    }
+    log(`${model.provider}/${model.id} refused a recording: ${message.errorMessage}`);
+  }
+  const stream = runtime.streamSimple(model, withoutAudio(context), options);
+  for await (const event of stream) forward(event);
+  const message = await stream.result();
+  if (!audio || message.stopReason === "error" || message.stopReason === "aborted") return { message };
+  hearing.refuse(model);
+  return { message, refusedAudio: true };
+}
+
+/** A question about a recording to a chat model that hears; null when this one doesn't (or its provider has a request of its own). */
+function askAboutRecording(provider: string, id: string): ((question: string, wav: string, signal: AbortSignal) => Promise<string>) | null {
+  const model = runtime.getModel(provider, id);
+  if (!model || !hearing.hears(model)) return null;
+  return async (question, wav, signal) => {
+    const recording: AudioContent = { type: "audio", data: wav, mimeType: "audio/wav" };
+    const context = { messages: [{ role: "user", content: [{ type: "text", text: question }, recording], timestamp: Date.now() }] } as unknown as Context;
+    const audio = prepareAudio(model, context, "")!;
+    const message = await runtime.streamSimple(model, audio.context, { ...requestOptions({}, signal), onPayload: audio.onPayload }).result();
+    if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage ?? "没有收到回答。");
+    return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+  };
 }
 
 async function llmRequest(caller: Caller, record: Json) {
@@ -167,11 +228,11 @@ async function llmRequest(caller: Caller, record: Json) {
   try {
     const context = record.context as Context;
     const options = requestOptions((record.options ?? {}) as Json, controller.signal);
-    const stream = runtime.streamSimple(model, context, options);
-    if (record.type === "llm.stream") {
-      for await (const event of stream) caller.write({ type: "llm.event", id, event: slimEvent(event) });
-    }
-    const message = await stream.result();
+    const forward = record.type === "llm.stream"
+      ? (event: AssistantMessageEvent) => void caller.write({ type: "llm.event", id, event: slimEvent(event) })
+      : () => {};
+    const { message, refusedAudio } = await streamModel(model, context, options, forward);
+    if (refusedAudio) caller.write({ type: "llm.notice", id, notice: "audio_refused" });
     send({ type: "usage", agentId: caller.agentId, groupId: caller.groupId, provider: model.provider, model: model.id, usage: message.usage });
     caller.write(response(id, String(record.type), { data: message }));
   } catch (error) {
@@ -386,6 +447,7 @@ async function adminRequest(record: Json): Promise<unknown> {
       return { providers: providerList() };
     case "credentials_changed":
       // auth.json or models.json was changed by the server (the settings page); pick it up.
+      hearing.forget(typeof record.providerId === "string" ? record.providerId : undefined);
       await refreshCatalog(typeof record.providerId === "string" ? [record.providerId] : undefined);
       return { providers: providerList() };
     case "catalog.refresh":
@@ -394,7 +456,7 @@ async function adminRequest(record: Json): Promise<unknown> {
     case "voice.providers":
       return { providers: voiceProviders(runtime) };
     case "voice.transcribe": {
-      const text = await transcribe(runtime, {
+      const text = await transcribe({ runtime, ask: askAboutRecording }, {
         provider: String(record.provider),
         model: String(record.model),
         language: String(record.language ?? "auto") as never,

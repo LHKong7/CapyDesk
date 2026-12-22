@@ -110,6 +110,16 @@ export function VoiceSettingsPanel({ request }: Pick<ProviderAccess, "request">)
 
   return (
     <div className="space-y-3">
+      <label className={`flex cursor-pointer gap-2 rounded-lg border p-2.5 ${draft.direct ? "border-sky-500/60 bg-sky-500/10" : "border-white/10 hover:bg-white/5"}`}>
+        <input type="checkbox" className="mt-0.5 accent-sky-500" checked={draft.direct} onChange={(event) => set({ direct: event.target.checked })} />
+        <span className="min-w-0">
+          <span className="block text-sm text-zinc-100">模型能听语音时，直接发录音</span>
+          <span className="block text-xs leading-relaxed text-zinc-400">
+            聊天用的模型支持语音输入（模型列表里标着“能听语音”，比如 Gemini、通义千问 Omni）时，麦克风录下的话作为语音发给它，同时附上转写的文字。其他模型和群聊按下面的方式先转成文字。
+          </span>
+        </span>
+      </label>
+      <p className="text-xs text-zinc-300">先转成文字时，用什么识别</p>
       <div className="space-y-1.5" role="radiogroup" aria-label="识别方式">
         {MODES.map((mode) => (
           <label key={mode.value} className={`flex cursor-pointer gap-2 rounded-lg border p-2.5 ${draft.mode === mode.value ? "border-sky-500/60 bg-sky-500/10" : "border-white/10 hover:bg-white/5"}`}>

@@ -380,6 +380,7 @@ function install() {
           id: "mock-agent",
           name: "Mock Agent",
           input: ["text", "image"],
+          audio: true,
           contextWindow: 128000,
           maxTokens: 4096,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -455,9 +456,16 @@ http
         return;
       }
 
-      // Voice input: the last message carries a recording (16 kHz mono WAV, 32000 bytes a second).
-      const audio = (messages.at(-1)?.content ?? []).find?.((part) => part?.type === "input_audio");
-      if (audio) {
+      // The last message carries a recording (16 kHz mono WAV, 32000 bytes a second): voice input to write down,
+      // or (from an agent, with tools) a voice message in the chat, which a PLAN: in its text still scripts.
+      const audio = (messages.at(-1)?.content ?? []).filter?.((part) => part?.type === "input_audio").at(-1);
+      if (audio && data.tools?.length && !textOf(messages.at(-1).content).includes("PLAN:")) {
+        const seconds = Math.max(0, (Buffer.from(audio.input_audio?.data ?? "", "base64").length - 44) / 32000);
+        log(`voice message: ${seconds.toFixed(1)} s`);
+        replyText(res, `（mock）我直接听到了一段 ${seconds.toFixed(1)} 秒的语音。`);
+        return;
+      }
+      if (audio && !data.tools?.length) {
         const bytes = Buffer.from(audio.input_audio?.data ?? "", "base64").length;
         const seconds = Math.max(0, (bytes - 44) / 32000);
         log(`audio: ${seconds.toFixed(1)} s, ${audio.input_audio?.format}`);

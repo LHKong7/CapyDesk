@@ -7,7 +7,7 @@
 import { open } from "node:fs/promises";
 
 import { REVIEW_ENTRY_TYPE } from "../agent/approval-shared";
-import { splitAttachments } from "../agent/attachments";
+import { saidText, splitAttachments } from "../agent/attachments";
 import type { ChatMessage } from "../agent/protocol";
 import { titleOf } from "../agent/session-list";
 import { describeTool } from "../agent/tool-meta";
@@ -350,14 +350,14 @@ export async function buildRunReport(file: string, selector: RunSelector, option
   const finalAnswer = answer as string | null;
   const last = steps[steps.length - 1];
   if (last?.kind === "text" && finalAnswer?.endsWith(last.text)) steps.pop();
-  const { text: promptText, paths: attachments } = splitAttachments(prompt);
+  const { paths: attachments } = splitAttachments(prompt);
 
   return {
     agent: options.agent,
     sessionId,
     startEntryId: path[range[0]].id,
     title: titleOf(prompt) || "（没有文字的消息）",
-    prompt: promptText,
+    prompt: saidText(prompt),
     attachments,
     startedAt,
     endedAt,

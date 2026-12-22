@@ -23,6 +23,7 @@ import {
   type ServerMessage,
   type WorkspaceRequest,
 } from "./protocol";
+import { CLIP_LIMITS, isAudio } from "./audio";
 import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
@@ -510,6 +511,14 @@ function validImages(images: unknown): boolean {
     && /^image\/(png|jpeg|gif|webp)$/.test(image.mimeType));
 }
 
+/** A voice message's recordings: base64 WAV, within one message's limits. */
+function validAudio(audio: unknown): boolean {
+  if (audio === undefined) return true;
+  if (!Array.isArray(audio) || audio.length > CLIP_LIMITS.count) return false;
+  if (!audio.every((clip) => isAudio(clip) && clip.mimeType === "audio/wav" && typeof clip.data === "string" && clip.data.startsWith("UklGR") && /^[A-Za-z0-9+/]+={0,2}$/.test(clip.data))) return false;
+  return audio.reduce((sum, clip) => sum + clip.data.length, 0) <= CLIP_LIMITS.base64;
+}
+
 /** Workspace requests: field types only; the workspace manager checks names, paths and ids. */
 function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest | null {
   if (!isRequestId(data.requestId)) return null;
@@ -662,7 +671,7 @@ function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
     case "prompt":
       if (!str(data.text)) return null;
       if (data.behavior !== undefined && data.behavior !== "steer" && data.behavior !== "followUp") return null;
-      if (!validImages(data.images)) return null;
+      if (!validImages(data.images) || !validAudio(data.audio)) return null;
       return data as AgentCommand;
     case "abort":
     case "restart":
@@ -679,6 +688,7 @@ function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
       const config = data.config as Record<string, unknown>;
       if (![config.provider, config.baseUrl, config.api, config.modelId, config.key].every(str)) return null;
       if (typeof config.supportsImages !== "boolean" || typeof config.noAuth !== "boolean") return null;
+      if (config.supportsAudio !== undefined && typeof config.supportsAudio !== "boolean") return null;
       if (typeof config.contextWindow !== "number" || typeof config.maxTokens !== "number") return null;
       return data as AgentCommand;
     }

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  AudioLines,
   Ellipsis,
   History,
   KeyRound,
@@ -228,9 +229,10 @@ export function ChatPanel({
         disabled={!state || !connected || status === "starting" || needsKey || state.userControl}
         queue={state?.queue ?? { steering: [], followUp: [] }}
         onAbort={() => send({ type: "abort" })}
-        onSend={(text, images, behavior) =>
-          send({ type: "prompt", text, images: images.length ? images : undefined, behavior })
+        onSend={(text, { images, audio }, behavior) =>
+          send({ type: "prompt", text, images: images.length ? images : undefined, ...(audio.length ? { audio } : {}), behavior })
         }
+        model={state?.model}
         upload={upload}
       />
     </div>
@@ -376,7 +378,7 @@ function ModelPicker({
               .filter((m) => m.provider === provider)
               .map((m) => (
                 <option key={key(m)} value={key(m)}>
-                  {m.id}
+                  {m.id}{abilities(m)}
                 </option>
               ))}
           </optgroup>
@@ -387,8 +389,19 @@ function ModelPicker({
           <TriangleAlert className="size-3.5" />
         </span>
       )}
+      {model?.audio && (
+        <span title="此模型能直接听语音：麦克风录下的话会作为语音发给它" className="text-sky-300">
+          <AudioLines className="size-3.5" />
+        </span>
+      )}
     </label>
   );
+}
+
+/** What a model takes besides text, where it differs from most: marks in the model list. */
+function abilities(model: ModelRef): string {
+  const marks = [model.images === false ? "看不了图片" : "", model.audio ? "能听语音" : ""].filter(Boolean);
+  return marks.length ? `（${marks.join("，")}）` : "";
 }
 
 function ApprovalPicker({ mode, onChange }: { mode: ApprovalMode; onChange: (mode: ApprovalMode) => void }) {

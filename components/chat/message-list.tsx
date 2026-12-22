@@ -13,6 +13,7 @@ import { RunReportContext } from "@/components/reports/report-context";
 
 import { AttachedFiles, FileLinkContext } from "./attachments";
 import { Markdown } from "./markdown";
+import { VoiceMessage } from "./recordings";
 import { ToolCard } from "./tool-card";
 
 interface HistoryNavigation {
@@ -32,8 +33,8 @@ interface HistoryNavigation {
  */
 const SKILL_INVOCATION = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>\s*/;
 
-function UserText({ text: whole }: { text: string }) {
-  const { text, paths } = splitAttachments(whole);
+function UserText({ text: whole, recordings }: { text: string; recordings: (string | undefined)[] }) {
+  const { text, voice, paths, imagesLeftOut } = splitAttachments(whole);
   const skill = SKILL_INVOCATION.exec(text);
   const rest = skill ? text.slice(skill[0].length) : text;
   return (
@@ -44,7 +45,9 @@ function UserText({ text: whole }: { text: string }) {
         </p>
       )}
       {rest && <p className="whitespace-pre-wrap break-words">{rest}</p>}
+      {voice.map((note, i) => <VoiceMessage key={i} note={note} src={recordings[i]} />)}
       <AttachedFiles paths={paths} />
+      {imagesLeftOut > 0 && <p className="text-xs text-amber-200">有 {imagesLeftOut} 张图片太大或格式不对，没有发给模型。</p>}
     </>
   );
 }
@@ -279,13 +282,14 @@ function Message({
 
   if (message.role === "user") {
     // Persisted messages (not live ones) start a run that has a report.
+    const recordings = blocks.filter((block) => block.type === "audio").map((block) => block.url ?? (block.data ? `data:${block.mimeType};base64,${block.data}` : undefined));
     const reportId = openReport && message.id && !message.id.startsWith("live-") ? message.id : null;
     return (
       <div className="group/user flex flex-col items-end gap-0.5">
         <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-sky-500/15 px-3.5 py-2.5 text-sm text-zinc-100">
           {blocks.map((block, i) =>
             block.type === "text" ? (
-              <UserText key={i} text={block.text} />
+              <UserText key={i} text={block.text} recordings={recordings} />
             ) : block.type === "image" ? (
               // eslint-disable-next-line @next/next/no-img-element -- inline data URLs
               <img

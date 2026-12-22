@@ -209,7 +209,8 @@ export function Workspace() {
   const fileLinks = useMemo(() => ({ canOpen: canOpenGroupFile, open: openGroupFile }), [canOpenGroupFile, openGroupFile]);
   const voice = useMemo(() => ({
     settings: hub.voice,
-    transcribe: async (data: string) => (await request<{ text: string }>({ type: "transcribe", data })).text,
+    transcribe: async (data: string, model?: { provider: string; id: string }) =>
+      (await request<{ text: string }>({ type: "transcribe", data, ...(model ? { model: { provider: model.provider, id: model.id } } : {}) })).text,
   }), [hub.voice, request]);
 
   // Files attached in the chat go into its working directory: the agent's primary workspace, or the group workspace.

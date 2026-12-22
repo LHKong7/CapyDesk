@@ -15,6 +15,7 @@
  */
 import type { AssistantMessage, ImageContent, Message, SystemMessage, TextContent, Tool, Usage } from "@earendil-works/pi-ai";
 
+import { type AudioContent, audioSeconds } from "../lib/agent/audio";
 import { convertToLlm, type AgentMessage } from "./messages";
 import type { ProjectedEntry, SessionEntry } from "./session-file";
 
@@ -106,13 +107,17 @@ export interface CompactionResult {
 // ============================================================================
 
 const ESTIMATED_IMAGE_CHARS = 4800;
+/** 32 tokens a second, what Gemini counts (others a little less). */
+const ESTIMATED_AUDIO_CHARS_PER_SECOND = 128;
 
 function contentChars(content: string | readonly (TextContent | ImageContent)[]): number {
   if (typeof content === "string") return content.length;
   let chars = 0;
-  for (const block of content) {
+  // A user message can also hold recordings, which pi-ai's types don't know.
+  for (const block of content as readonly (TextContent | ImageContent | AudioContent)[]) {
     if (block.type === "text" && block.text) chars += block.text.length;
     else if (block.type === "image") chars += ESTIMATED_IMAGE_CHARS;
+    else if (block.type === "audio") chars += Math.ceil(audioSeconds(block.data.length) * ESTIMATED_AUDIO_CHARS_PER_SECOND);
   }
   return chars;
 }

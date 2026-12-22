@@ -9,6 +9,9 @@
  * provider key stored there; speech-to-text models (Whisper, SenseVoice, …)
  * go to the provider's transcription API instead. The setting is the
  * machine's, shared by every tab (`<stateDir>/voice.json`).
+ *
+ * A chat whose own model hears needs neither: the recording goes to it as
+ * part of the message (`direct`; lib/agent/audio.ts).
  */
 
 export const VOICE_MODES = ["browser", "model"] as const;
@@ -29,9 +32,11 @@ export interface VoiceSettings {
   language: VoiceLanguage;
   /** The model that listens (mode `model`): a provider of the model gateway and a model id. */
   model?: { provider: string; id: string };
+  /** In a chat whose model hears, the microphone sends the recording itself (lib/agent/audio.ts), not its text. */
+  direct: boolean;
 }
 
-export const DEFAULT_VOICE: VoiceSettings = { mode: "browser", language: "auto" };
+export const DEFAULT_VOICE: VoiceSettings = { mode: "browser", language: "auto", direct: true };
 
 /** How the gateway sends audio to a provider. */
 export type VoiceApi = "openai" | "google";
@@ -76,7 +81,7 @@ export function normalizeVoiceSettings(input: unknown): VoiceSettings {
   const mode = VOICE_MODES.includes(raw.mode as VoiceMode) ? (raw.mode as VoiceMode) : null;
   if (!mode) throw new Error("请选择语音识别方式。");
   const language = VOICE_LANGUAGES.some((item) => item.value === raw.language) ? (raw.language as VoiceLanguage) : "auto";
-  const settings: VoiceSettings = { mode, language };
+  const settings: VoiceSettings = { mode, language, direct: raw.direct !== false };
   if (raw.model !== undefined && raw.model !== null) {
     const model = raw.model as Record<string, unknown>;
     const provider = typeof model.provider === "string" ? model.provider.trim() : "";

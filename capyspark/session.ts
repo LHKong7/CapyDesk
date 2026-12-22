@@ -13,6 +13,7 @@ import path from "node:path";
 import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRecoverableLength, isRetryableAssistantError } from "@earendil-works/pi-ai";
 
+import type { AudioContent } from "../lib/agent/audio";
 import type { CapySparkCapabilities, CapySparkConfig, CapySparkConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/capyspark-protocol";
 import { checkFileTool, zoneOf, type BoundaryRules } from "../lib/workspace/boundary";
 import { realpathDeep } from "../lib/workspace/paths";
@@ -752,28 +753,36 @@ export class AgentSession implements ModuleSession {
 
   // --- commands (pi's RPC names) -----------------------------------------------------
 
-  private userMessage(text: string, images: ImageContent[] = []): AgentMessage {
-    return { role: "user", content: [{ type: "text", text }, ...images] as (TextContent | ImageContent)[], timestamp: Date.now() };
+  private userMessage(text: string, images: ImageContent[] = [], audio: AudioContent[] = []): AgentMessage {
+    // Recordings are CapyDesk's own blocks; the gateway puts them into the request (capyspark/gateway/audio.ts).
+    return { role: "user", content: [{ type: "text", text }, ...images, ...audio] as (TextContent | ImageContent)[], timestamp: Date.now() };
   }
 
   /**
    * The user's message, as pi builds it: `/skill:name` expanded, then a
-   * prompt template (`/name args`), then the images fitted, with their notes.
+   * prompt template (`/name args`), then the images fitted, with their notes;
+   * recordings follow (their transcripts are already in the text).
    */
-  private async userPrompt(text: string, images: ImageContent[] | undefined): Promise<AgentMessage> {
+  private async userPrompt(text: string, images: ImageContent[] | undefined, audio?: AudioContent[]): Promise<AgentMessage> {
     const skill = expandSkillCommand(text, this.skills, (name, error) => this.notify("error", `技能“${name}”读取失败，消息按原样发送：${error}`));
     const expanded = expandPromptTemplate(skill, this.templates);
     const normalized = await this.normalizeImages(images ?? []);
     // The images' notes (original size, conversion, left out) follow the prompt, as pi writes them.
-    return this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);
+    return this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images, audio);
   }
 
-  async prompt(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp" | undefined, budget?: RunBudget): Promise<PromptDisposition> {
+  async prompt(
+    text: string,
+    images: ImageContent[] | undefined,
+    behavior: "steer" | "followUp" | undefined,
+    budget?: RunBudget,
+    audio?: AudioContent[],
+  ): Promise<PromptDisposition> {
     // pi's check: a run started now would race the compaction rewriting the context.
     if (this.manualCompaction) throw new Error("Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.");
     if (this.run) {
       if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
-      const message = await this.userPrompt(text, images);
+      const message = await this.userPrompt(text, images, audio);
       // The run may have ended while the message was being built: then it starts one.
       if (this.run) {
         (behavior === "steer" ? this.steering : this.followUps).push({ message });
@@ -787,7 +796,7 @@ export class AgentSession implements ModuleSession {
     }
     this.requireModel();
     // Built when the run starts, with the skills and templates it loads.
-    void this.startRun(() => this.userPrompt(text, images).then((message) => [message]), budget);
+    void this.startRun(() => this.userPrompt(text, images, audio).then((message) => [message]), budget);
     return "started";
   }
 
@@ -892,6 +901,12 @@ export class AgentSession implements ModuleSession {
     const clamped = clampThinkingLevel(model, this.thinking) as ThinkingLevel;
     if (clamped !== this.thinking) this.setThinkingLevel(clamped);
     return model;
+  }
+
+  /** The provider turned a recording down and answered without it: the model counts as one that doesn't hear. */
+  audioRefused(model: { provider: string; id: string }) {
+    this.deps.emit({ type: "audio_refused", ...model });
+    this.notify("warning", `模型 ${model.id} 没有接受语音录音，这次只把转写的文字发给了它，之后也会这样。`);
   }
 
   setThinkingLevel(level: ThinkingLevel) {

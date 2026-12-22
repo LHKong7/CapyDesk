@@ -6,11 +6,14 @@
  * Chat Completions request with an `input_audio` part (streamed, as some
  * omni models require), Gemini its own `generateContent` with inline data,
  * and speech-to-text models (Whisper, SenseVoice, …) the provider's
- * `/audio/transcriptions`. Requests use the gateway's HTTP client (proxies).
+ * `/audio/transcriptions`. A chat model that hears through another API
+ * (Responses, Mistral, Vertex, a subscription) is asked like in a chat
+ * (capyspark/gateway/audio.ts). Requests use the gateway's HTTP client (proxies).
  */
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { BUILTIN_PROVIDER_IDS } from "../../lib/agent/providers";
+import { inputAudio, textOnlyAnswer } from "./audio";
 
 import {
   AUDIO_MODEL_HINT,
@@ -108,7 +111,20 @@ async function chatText(response: Response): Promise<string> {
   return text;
 }
 
-export async function transcribe(runtime: ModelRuntime, request: TranscribeRequest, userAgent: string): Promise<string> {
+export interface TranscribeWith {
+  runtime: ModelRuntime;
+  /** Asks a chat model that hears about a recording; null for other models. */
+  ask: (provider: string, model: string) => ((question: string, wav: string, signal: AbortSignal) => Promise<string>) | null;
+}
+
+export async function transcribe({ runtime, ask }: TranscribeWith, request: TranscribeRequest, userAgent: string): Promise<string> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const prompt = transcriptionPrompt(request.language);
+  const chatApi = runtime.getModel(request.provider, request.model)?.api;
+  if (chatApi && ((chatApi !== "openai-completions" && chatApi !== "google-generative-ai") || runtime.isUsingOAuth(request.provider))) {
+    const question = ask(request.provider, request.model);
+    if (question) return cleanTranscript(await question(prompt, request.data, signal));
+  }
   const models = runtime.getModels(request.provider);
   const api = apiOf(models[0]?.api);
   if (!api) throw new Error(`模型服务 ${request.provider} 不可用，或者不能接收语音。`);
@@ -117,8 +133,6 @@ export async function transcribe(runtime: ModelRuntime, request: TranscribeReque
   if (!baseUrl) throw new Error(`模型服务 ${request.provider} 没有接口地址。`);
   const headers: Record<string, string> = { "user-agent": userAgent };
   for (const [name, value] of Object.entries(auth.headers ?? {})) if (typeof value === "string") headers[name] = value;
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
-  const prompt = transcriptionPrompt(request.language);
 
   if (api === "google") {
     if (auth.apiKey) headers["x-goog-api-key"] = auth.apiKey;
@@ -162,10 +176,10 @@ export async function transcribe(runtime: ModelRuntime, request: TranscribeReque
       model: request.model,
       stream: true,
       // Omni models answer with speech too unless asked for text only.
-      ...(/omni/i.test(request.model) ? { modalities: ["text"] } : {}),
+      ...(textOnlyAnswer(request.model) ? { modalities: ["text"] } : {}),
       messages: [{
         role: "user",
-        content: [{ type: "text", text: prompt }, { type: "input_audio", input_audio: { data: request.data, format: "wav" } }],
+        content: [{ type: "text", text: prompt }, { type: "input_audio", input_audio: inputAudio(baseUrl, { data: request.data }) }],
       }],
     }),
   });
