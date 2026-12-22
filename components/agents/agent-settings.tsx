@@ -13,7 +13,13 @@ import {
   DOCUMENT_TOOLS,
   DEFAULT_AGENT_ID,
   DESKTOP_TOOLS,
+  MEMORY_TOOLS,
   PROFILE_LIMITS,
+  PROFILE_TOOLS,
+  RECALL_TOOLS,
+  SESSION_TOOLS,
+  SUBSESSION_LIMITS,
+  SUBSESSION_TOOLS,
   THINKING_LEVELS,
   type AgentProfile,
   type AgentProfileInput,
@@ -22,11 +28,14 @@ import {
   type ThinkingLevel,
   type ToolPreset,
 } from "@/lib/agent/agent-config";
-import type { AgentUsage, BrowserGateState, McpServerList, SkillSummary } from "@/lib/agent/protocol";
+import type { AgentUsage, BrowserGateState, McpServerList, ModelRef, SkillSummary } from "@/lib/agent/protocol";
 import { describeTool } from "@/lib/agent/tool-meta";
 import { HOME_WORKSPACE_ID, type BoundaryMode, type WorkspaceGrant, type WorkspaceSummary } from "@/lib/workspace/workspace-config";
 import { BUDGET_FIELDS, formatCost, formatTokens, normalizeBudget, type AgentBudget } from "@/lib/usage/usage-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
+import { defaultDreamSchedule, DREAM_LIMITS, MEMORY_LIMITS, normalizeMemorySettings, type DreamApply, type DreamingSettings } from "@/lib/memory/memory-config";
+import { describeCron, isValidCron } from "@/lib/tasks/cron";
+import { ACCESS_TEXT, USER_PROFILE_ACCESS, type UserProfileAccess } from "@/lib/profile/profile-config";
 import { sudoDevicePublicKey } from "@/components/sudo-device-key";
 
 import { AgentAvatar } from "./agent-avatar";
@@ -43,6 +52,14 @@ const TOOL_GROUPS: { label: string; tools: readonly string[]; desktop?: boolean 
   { label: "文件和终端", tools: BUILTIN_TOOLS },
   { label: "Office 文档", tools: DOCUMENT_TOOLS },
   { label: "浏览器", tools: BROWSER_TOOLS },
+  // Offered only while the agent has several chat tabs open.
+  { label: "并行会话", tools: SESSION_TOOLS },
+  // Offered only with sub-sessions on (below the turn limit).
+  { label: "子会话", tools: SUBSESSION_TOOLS },
+  // Offered only with memory on.
+  { label: "记忆", tools: [...MEMORY_TOOLS, ...RECALL_TOOLS] },
+  // Offered unless the user profile is off for the agent.
+  { label: "用户资料", tools: PROFILE_TOOLS },
   { label: "桌面", tools: DESKTOP_TOOLS, desktop: true },
 ];
 
@@ -83,6 +100,7 @@ function draftError(draft: Draft): string | null {
   }
   try {
     draftBudget(draft);
+    normalizeMemorySettings(draftMemory(draft));
   } catch (error) {
     return (error as Error).message;
   }
@@ -148,6 +166,11 @@ function formatUsage(usage: AgentUsage): string {
   return parts.join(" · ");
 }
 
+/** Behind a dialog: it sits in the middle, or on phones at the bottom, above the keyboard. */
+export const backdropClass = "fixed inset-x-0 top-(--app-top) z-50 flex h-(--app-height) items-end justify-center wide:items-center";
+/** A dialog on phones: a sheet up to just under the top of the screen. */
+export const dialogSheetClass = "phone:max-h-[calc(100%-env(safe-area-inset-top)-1.5rem)] phone:rounded-t-2xl phone:border-t phone:transition-[translate] phone:duration-200 phone:starting:translate-y-full motion-reduce:transition-none";
+
 export function Modal({ title, onClose, children, footer, wide }: {
   title: string;
   onClose: () => void;
@@ -162,16 +185,17 @@ export function Modal({ title, onClose, children, footer, wide }: {
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`flex max-h-[90dvh] w-full ${wide ? "max-w-3xl" : "max-w-lg"} flex-col rounded-xl border border-white/10 bg-zinc-900 shadow-2xl`}>
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+    <div className={`${backdropClass} bg-black/60 wide:p-4`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`flex w-full flex-col border-white/10 bg-zinc-900 shadow-2xl wide:max-h-[90dvh] wide:rounded-xl wide:border ${wide ? "wide:max-w-3xl" : "wide:max-w-lg"} ${dialogSheetClass}`}>
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 phone:py-1.5 phone:pr-2">
           <h2 className="min-w-0 wrap-anywhere font-semibold text-zinc-100">{title}</h2>
-          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 text-zinc-400 hover:text-white">
-            <X className="size-4" />
+          <button type="button" aria-label="关闭" onClick={onClose} className="shrink-0 text-zinc-400 hover:text-white pointer-coarse:size-11">
+            <X className="size-4 pointer-coarse:size-5" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-sm">{children}</div>
-        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-4 py-3">{footer}</div>
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4 text-sm">{children}</div>
+        {/* On phones the buttons share the width; the span that pushes them to the right has nothing to do. */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-4 py-3 phone:pb-[max(0.75rem,env(safe-area-inset-bottom))] phone:[&>button]:grow phone:[&>button]:justify-center phone:[&>span:empty]:hidden">{footer}</div>
       </div>
     </div>
   );
@@ -234,7 +258,7 @@ export function Button({ primary, danger, disabled, onClick, children }: {
       ? "border border-red-500/40 text-red-200 hover:bg-red-500/10"
       : "border border-white/10 text-zinc-200 hover:bg-white/10";
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm disabled:opacity-50 ${tone}`}>
+    <button type="button" disabled={disabled} onClick={onClick} className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm disabled:opacity-50 pointer-coarse:min-h-10 ${tone}`}>
       {children}
     </button>
   );
@@ -272,9 +296,31 @@ interface Draft {
   mcpServers: string[];
   /** Turns per run at most; "" for no limit. */
   maxTurns: string;
+  /** Its chats may hand tasks to sub-sessions (session_spawn). */
+  subSessions: boolean;
   /** The usage budget's fields as typed; "" for no limit. */
   budget: Record<(typeof BUDGET_FIELDS)[number], string>;
+  memory: boolean;
+  /** The memory section's budget and the earlier conversations listed, as typed; "" for the default. */
+  memoryTokens: string;
+  memoryRecent: string;
+  memoryInGroups: boolean;
+  /** Dreaming: on, its schedule ("" for the default), idle minutes and limits as typed ("" for the default or none). */
+  dreaming: boolean;
+  dreamSchedule: string;
+  dreamIdle: string;
+  dreamApply: DreamApply;
+  /** "provider/id", or "" for the agent's own model. */
+  dreamModel: string;
+  dreamTokens: string;
+  dreamCost: string;
+  dreamGroups: boolean;
+  dreamTasks: boolean;
+  /** How much of the user profile the agent sees. */
+  userProfile: UserProfileAccess;
 }
+
+const USER_PROFILE_CHOICES = USER_PROFILE_ACCESS.map((value) => ({ value, ...ACCESS_TEXT[value] }));
 
 const BUDGET_LABELS: Record<(typeof BUDGET_FIELDS)[number], { label: string; placeholder: string; step: number }> = {
   dailyCost: { label: "每天费用（美元）", placeholder: "不限", step: 0.01 },
@@ -319,8 +365,71 @@ function toDraft(profile: AgentProfileInput & { id?: string }): Draft {
     mcpMode: !profile.mcp?.servers ? "all" : profile.mcp.servers.length ? "pick" : "none",
     mcpServers: profile.mcp?.servers ?? [],
     maxTurns: profile.limits?.maxTurnsPerRun ? String(profile.limits.maxTurnsPerRun) : "",
+    subSessions: profile.subSessions === true,
     budget: Object.fromEntries(BUDGET_FIELDS.map((field) => [field, profile.budget?.[field] ? String(profile.budget[field]) : ""])) as Draft["budget"],
+    memory: profile.memory?.enabled === true,
+    memoryTokens: profile.memory?.coreTokens !== undefined ? String(profile.memory.coreTokens) : "",
+    memoryRecent: profile.memory?.recentSessions !== undefined ? String(profile.memory.recentSessions) : "",
+    memoryInGroups: profile.memory?.inGroups !== false,
+    ...dreamDraft(profile.memory?.dreaming),
+    userProfile: profile.userProfile ?? "full",
   };
+}
+
+function dreamDraft(dreaming: DreamingSettings | undefined) {
+  return {
+    dreaming: dreaming?.enabled === true,
+    dreamSchedule: dreaming?.schedule ?? "",
+    dreamIdle: dreaming?.idleMinutes !== undefined ? String(dreaming.idleMinutes) : "",
+    dreamApply: dreaming?.apply ?? "auto",
+    dreamModel: dreaming?.model ? `${dreaming.model.provider}/${dreaming.model.id}` : "",
+    dreamTokens: dreaming?.budget?.tokens !== undefined ? String(dreaming.budget.tokens) : "",
+    dreamCost: dreaming?.budget?.cost !== undefined ? String(dreaming.budget.cost) : "",
+    dreamGroups: dreaming?.sources?.groups !== false,
+    dreamTasks: dreaming?.sources?.tasks !== false,
+  };
+}
+
+/** The draft's dreaming setting (undefined: never set); turned off, the other choices are kept. */
+function draftDreaming(draft: Draft): DreamingSettings | undefined {
+  const idle = draft.dreamIdle.trim();
+  const tokens = draft.dreamTokens.trim();
+  const cost = draft.dreamCost.trim();
+  const slash = draft.dreamModel.indexOf("/");
+  const settings: DreamingSettings = {
+    enabled: draft.dreaming,
+    ...(draft.dreamSchedule.trim() ? { schedule: draft.dreamSchedule.trim() } : {}),
+    ...(idle ? { idleMinutes: Number(idle) } : {}),
+    ...(draft.dreamApply !== "auto" ? { apply: draft.dreamApply } : {}),
+    ...(slash > 0 ? { model: { provider: draft.dreamModel.slice(0, slash), id: draft.dreamModel.slice(slash + 1) } } : {}),
+    ...(tokens || cost ? { budget: { ...(tokens ? { tokens: Number(tokens) } : {}), ...(cost ? { cost: Number(cost) } : {}) } } : {}),
+    ...(!draft.dreamGroups || !draft.dreamTasks
+      ? { sources: { ...(draft.dreamGroups ? {} : { groups: false }), ...(draft.dreamTasks ? {} : { tasks: false }) } }
+      : {}),
+  };
+  return settings.enabled || Object.keys(settings).length > 1 ? settings : undefined;
+}
+
+/** The draft's memory setting; turned off, the other choices are kept for when it is on again. */
+function draftMemory(draft: Draft): AgentProfileInput["memory"] {
+  const tokens = draft.memoryTokens.trim();
+  const recent = draft.memoryRecent.trim();
+  const dreaming = draftDreaming(draft);
+  const settings = {
+    enabled: draft.memory,
+    ...(tokens ? { coreTokens: Number(tokens) } : {}),
+    ...(recent ? { recentSessions: Number(recent) } : {}),
+    ...(draft.memoryInGroups ? {} : { inGroups: false }),
+    // Memory off turns dreaming off too (it needs memory); the other choices stay.
+    ...(dreaming ? { dreaming: draft.memory ? dreaming : { ...dreaming, enabled: false } } : {}),
+  };
+  return settings.enabled || Object.keys(settings).length > 1 ? settings : undefined;
+}
+
+/** The profile's limits with the form's turn limit (others, such as maxSessions, kept). */
+function draftLimits(draft: Draft, base: AgentProfileInput): AgentProfileInput["limits"] {
+  const limits = { ...base.limits, maxTurnsPerRun: draft.maxTurns.trim() ? Number(draft.maxTurns) : undefined };
+  return Object.values(limits).some((value) => value !== undefined) ? limits : undefined;
 }
 
 function draftTools(draft: Draft): NonNullable<AgentProfileInput["tools"]> {
@@ -352,8 +461,11 @@ function fromDraft(draft: Draft, base: AgentProfileInput): AgentProfileInput {
     allowedApps: draft.allowedApps.split(/[,，\s]+/).map((app) => app.trim()).filter(Boolean),
     browser: draft.browser === "harness" ? { mode: "harness" } : undefined,
     mcp: draft.mcpMode === "all" ? undefined : { servers: draft.mcpMode === "none" ? [] : draft.mcpServers },
-    limits: draft.maxTurns.trim() ? { maxTurnsPerRun: Number(draft.maxTurns) } : undefined,
+    limits: draftLimits(draft, base),
+    subSessions: draft.subSessions ? true : undefined,
     budget: draftBudget(draft),
+    memory: draftMemory(draft),
+    userProfile: draft.userProfile === "full" ? undefined : draft.userProfile,
   };
 }
 
@@ -380,6 +492,120 @@ function Check({ checked, onChange, label, hint, disabled }: {
         {hint && <span className="block text-xs text-zinc-500">{hint}</span>}
       </span>
     </label>
+  );
+}
+
+const DREAM_TIMES = [
+  { label: "每天 2:00", cron: "0 2 * * *" },
+  { label: "每天 3:00", cron: "0 3 * * *" },
+  { label: "每天 5:00", cron: "0 5 * * *" },
+  { label: "每天 23:00", cron: "0 23 * * *" },
+  { label: "工作日 3:00", cron: "0 3 * * 1-5" },
+  { label: "每周日 3:00", cron: "0 3 * * 0" },
+];
+
+const DREAM_APPLY_CHOICES: { value: DreamApply; label: string; description: string }[] = [
+  { value: "auto", label: "私聊得出的直接生效", description: "群组、定时任务和读过网页的对话得出的仍等你确认；醒来报告里每一处都可以撤销" },
+  { value: "review", label: "每一处改动都等我确认", description: "梦境写下的都先放进“待确认”" },
+];
+
+/** The memory section's 梦境 part. */
+function DreamingFields({ draft, set, models, agentId }: {
+  draft: Draft;
+  set: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+  models: ModelRef[];
+  agentId?: string;
+}) {
+  const schedule = draft.dreamSchedule.trim();
+  const custom = schedule !== "" && !DREAM_TIMES.some((item) => item.cron === schedule);
+  const [editing, setEditing] = useState(custom);
+  const modelKnown = !draft.dreamModel || models.some((model) => `${model.provider}/${model.id}` === draft.dreamModel);
+  const defaultTime = agentId ? describeCron(defaultDreamSchedule(agentId)) : "凌晨 3 点左右";
+  return (
+    <div className="space-y-2 border-t border-white/10 pt-3">
+      <Check
+        checked={draft.dreaming}
+        onChange={(on) => set("dreaming", on)}
+        label="梦境：空闲时整理记忆"
+        hint="到了设定的时间、agent 也空闲时，用模型回顾最近的对话，把值得记住的记下来，合并重复的，纠正或归档过时的。醒来后聊天顶部有一份报告，每一处改动都能撤销。会用掉一些 token，计入这个 agent 的用量。"
+      />
+      {draft.dreaming && (
+        <div className="space-y-3 pl-6">
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-zinc-500">什么时候整理</span>
+            <select
+              className={inputClass}
+              value={editing ? "custom" : schedule}
+              onChange={(e) => {
+                if (e.target.value === "custom") {
+                  setEditing(true);
+                  if (!schedule) set("dreamSchedule", agentId ? defaultDreamSchedule(agentId) : "0 3 * * *");
+                } else {
+                  setEditing(false);
+                  set("dreamSchedule", e.target.value);
+                }
+              }}
+            >
+              <option value="">默认（{defaultTime}）</option>
+              {DREAM_TIMES.map((item) => <option key={item.cron} value={item.cron}>{item.label}</option>)}
+              <option value="custom">自定义（cron）</option>
+            </select>
+            {editing && (
+              <>
+                <input
+                  className={`${inputClass} font-mono`}
+                  value={draft.dreamSchedule}
+                  placeholder="0 3 * * *"
+                  onChange={(e) => set("dreamSchedule", e.target.value)}
+                />
+                <span className="block text-[11px] text-zinc-500">
+                  {schedule && isValidCron(schedule) ? describeCron(schedule) : "五段 cron：分 时 日 月 星期，按本机时间"}
+                </span>
+              </>
+            )}
+          </label>
+          <div className="grid grid-cols-3 gap-2">
+            <label className="space-y-1">
+              <span className="block text-[11px] text-zinc-500">空闲多久后（分钟）</span>
+              <input
+                type="number"
+                className={inputClass}
+                value={draft.dreamIdle}
+                min={0}
+                max={DREAM_LIMITS.idleMinutes.max}
+                step={5}
+                placeholder={String(DREAM_LIMITS.idleMinutes.default)}
+                onChange={(e) => set("dreamIdle", e.target.value)}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-zinc-500">每次最多 token</span>
+              <input type="number" className={inputClass} value={draft.dreamTokens} min={1000} step={10000} placeholder="不限" onChange={(e) => set("dreamTokens", e.target.value)} />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] text-zinc-500">每次最多费用（美元）</span>
+              <input type="number" className={inputClass} value={draft.dreamCost} min={0} step={0.01} placeholder="不限" onChange={(e) => set("dreamCost", e.target.value)} />
+            </label>
+          </div>
+          <label className="block space-y-1">
+            <span className="block text-[11px] text-zinc-500">用哪个模型</span>
+            <select className={inputClass} value={draft.dreamModel} onChange={(e) => set("dreamModel", e.target.value)}>
+              <option value="">和 agent 一样</option>
+              {models.map((model) => {
+                const key = `${model.provider}/${model.id}`;
+                return <option key={key} value={key}>{key}</option>;
+              })}
+              {!modelKnown && <option value={draft.dreamModel}>{draft.dreamModel}（现在不可用）</option>}
+            </select>
+          </label>
+          <Choice value={draft.dreamApply} choices={DREAM_APPLY_CHOICES} onChange={(value) => set("dreamApply", value)} />
+          <div className="space-y-1.5">
+            <Check checked={draft.dreamGroups} onChange={(on) => set("dreamGroups", on)} label="也回顾它在群组里的对话" hint="得出的条目等你确认。" />
+            <Check checked={draft.dreamTasks} onChange={(on) => set("dreamTasks", on)} label="也回顾定时任务的运行" hint="得出的条目等你确认；webhook 和文件夹触发的不回顾。" />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -456,8 +682,12 @@ export function WorkspacePicker({ primary, extra, workspaces, onChange, newOptio
   );
 }
 
-function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate }: {
+function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSkills, onOpenKnowledge, onOpenProfile, workspaces, creating, legacyCwd, onOpenWorkspaces, sandbox, mcpServers, isDefault, browserGate, models, agentId }: {
   draft: Draft;
+  /** The models to choose a dream's from (the agent's chat offers the same). */
+  models?: ModelRef[];
+  /** An existing agent's id (its default dream time). */
+  agentId?: string;
   /** The browser gate's state and sign-in, shown when browser-harness is chosen (an existing agent). */
   browserGate?: ReactNode;
   /** The default agent: it never maintains knowledge bases. */
@@ -468,6 +698,8 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
   /** The knowledge bases to mount. */
   knowledge: KnowledgeSummary[];
   onOpenKnowledge?: () => void;
+  /** Open the user profile page. */
+  onOpenProfile?: () => void;
   /** How many dedicated desktops this machine allows (0: none). */
   maxDesktops: number;
   onOpenSkills?: () => void;
@@ -534,7 +766,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
                     aria-label={`颜色 ${color}`}
                     aria-pressed={draft.color === color}
                     onClick={() => set("color", color)}
-                    className={`size-6 rounded-full border-2 ${draft.color === color ? "border-white" : "border-transparent"}`}
+                    className={`size-6 rounded-full border-2 pointer-coarse:size-8 pointer-coarse:min-h-0 ${draft.color === color ? "border-white" : "border-transparent"}`}
                     style={{ backgroundColor: color }}
                   />
                 ))}
@@ -677,7 +909,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
           <>
             agent 启动时只看到技能的名称和描述，任务需要时才读取全文。
             {onOpenSkills && (
-              <button type="button" onClick={onOpenSkills} className="ml-1 text-sky-300 hover:text-sky-200">
+              <button type="button" onClick={onOpenSkills} className="ml-1 min-h-0 text-sky-300 hover:text-sky-200">
                 管理技能库
               </button>
             )}
@@ -717,7 +949,7 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
             agent 平时只看到知识库的名称和说明，需要时用 knowledge_load 加载，再查阅里面的概念和它们的可信度。
             “可维护”让它用写文件和编辑工具修改知识库：它不能确认内容、不能改复核日期和计算证明，改动会记在它名下、留版本。
             {onOpenKnowledge && (
-              <button type="button" onClick={onOpenKnowledge} className="ml-1 text-sky-300 hover:text-sky-200">
+              <button type="button" onClick={onOpenKnowledge} className="ml-1 min-h-0 text-sky-300 hover:text-sky-200">
                 管理知识库
               </button>
             )}
@@ -760,6 +992,68 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
             })}
           </div>
         )}
+      </Field>
+
+      <Field
+        label="记忆"
+        hint="打开后，agent 会把值得长期记住的东西（你的偏好、项目里的事实、经验教训、答应过的待办）记下来，以后的新对话都会带上；还能查找和阅读以前的对话。在聊天顶部的“记忆”里查看、修改和撤销。关掉后已有的记忆仍然保留。"
+      >
+        <Check checked={draft.memory} onChange={(on) => set("memory", on)} label="打开记忆" />
+        {draft.memory && (
+          <div className="mt-2 space-y-3 rounded-lg border border-white/10 px-3 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="block text-[11px] text-zinc-500">提示词里的记忆（tokens）</span>
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={draft.memoryTokens}
+                  min={0}
+                  max={MEMORY_LIMITS.coreTokens.max}
+                  step={100}
+                  placeholder={String(MEMORY_LIMITS.coreTokens.default)}
+                  onChange={(e) => set("memoryTokens", e.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[11px] text-zinc-500">新对话里列出最近几次对话</span>
+                <input
+                  type="number"
+                  className={inputClass}
+                  value={draft.memoryRecent}
+                  min={0}
+                  max={MEMORY_LIMITS.recentSessions.max}
+                  step={1}
+                  placeholder={String(MEMORY_LIMITS.recentSessions.default)}
+                  onChange={(e) => set("memoryRecent", e.target.value)}
+                />
+              </label>
+            </div>
+            <Check
+              checked={draft.memoryInGroups}
+              onChange={(on) => set("memoryInGroups", on)}
+              label="在群组里也用记忆"
+              hint="群组和定时任务里只读：agent 能查看和搜索记忆，但不会改动它。"
+            />
+            <DreamingFields draft={draft} set={set} models={models ?? []} agentId={agentId} />
+          </div>
+        )}
+      </Field>
+
+      <Field
+        label="用户资料"
+        hint={
+          <>
+            用户资料是你写下或确认过的关于你自己的信息（称呼、语言、习惯、偏好），所有 agent 共用，会随提示词发给这个 agent 用的模型服务商。agent 发现新的偏好只能提议，由你在“待确认”里决定。
+            {onOpenProfile && (
+              <button type="button" onClick={onOpenProfile} className="ml-1 min-h-0 text-sky-300 hover:text-sky-200">
+                编辑用户资料
+              </button>
+            )}
+          </>
+        }
+      >
+        <Choice value={draft.userProfile} choices={USER_PROFILE_CHOICES} onChange={(value) => set("userProfile", value)} />
       </Field>
 
       <Field label="MCP 服务器" hint="使用 CapySpark 运行时时生效。服务器在“模型服务 → MCP 服务器”里添加和登录。">
@@ -835,6 +1129,12 @@ function ProfileForm({ draft, onChange, skills, knowledge, maxDesktops, onOpenSk
               ))}
             </div>
           </Field>
+          <Check
+            checked={draft.subSessions}
+            onChange={(checked) => set("subSessions", checked)}
+            label="允许开子会话"
+            hint={`对话时可以把独立的任务交给子会话同时去做，再取回结果（每次运行最多 ${SUBSESSION_LIMITS.perRun} 个，花费算在这次运行的预算里，默认不用桌面）。子会话显示在对话标签页下面，可以单独查看和停止；机器没有空闲的运行名额时开不了。`}
+          />
           <Field label="每次运行最多轮数（留空不限）" hint="一轮是模型回复一次（和它调用的工具）。到了上限，这次运行就停下（使用 CapySpark 运行时时生效）。">
             <input
               type="number"
@@ -1007,6 +1307,7 @@ export function AgentSettingsDialog({
   skills,
   knowledge,
   onOpenKnowledge,
+  onOpenProfile,
   maxDesktops,
   workspaces,
   sandbox,
@@ -1022,13 +1323,18 @@ export function AgentSettingsDialog({
   onTest,
   browserGate,
   onBrowserGate,
+  models,
   onClose,
 }: {
   profile: AgentProfile;
+  /** The models the agent can use (a dream's model is one of them). */
+  models?: ModelRef[];
   pendingRestart: boolean;
   skills: SkillSummary[];
   knowledge: KnowledgeSummary[];
   onOpenKnowledge: () => void;
+  /** Open the user profile page. */
+  onOpenProfile?: () => void;
   maxDesktops: number;
   workspaces: WorkspaceSummary[];
   sandbox: boolean;
@@ -1096,6 +1402,7 @@ export function AgentSettingsDialog({
         skills={skills}
         knowledge={knowledge}
         onOpenKnowledge={onOpenKnowledge}
+        onOpenProfile={onOpenProfile}
         maxDesktops={maxDesktops}
         onOpenSkills={onOpenSkills}
         workspaces={workspaces}
@@ -1105,6 +1412,8 @@ export function AgentSettingsDialog({
         sandbox={sandbox}
         mcpServers={mcpServers}
         browserGate={<BrowserGatePanel gate={browserGate} saved={profile.browser?.mode === "harness"} onRequest={onBrowserGate} />}
+        models={models}
+        agentId={profile.id}
       />
       {invalid && draft.name.trim() && <p className="text-xs text-amber-300">{invalid}</p>}
       {usage && <p className="text-xs text-zinc-500">当前对话：{formatUsage(usage)}</p>}

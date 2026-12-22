@@ -16,10 +16,13 @@ import type { GroupInput, GroupMessage, GroupSummary } from "../group/group-conf
 import type { LoginEvent, LoginPrompt } from "./capyspark-protocol";
 import type { AgentTestOptions, AgentTestReport } from "./agent-test-shared";
 import type { SudoChallenge } from "./sudo-shared";
+import type { AudioContent } from "./audio";
 import type { VoiceLanguage, VoiceSettings } from "./voice";
 import type { TaskInput, TaskSummary } from "../tasks/task-config";
 import type { BoardCard, BoardCardInput } from "../tasks/board-types";
 import type { ConceptInput, KnowledgeSettings, KnowledgeSummary } from "../knowledge/knowledge-config";
+import type { BrokenEntry, DreamReport, DreamState, MemoryEntry, MemoryEntryInput, MemoryStatus, SessionSummary } from "../memory/memory-config";
+import type { ProfileBasics, ProfileEntryInput, ProfileKind, ProfileVisibility, UserProfileSummary } from "../profile/profile-config";
 
 export const AGENT_WEBSOCKET_PATH = "/agent";
 
@@ -35,7 +38,7 @@ export const APPROVAL_MODES: ApprovalMode[] = ["user", "agent", "auto"];
 
 export type AgentStatus = "stopped" | "starting" | "idle" | "running" | "error";
 
-export type ContentBlock = TextContent | ThinkingContent | (ImageContent & { url?: string }) | ToolCall;
+export type ContentBlock = TextContent | ThinkingContent | (ImageContent & { url?: string }) | (AudioContent & { url?: string }) | ToolCall;
 
 /** A transcript message as pi reports it (user, assistant, toolResult, custom, …). */
 export interface ChatMessage {
@@ -76,6 +79,8 @@ export interface ModelRef {
   id: string;
   /** Whether the model accepts images (needed to see screenshots). */
   images?: boolean;
+  /** Whether the model accepts recordings (lib/agent/audio.ts). */
+  audio?: boolean;
 }
 
 export interface ReviewRecord {
@@ -121,6 +126,8 @@ export interface AgentMeta {
   /** Editable endpoint/model metadata; never includes credentials. */
   customProviders: CustomProviderConfig[];
   sessionId?: string;
+  /** The open session's title (the user's, or its first message); null while it has none. */
+  sessionTitle?: string | null;
   history?: { epoch: string; hasEarlier: boolean };
   notice?: { level: "info" | "warning" | "error"; message: string; at: number };
   /** The agent's configuration. */
@@ -177,12 +184,21 @@ export interface AgentSummary {
   group?: { id: string; name: string; agentId: string };
   /** A task instance: the agent `agentId` running scheduled task `id`. */
   task?: { id: string; name: string; agentId: string };
+  /**
+   * A session instance: extra chat tab `index` (1–8) of the agent `agentId`; the agent's own tab has none.
+   * A sub-session (index 9–39) also names the chat that started it (`parent`, an instance id) and its task's `title`.
+   */
+  tab?: { agentId: string; index: number; parent?: string; title?: string };
+  /** The title of the conversation it has open, once it has one. */
+  sessionTitle?: string;
   /** The workspaces it works with (the primary one first). */
   workspaces: { id: string; access: "read" | "write"; primary?: boolean }[];
   /** How strictly it is kept to its workspaces. */
   boundary: BoundaryMode;
   /** Its browser gate, when it uses browser-harness (lib/agent/browser-gates.ts). */
   browserGate?: BrowserGateState;
+  /** The agent's dreams (lib/memory/dream.ts): one in progress, the next, the latest report. */
+  dream?: DreamState;
 }
 
 /** An agent's browser gate as the server runs it (docs/browser-gate-design.md, "由 CapyDesk 管理"). */
@@ -276,7 +292,14 @@ export interface HistoryPage {
  * agent does not need to be subscribed, e.g. to answer an approval.
  */
 export type AgentCommand = (
-  | { type: "prompt"; text: string; images?: ImageContent[]; behavior?: "steer" | "followUp" }
+  | {
+      type: "prompt";
+      text: string;
+      images?: ImageContent[];
+      /** Recordings for a model that hears; their transcripts are in `text` (`withVoice`). */
+      audio?: AudioContent[];
+      behavior?: "steer" | "followUp";
+    }
   | { type: "abort" }
   | { type: "restart" }
   | { type: "new_session" }
@@ -333,6 +356,10 @@ export type ClientMessage =
    */
   | { type: "browser_gate"; requestId: string; agentId: string; op: "login" | "login_done" }
   | SessionRequest
+  | TabRequest
+  | MemoryRequest
+  | DreamRequest
+  | ProfileRequest
   | ReportRequest
   | TaskRequest
   | BoardRequest
@@ -440,7 +467,8 @@ export interface McpServerList {
 /** One connection attempt to a server from the settings page (`pi mcp list` for one server). */
 export interface McpTestResult {
   ok: boolean;
-  tools: { name: string; description?: string; exposure: McpExposure; approval: McpApproval }[];
+  /** `undeclarable`: the model can't be given it, because providers reject its parameter names. */
+  tools: { name: string; description?: string; exposure: McpExposure; approval: McpApproval; undeclarable?: boolean }[];
   resources: boolean;
   /** The first line of the server's instructions. */
   instructions?: string;
@@ -495,19 +523,141 @@ export interface SessionMatch {
 
 /**
  * One agent's conversations (its session files; lib/agent/session-list.ts).
- * Each gets a `reply`: `list_sessions` → `{ sessions: SessionInfo[]; current: string | null }`,
- * `search_sessions` → `{ matches: SessionMatch[] }`, the others `{}`.
- * `agentId` may name a member instance too.
+ * Each gets a `reply`: `list_sessions` → `{ sessions: SessionInfo[]; current: string | null; open: Record<session id, tab id> }`
+ * (`open`: the sessions the agent's chat tabs have open), `search_sessions` → `{ matches: SessionMatch[] }`,
+ * `open_session` → `{ tab?: string }` (the session is open in, or was opened in, that tab rather
+ * than this one: in another tab already, or in a new one because this one is working),
+ * the others `{}`. `agentId` may name a member, task or session instance too.
  */
 export type SessionRequest =
   | { type: "list_sessions"; requestId: string; agentId: string }
   | { type: "search_sessions"; requestId: string; agentId: string; query: string }
-  /** Continue that conversation (the agent must not be working). */
+  /** Continue that conversation here; while this tab works, in a new tab. */
   | { type: "open_session"; requestId: string; agentId: string; sessionId: string }
   /** The user's title for it ("" goes back to its first message). */
   | { type: "rename_session"; requestId: string; agentId: string; sessionId: string; title: string }
   /** Move it to the trash (not the open one). */
   | { type: "delete_session"; requestId: string; agentId: string; sessionId: string };
+
+/**
+ * An agent's chat tabs (parallel sessions; docs/multi-session-memory-design.md).
+ * `open_tab` → `{ instanceId }`: a new tab (`c-<n>-<agent id>`), on a new
+ * conversation or on `sessionId` (already open in a tab: that tab's id).
+ * `close_tab` → `{}`: stops the tab; its conversation stays in the list.
+ */
+export type TabRequest =
+  | { type: "open_tab"; requestId: string; agentId: string; sessionId?: string }
+  | { type: "close_tab"; requestId: string; instanceId: string };
+
+/**
+ * An agent's memory, from the memory panel (lib/memory/, docs/multi-session-memory-design.md).
+ * `agentId` may be one of its tabs or instances: the memory is the agent's. Replies:
+ * `memory_list` → `MemoryOverview`; `memory_edit`, `memory_set_status`, `memory_pin`,
+ * `memory_undo`, `memory_restore_version` → `{ entry: MemoryEntry | null }`;
+ * `memory_history` → `{ versions: VersionInfo[] }`; `memory_read_version` → `{ text: string | null }`;
+ * `memory_export` → `{ markdown: string }`; the others `{}`. Every change sends
+ * `memory_changed` to every tab.
+ */
+export type MemoryRequest =
+  | { type: "memory_list"; requestId: string; agentId: string }
+  /** Add an entry (no `id`) or change one (`id` with the `revision` the panel shows). */
+  | { type: "memory_edit"; requestId: string; agentId: string; id?: string; revision?: number; entry: MemoryEntryInput }
+  /** Archive, restore, or confirm a pending entry. */
+  | { type: "memory_set_status"; requestId: string; agentId: string; id: string; status: MemoryStatus; revision?: number }
+  | { type: "memory_pin"; requestId: string; agentId: string; id: string; pinned: boolean }
+  /** Delete an entry for good. */
+  | { type: "memory_delete"; requestId: string; agentId: string; id: string }
+  /** Undo the change `commit` made to entry `id` (a tool card's 撤销), if it is still at `revision`. */
+  | { type: "memory_undo"; requestId: string; agentId: string; id: string; commit: string; revision: number }
+  | { type: "memory_history"; requestId: string; agentId: string; id?: string }
+  | { type: "memory_read_version"; requestId: string; agentId: string; id: string; commit: string }
+  | { type: "memory_restore_version"; requestId: string; agentId: string; id: string; commit: string }
+  | { type: "memory_export"; requestId: string; agentId: string }
+  /** Delete every entry, summary and version of the agent's memory. */
+  | { type: "memory_clear"; requestId: string; agentId: string };
+
+export const MEMORY_REQUEST_TYPES = [
+  "memory_list", "memory_edit", "memory_set_status", "memory_pin", "memory_delete", "memory_undo",
+  "memory_history", "memory_read_version", "memory_restore_version", "memory_export", "memory_clear",
+] as const satisfies readonly MemoryRequest["type"][];
+
+/**
+ * An agent's dreams (lib/memory/dream.ts, docs/multi-session-memory-design.md,
+ * part 5), from the memory panel's 梦境 page. Replies: `dream_list` →
+ * `DreamOverview`; `dream_now` → `{ started: true }` (the dream runs on; the
+ * agent list shows it); `dream_undo` → `{ undone, conflicts }` (titles of
+ * entries changed since, left as they are); the others `{}`. A change sends
+ * `memory_changed`.
+ */
+export type DreamRequest =
+  | { type: "dream_list"; requestId: string; agentId: string }
+  | { type: "dream_now"; requestId: string; agentId: string }
+  | { type: "dream_stop"; requestId: string; agentId: string }
+  /** Undo a dream's changes: all of them, or those of the entries `ids`. */
+  | { type: "dream_undo"; requestId: string; agentId: string; reportId: string; ids?: string[] }
+  /** The user saw the report (the chat's banner goes away). */
+  | { type: "dream_seen"; requestId: string; agentId: string; reportId: string };
+
+export const DREAM_REQUEST_TYPES = ["dream_list", "dream_now", "dream_stop", "dream_undo", "dream_seen"] as const satisfies readonly DreamRequest["type"][];
+
+export interface DreamOverview {
+  /** Dreaming is on for the agent. */
+  enabled: boolean;
+  state?: DreamState;
+  /** Newest first. */
+  reports: DreamReport[];
+}
+
+/**
+ * The user profile, from its settings page (lib/profile/, docs/multi-session-memory-design.md,
+ * part 4). Replies: `profile_get` → `UserProfileOverview`; `profile_set_basics` →
+ * `{ basics, revision }`; `profile_edit_entry`, `profile_accept`, `profile_merge` and
+ * `memory_to_profile` → `{ entry: ProfileEntry }`; `profile_history` → `{ versions: VersionInfo[] }`;
+ * `profile_read_version` → `{ text: string | null }`; `profile_export` → `{ markdown: string }`;
+ * the others `{}`. Every change sends `user_profile` to every tab.
+ */
+export type ProfileRequest =
+  | { type: "profile_get"; requestId: string }
+  /** All the basic fields (an empty one is cleared), with the revision the page shows. */
+  | { type: "profile_set_basics"; requestId: string; basics: ProfileBasics; revision: number }
+  /** Add an entry (no `id`) or change one (`id` with the `revision` the page shows). */
+  | { type: "profile_edit_entry"; requestId: string; id?: string; revision?: number; entry: ProfileEntryInput }
+  | { type: "profile_delete_entry"; requestId: string; id: string; revision?: number }
+  /** Accept a proposal as the user edited it; `revision`: of the entry it changes, as shown. */
+  | { type: "profile_accept"; requestId: string; proposal: string; entry: ProfileEntryInput; revision?: number }
+  /** Put a proposal into entry `into`, with the text the user wrote for it. */
+  | { type: "profile_merge"; requestId: string; proposal: string; into: string; entry: ProfileEntryInput; revision: number }
+  | { type: "profile_reject"; requestId: string; proposal: string }
+  /** The versions of the profile, or of one file (`profile.json`, `entries/<id>.md`). */
+  | { type: "profile_history"; requestId: string; file?: string }
+  | { type: "profile_read_version"; requestId: string; file: string; commit: string }
+  | { type: "profile_restore_version"; requestId: string; file: string; commit: string }
+  | { type: "profile_export"; requestId: string }
+  /**
+   * Move an agent's memory entry into the profile: the user's own entry (no
+   * confirmation); the memory entry is archived. `agentId` may be a tab or instance.
+   */
+  | {
+      type: "memory_to_profile"; requestId: string; agentId: string; id: string; revision: number;
+      kind: ProfileKind; visibility: ProfileVisibility;
+    };
+
+export const PROFILE_REQUEST_TYPES = [
+  "profile_get", "profile_set_basics", "profile_edit_entry", "profile_delete_entry", "profile_accept", "profile_merge",
+  "profile_reject", "profile_history", "profile_read_version", "profile_restore_version", "profile_export", "memory_to_profile",
+] as const satisfies readonly ProfileRequest["type"][];
+
+/** What the memory panel shows of an agent's memory. */
+export interface MemoryOverview {
+  enabled: boolean;
+  entries: MemoryEntry[];
+  broken: BrokenEntry[];
+  summaries: SessionSummary[];
+  /** How many active entries the agent's system prompt shows now (within its budget). */
+  shown: number;
+  /** Versions are kept (git is installed). */
+  versions: boolean;
+}
 
 export const SESSION_REQUEST_TYPES = [
   "list_sessions", "search_sessions", "open_session", "rename_session", "delete_session",
@@ -707,6 +857,10 @@ export type ServerMessage =
   | { type: "knowledge"; bases: KnowledgeSummary[]; identity: string | null; versions: boolean }
   /** Files changed in a knowledge base, so open knowledge pages refresh. */
   | { type: "knowledge_changed"; knowledgeId: string; paths: string[] }
+  /** An agent's memory changed (by the agent, the user or a dream), so open memory panels refresh. */
+  | { type: "memory_changed"; agentId: string }
+  /** The user profile changed (an edit, a proposal): on connect and after every change. */
+  | { type: "user_profile"; summary: UserProfileSummary }
   /** Every group's summary, sent on connect and whenever one changes. */
   | { type: "groups"; groups: GroupSummary[] }
   /** Every scheduled task's summary, sent on connect and whenever one changes. */

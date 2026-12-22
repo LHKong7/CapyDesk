@@ -10,7 +10,7 @@ import { WebSocketServer } from "ws";
 import { isDesktopId } from "../desktop/config";
 import { keepAlive } from "../desktop/heartbeat";
 import { isAllowedOrigin } from "../desktop/origin";
-import { isAgentId } from "./agent-config";
+import { isAgentId, parseTabInstanceId } from "./agent-config";
 import type { AgentHub } from "./registry";
 import {
   AGENT_WEBSOCKET_PATH,
@@ -23,9 +23,12 @@ import {
   type ServerMessage,
   type WorkspaceRequest,
 } from "./protocol";
+import { CLIP_LIMITS, isAudio } from "./audio";
 import { VOICE_LANGUAGES, type VoiceLanguage } from "./voice";
 import { isWorkspaceId } from "../workspace/workspace-config";
 import { isKnowledgeId, KNOWLEDGE_LIMITS } from "../knowledge/knowledge-config";
+import { isMemoryId, MEMORY_STATUSES, type MemoryStatus } from "../memory/memory-config";
+import { isProfileEntryId, isProposalId, PROFILE_KINDS, PROFILE_VISIBILITIES, type ProfileKind, type ProfileVisibility } from "../profile/profile-config";
 import { GROUP_LIMITS, isGroupId, isInstanceId } from "../group/group-config";
 import { isDay } from "../usage/usage-config";
 import { isBoardCardId } from "../tasks/board-types";
@@ -91,6 +94,136 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case "cancel_agent_test":
       return isId(data.agentId) ? { type: "cancel_agent_test", agentId: data.agentId } : null;
+    case "open_tab": {
+      if (!isRequestId(data.requestId) || !isId(data.agentId)) return null;
+      const base = { type: "open_tab", requestId: data.requestId as string, agentId: data.agentId } as const;
+      if (data.sessionId === undefined) return base;
+      return typeof data.sessionId === "string" && /^[0-9a-f-]{36}$/.test(data.sessionId) ? { ...base, sessionId: data.sessionId } : null;
+    }
+    case "close_tab":
+      return isRequestId(data.requestId) && typeof data.instanceId === "string" && parseTabInstanceId(data.instanceId)
+        ? { type: "close_tab", requestId: data.requestId as string, instanceId: data.instanceId }
+        : null;
+    case "memory_list":
+    case "memory_edit":
+    case "memory_set_status":
+    case "memory_pin":
+    case "memory_delete":
+    case "memory_undo":
+    case "memory_history":
+    case "memory_read_version":
+    case "memory_restore_version":
+    case "memory_export":
+    case "memory_clear": {
+      if (!isRequestId(data.requestId) || !isTarget(data.agentId)) return null;
+      const base = { requestId: data.requestId as string, agentId: data.agentId };
+      const id = isMemoryId(data.id) ? data.id : null;
+      const commit = typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit) ? data.commit : null;
+      const revision = Number.isInteger(data.revision) && (data.revision as number) > 0 ? (data.revision as number) : undefined;
+      switch (data.type) {
+        case "memory_list":
+        case "memory_export":
+        case "memory_clear":
+          return { type: data.type, ...base };
+        case "memory_edit":
+          // The entry's fields are checked by the registry (checkEntryInput).
+          if (!isObject(data.entry) || (data.id !== undefined && !id)) return null;
+          return { type: "memory_edit", ...base, entry: data.entry as never, ...(id ? { id } : {}), ...(revision ? { revision } : {}) };
+        case "memory_set_status":
+          return id && MEMORY_STATUSES.includes(data.status as MemoryStatus)
+            ? { type: "memory_set_status", ...base, id, status: data.status as MemoryStatus, ...(revision ? { revision } : {}) }
+            : null;
+        case "memory_pin":
+          return id && typeof data.pinned === "boolean" ? { type: "memory_pin", ...base, id, pinned: data.pinned } : null;
+        case "memory_delete":
+          return id ? { type: "memory_delete", ...base, id } : null;
+        case "memory_undo":
+          return id && commit && revision ? { type: "memory_undo", ...base, id, commit, revision } : null;
+        case "memory_history":
+          return data.id === undefined ? { type: "memory_history", ...base } : id ? { type: "memory_history", ...base, id } : null;
+        default:
+          return id && commit ? { type: data.type, ...base, id, commit } : null;
+      }
+    }
+    case "dream_list":
+    case "dream_now":
+    case "dream_stop":
+    case "dream_undo":
+    case "dream_seen": {
+      if (!isRequestId(data.requestId) || !isTarget(data.agentId)) return null;
+      const base = { requestId: data.requestId as string, agentId: data.agentId };
+      const reportId = typeof data.reportId === "string" && /^\d{4}-\d{2}-\d{2}-\d{1,3}$/.test(data.reportId) ? data.reportId : null;
+      switch (data.type) {
+        case "dream_undo": {
+          if (!reportId) return null;
+          if (data.ids === undefined) return { type: "dream_undo", ...base, reportId };
+          return Array.isArray(data.ids) && data.ids.length <= 200 && data.ids.every(isMemoryId)
+            ? { type: "dream_undo", ...base, reportId, ids: data.ids as string[] }
+            : null;
+        }
+        case "dream_seen":
+          return reportId ? { type: "dream_seen", ...base, reportId } : null;
+        default:
+          return { type: data.type, ...base };
+      }
+    }
+    case "profile_get":
+    case "profile_set_basics":
+    case "profile_edit_entry":
+    case "profile_delete_entry":
+    case "profile_accept":
+    case "profile_merge":
+    case "profile_reject":
+    case "profile_history":
+    case "profile_read_version":
+    case "profile_restore_version":
+    case "profile_export":
+    case "memory_to_profile": {
+      if (!isRequestId(data.requestId)) return null;
+      const base = { requestId: data.requestId as string };
+      const id = isProfileEntryId(data.id) ? data.id : null;
+      const proposal = isProposalId(data.proposal) ? data.proposal : null;
+      const revision = Number.isInteger(data.revision) && (data.revision as number) >= 0 ? (data.revision as number) : undefined;
+      const commit = typeof data.commit === "string" && /^[0-9a-f]{7,64}$/.test(data.commit) ? data.commit : null;
+      const file = typeof data.file === "string" && /^(profile\.json|entries\/p-[a-z0-9]{6}\.md)$/.test(data.file) ? data.file : null;
+      // The fields of entries and basics are checked by the registry (checkProfileEntryInput, checkBasics).
+      const entry = isObject(data.entry) ? (data.entry as never) : null;
+      switch (data.type) {
+        case "profile_get":
+        case "profile_export":
+          return { type: data.type, ...base };
+        case "profile_set_basics":
+          return isObject(data.basics) && revision !== undefined ? { type: "profile_set_basics", ...base, basics: data.basics as never, revision } : null;
+        case "profile_edit_entry":
+          if (!entry || (data.id !== undefined && !id)) return null;
+          return { type: "profile_edit_entry", ...base, entry, ...(id ? { id } : {}), ...(revision !== undefined ? { revision } : {}) };
+        case "profile_delete_entry":
+          return id ? { type: "profile_delete_entry", ...base, id, ...(revision !== undefined ? { revision } : {}) } : null;
+        case "profile_accept":
+          return proposal && entry ? { type: "profile_accept", ...base, proposal, entry, ...(revision !== undefined ? { revision } : {}) } : null;
+        case "profile_merge":
+          return proposal && entry && isProfileEntryId(data.into) && revision !== undefined
+            ? { type: "profile_merge", ...base, proposal, into: data.into, entry, revision }
+            : null;
+        case "profile_reject":
+          return proposal ? { type: "profile_reject", ...base, proposal } : null;
+        case "profile_history":
+          return data.file === undefined ? { type: "profile_history", ...base } : file ? { type: "profile_history", ...base, file } : null;
+        case "profile_read_version":
+        case "profile_restore_version":
+          return file && commit ? { type: data.type, ...base, file, commit } : null;
+        case "memory_to_profile":
+          return isTarget(data.agentId) && isMemoryId(data.id) && revision !== undefined
+            && PROFILE_KINDS.includes(data.kind as ProfileKind) && PROFILE_VISIBILITIES.includes(data.visibility as ProfileVisibility)
+            ? {
+              type: "memory_to_profile", ...base, agentId: data.agentId, id: data.id, revision,
+              kind: data.kind as ProfileKind, visibility: data.visibility as ProfileVisibility,
+            }
+            : null;
+        default:
+          return null;
+      }
+    }
     case "list_sessions":
     case "search_sessions":
     case "open_session":
@@ -378,6 +511,14 @@ function validImages(images: unknown): boolean {
     && /^image\/(png|jpeg|gif|webp)$/.test(image.mimeType));
 }
 
+/** A voice message's recordings: base64 WAV, within one message's limits. */
+function validAudio(audio: unknown): boolean {
+  if (audio === undefined) return true;
+  if (!Array.isArray(audio) || audio.length > CLIP_LIMITS.count) return false;
+  if (!audio.every((clip) => isAudio(clip) && clip.mimeType === "audio/wav" && typeof clip.data === "string" && clip.data.startsWith("UklGR") && /^[A-Za-z0-9+/]+={0,2}$/.test(clip.data))) return false;
+  return audio.reduce((sum, clip) => sum + clip.data.length, 0) <= CLIP_LIMITS.base64;
+}
+
 /** Workspace requests: field types only; the workspace manager checks names, paths and ids. */
 function parseWorkspaceRequest(data: Record<string, unknown>): WorkspaceRequest | null {
   if (!isRequestId(data.requestId)) return null;
@@ -530,7 +671,7 @@ function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
     case "prompt":
       if (!str(data.text)) return null;
       if (data.behavior !== undefined && data.behavior !== "steer" && data.behavior !== "followUp") return null;
-      if (!validImages(data.images)) return null;
+      if (!validImages(data.images) || !validAudio(data.audio)) return null;
       return data as AgentCommand;
     case "abort":
     case "restart":
@@ -547,6 +688,7 @@ function parseAgentCommand(data: Record<string, unknown>): AgentCommand | null {
       const config = data.config as Record<string, unknown>;
       if (![config.provider, config.baseUrl, config.api, config.modelId, config.key].every(str)) return null;
       if (typeof config.supportsImages !== "boolean" || typeof config.noAuth !== "boolean") return null;
+      if (config.supportsAudio !== undefined && typeof config.supportsAudio !== "boolean") return null;
       if (typeof config.contextWindow !== "number" || typeof config.maxTokens !== "number") return null;
       return data as AgentCommand;
     }

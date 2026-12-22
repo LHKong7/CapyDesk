@@ -38,7 +38,7 @@ export interface ModelInfo {
 
 export interface ModelGateway {
   getModel(provider: string, id: string): Promise<ModelInfo>;
-  listModels(available: boolean): Promise<{ provider: string; id: string; input: string[] }[]>;
+  listModels(available: boolean): Promise<{ provider: string; id: string; input: string[]; audio?: boolean }[]>;
   stream(model: Model<Api>, context: Context, options: LlmOptions, signal: AbortSignal): LlmStream;
   /** Other gateway requests (mcp.*). */
   request<T = unknown>(record: Json & { type: string }): Promise<T>;
@@ -145,6 +145,8 @@ export const GATEWAY_LOST = gatewayUnavailable("connection lost");
 
 /** The model gateway over its Unix socket. Reconnects on the next request after the gateway restarts. */
 export class SocketGateway implements ModelGateway {
+  /** The provider turned the recordings in a request down; it was answered without them. */
+  onAudioRefused?: (model: { provider: string; id: string }) => void;
   private socket: net.Socket | null = null;
   private connecting: Promise<JsonlRequester> | null = null;
   private requester: JsonlRequester | null = null;
@@ -207,7 +209,7 @@ export class SocketGateway implements ModelGateway {
   }
 
   async listModels(available: boolean) {
-    const { models } = await this.request<{ models: { provider: string; id: string; input: string[] }[] }>({ type: "models.list", available });
+    const { models } = await this.request<{ models: { provider: string; id: string; input: string[]; audio?: boolean }[] }>({ type: "models.list", available });
     return models;
   }
 
@@ -231,6 +233,7 @@ export class SocketGateway implements ModelGateway {
           onEvent: (record) => {
             requestId ??= String(record.id);
             if (record.type === "llm.event") queue.push(record.event as LlmEvent);
+            else if (record.type === "llm.notice" && record.notice === "audio_refused") this.onAudioRefused?.({ provider: model.provider, id: model.id });
           },
         },
       ).then((message) => queue.end(message), (error: Error) => {

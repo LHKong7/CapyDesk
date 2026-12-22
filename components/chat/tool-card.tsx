@@ -2,6 +2,10 @@
 
 import {
   AppWindow,
+  Archive,
+  BookOpenText,
+  Brain,
+  Calculator,
   Camera,
   Check,
   ChevronRight,
@@ -11,23 +15,31 @@ import {
   FilePlus,
   FileSpreadsheet,
   FileText,
-  BookOpenText,
-  Calculator,
   FolderOpen,
+  GitBranchPlus,
+  GitMerge,
   Globe,
-  Library,
+  History,
   Hourglass,
   Keyboard,
+  Library,
+  Lightbulb,
   Loader2,
+  MessageSquareShare,
   MousePointer2,
   MousePointerClick,
   Move,
   MoveVertical,
   PanelsTopLeft,
+  Rows3,
   ScanText,
+  ScrollText,
   Search,
   SquareTerminal,
   TextCursorInput,
+  Undo2,
+  UserPen,
+  UserRound,
   Wrench,
   X,
   type LucideIcon,
@@ -72,7 +84,90 @@ const ICONS: Record<string, LucideIcon> = {
   knowledge_search: Search,
   knowledge_read: BookOpenText,
   knowledge_compute: Calculator,
+  sessions_list: Rows3,
+  session_send: MessageSquareShare,
+  session_spawn: GitBranchPlus,
+  session_wait: GitMerge,
+  memory_save: Brain,
+  memory_forget: Archive,
+  memory_search: Search,
+  session_search: History,
+  session_read: ScrollText,
+  user_profile_read: UserRound,
+  user_profile_propose: UserPen,
+  dream_suggest: Lightbulb,
 };
+
+/**
+ * Undoes one change to the agent's memory (memory_save's result names the
+ * entry, the version and the revision it made). Given by the page for the
+ * agent in the chat; without it no undo is offered.
+ */
+export const MemoryUndoContext = createContext<((change: { id: string; commit: string; revision: number }) => Promise<void>) | null>(null);
+
+/** "撤销" on a memory_save card: the entry goes back to how it was (or away, if this created it). */
+function MemoryUndo({ details }: { details: unknown }) {
+  const undo = useContext(MemoryUndoContext);
+  const [state, setState] = useState<"idle" | "working" | "done" | string>("idle");
+  const change = details as { id?: unknown; commit?: unknown; revision?: unknown; created?: unknown } | undefined;
+  if (!undo || typeof change?.id !== "string" || typeof change.commit !== "string" || typeof change.revision !== "number") return null;
+  if (state === "done") return <span className="shrink-0 px-2 text-[11px] text-zinc-500">已撤销</span>;
+  const failed = state !== "idle" && state !== "working";
+  return (
+    <button
+      type="button"
+      disabled={state === "working"}
+      title={failed ? state : change.created ? "撤销：删掉这条记忆" : "撤销：这条记忆恢复成修改前的样子"}
+      onClick={() => {
+        setState("working");
+        undo({ id: change.id as string, commit: change.commit as string, revision: change.revision as number })
+          .then(() => setState("done"), (error: Error) => setState(error.message || "撤销失败"));
+      }}
+      className={`mr-2 flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-white/10 ${failed ? "text-red-300" : "text-zinc-400 hover:text-white"}`}
+    >
+      {state === "working" ? <Loader2 className="size-3 animate-spin" /> : <Undo2 className="size-3" />}
+      {failed ? "撤销失败" : "撤销"}
+    </button>
+  );
+}
+
+/** Opens a sub-session's tab (by its instance id). Given by the page for the agent in the chat. */
+export const OpenTabContext = createContext<((id: string) => void) | null>(null);
+
+const SUB_STATUS: Record<string, string> = { done: "完成", stopped: "停下了", error: "出错", working: "仍在工作", closed: "已关闭" };
+
+/** Links to the sub-sessions a session_spawn or session_wait card names (its details). */
+function SubSessionLinks({ name, details }: { name: string; details: unknown }) {
+  const open = useContext(OpenTabContext);
+  if (!open || !details || typeof details !== "object") return null;
+  const items: { id: string; text: string }[] = [];
+  if (name === "session_spawn") {
+    const spawned = details as { id?: unknown; title?: unknown };
+    if (typeof spawned.id === "string") items.push({ id: spawned.id, text: `查看子会话「${String(spawned.title ?? "")}」` });
+  } else {
+    for (const result of ((details as { results?: unknown }).results ?? []) as { id?: unknown; title?: unknown; status?: unknown }[]) {
+      if (typeof result?.id === "string" && result.status !== "closed") {
+        items.push({ id: result.id, text: `「${String(result.title ?? "")}」${SUB_STATUS[String(result.status)] ?? ""}` });
+      }
+    }
+  }
+  if (!items.length) return null;
+  return (
+    <div className="flex shrink-0 items-center gap-1 pr-2">
+      {items.slice(0, 3).map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          onClick={() => open(item.id)}
+          title="打开它的标签页"
+          className="max-w-40 truncate rounded px-1.5 py-0.5 text-[11px] text-teal-300 hover:bg-white/10 hover:text-teal-200"
+        >
+          {item.text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** A knowledge_compute result's value and whether the server attested it (its details). */
 function ComputedValue({ details }: { details: unknown }) {
@@ -165,10 +260,11 @@ export function ToolCard({
         status === "error" ? "border-red-500/30 bg-red-500/5" : "border-white/10 bg-white/[0.03]"
       }`}
     >
+      <div className="flex items-center hover:bg-white/[0.04]">
       <button
         type="button"
         onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-white/[0.04]"
+        className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left"
       >
         <ChevronRight
           className={`size-3.5 shrink-0 text-zinc-500 transition-transform ${open ? "rotate-90" : ""}`}
@@ -185,6 +281,11 @@ export function ToolCard({
         {duration && <span className="shrink-0 text-xs text-zinc-500">{duration}</span>}
         <StatusIcon status={status} />
       </button>
+      {call.name === "memory_save" && status === "done" && <MemoryUndo details={result?.details ?? run?.result?.details} />}
+      {(call.name === "session_spawn" || call.name === "session_wait") && status === "done" && (
+        <SubSessionLinks name={call.name} details={result?.details ?? run?.result?.details} />
+      )}
+      </div>
 
       {open && (
         <div className="space-y-2 border-t border-white/10 px-3 py-2">

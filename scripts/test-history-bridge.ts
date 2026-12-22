@@ -234,3 +234,19 @@ test("ensureStarted waits for in-flight initialization even after the child is a
   await pending;
   assert.equal(resolved, true);
 });
+
+test("a model whose provider refuses a recording stops being offered recordings", async (t) => {
+  const { internal, directory } = await setup(t);
+  const file = await sessionFile(directory, "voice");
+  const agent = fakePi(async (command) => {
+    if (command.type === "get_state") return { sessionFile: file, sessionId: "voice", model: { provider: "p", id: "omni", input: ["text"], audio: true } };
+    if (command.type === "get_available_models") return { models: [{ provider: "p", id: "omni", input: ["text"], audio: true }, { provider: "p", id: "other", input: ["text", "image"], audio: true }] };
+    return { entries: [], leafId: "voice-tail" };
+  });
+  internal.agentProcess = agent;
+  await internal.refreshFromAgent(agent);
+  assert.deepEqual(internal.meta.models.map((model) => model.audio), [true, true]);
+  internal.onAgentEvent({ type: "audio_refused", provider: "p", id: "omni" });
+  assert.deepEqual(internal.meta.models.map((model) => model.audio), [false, true]);
+  assert.equal(internal.meta.model?.audio, false);
+});

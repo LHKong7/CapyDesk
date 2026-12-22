@@ -1,7 +1,7 @@
 "use client";
 
 import type RFB from "@novnc/novnc";
-import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref, type RefObject } from "react";
 
 export type ViewerState =
   | { kind: "connecting" }
@@ -14,7 +14,39 @@ export interface VncViewerHandle {
   sendCtrlAltDel(): void;
   sendPassword(password: string): void;
   pasteText(text: string): void;
+  /** Type text on the desktop's keyboard, for devices without one. */
+  typeText(text: string): void;
+  pressKey(key: VncKey): void;
   focus(): void;
+}
+
+/** X11 keysyms of the keys offered next to the text field (X11/keysymdef.h). */
+const KEYSYMS = {
+  Escape: 0xff1b,
+  Tab: 0xff09,
+  Backspace: 0xff08,
+  Enter: 0xff0d,
+  ArrowLeft: 0xff51,
+  ArrowUp: 0xff52,
+  ArrowRight: 0xff53,
+  ArrowDown: 0xff54,
+} as const;
+export type VncKey = keyof typeof KEYSYMS;
+
+/** The keysym of a character: Latin-1 is its own, the rest of Unicode is offset. */
+function keysymOf(char: string): number {
+  if (char === "\n") return KEYSYMS.Enter;
+  if (char === "\t") return KEYSYMS.Tab;
+  const code = char.codePointAt(0)!;
+  return code <= 0xff ? code : 0x01000000 + code;
+}
+
+/** Fit the desktop to the pane, or show it 1:1: with scrollbars, or by touch by dragging it (a tap still clicks). */
+function applyScale(rfb: RFB, scale: "fit" | "actual") {
+  const drag = scale === "actual" && window.matchMedia("(pointer: coarse)").matches;
+  rfb.scaleViewport = scale === "fit";
+  rfb.clipViewport = drag;
+  rfb.dragViewport = drag;
 }
 
 interface VncViewerProps {
@@ -22,7 +54,7 @@ interface VncViewerProps {
   path: string;
   /** Change this value to force a fresh connection. */
   connectKey: number;
-  /** "fit" scales the desktop to the window; "actual" shows it 1:1 with scrollbars. */
+  /** "fit" scales the desktop to the window; "actual" shows it 1:1. */
   scale: "fit" | "actual";
   viewOnly: boolean;
   ref?: Ref<VncViewerHandle>;
@@ -30,38 +62,45 @@ interface VncViewerProps {
   onClipboard?(text: string): void;
 }
 
-/** How long the page may stay hidden before the connection closes (it opens again when the page is shown). */
+/** How long the desktop may stay out of sight before the connection closes (it opens again when it is shown). */
 const HIDDEN_DISCONNECT_MS = 60_000;
 
 /**
- * True once the page has been hidden (a background tab, a minimized window)
- * for HIDDEN_DISCONNECT_MS: nobody sees the desktop, so neither x11vnc nor
- * the browser need to keep encoding and decoding its frames.
+ * False once the desktop has been out of sight for HIDDEN_DISCONNECT_MS (a
+ * background tab, a minimized window, another view on a phone), and before
+ * it is first shown: nobody sees it, so neither x11vnc nor the browser need
+ * to keep encoding and decoding its frames, nor a phone to download them.
  */
-function useLongHidden(): boolean {
-  const [hidden, setHidden] = useState(false);
+function useInSight(container: RefObject<HTMLElement | null>): boolean {
+  const [inSight, setInSight] = useState(false);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let shown = false;
     const update = () => {
       clearTimeout(timer);
-      if (document.visibilityState === "hidden") timer = setTimeout(() => setHidden(true), HIDDEN_DISCONNECT_MS);
-      else setHidden(false);
+      if (shown && document.visibilityState !== "hidden") setInSight(true);
+      else timer = setTimeout(() => setInSight(false), HIDDEN_DISCONNECT_MS);
     };
-    update();
+    const observer = new IntersectionObserver((entries) => {
+      shown = entries.at(-1)!.isIntersecting;
+      update();
+    });
+    observer.observe(container.current!);
     document.addEventListener("visibilitychange", update);
     return () => {
       clearTimeout(timer);
+      observer.disconnect();
       document.removeEventListener("visibilitychange", update);
     };
-  }, []);
-  return hidden;
+  }, [container]);
+  return inSight;
 }
 
 /**
  * Renders a VNC session into a canvas using noVNC. The RFB client is created
  * on mount (noVNC is browser-only, so it is imported lazily) and torn down on
- * unmount or when `connectKey` changes; while the page is hidden for long,
- * it is closed, and a new one connects when the page is shown again.
+ * unmount or when `connectKey` changes; while the desktop is out of sight for
+ * long, it is closed, and a new one connects when it is shown again.
  */
 export function VncViewer({
   path,
@@ -74,7 +113,7 @@ export function VncViewer({
 }: VncViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<RFB | null>(null);
-  const paused = useLongHidden();
+  const inSight = useInSight(containerRef);
 
   const emitState = useEffectEvent((state: ViewerState) => onStateChange(state));
   const emitClipboard = useEffectEvent((text: string) => onClipboard?.(text));
@@ -86,6 +125,10 @@ export function VncViewer({
       sendCtrlAltDel: () => rfbRef.current?.sendCtrlAltDel(),
       sendPassword: (password) => rfbRef.current?.sendCredentials({ password }),
       pasteText: (text) => rfbRef.current?.clipboardPasteFrom(text),
+      typeText: (text) => {
+        for (const char of text) rfbRef.current?.sendKey(keysymOf(char), null);
+      },
+      pressKey: (key) => rfbRef.current?.sendKey(KEYSYMS[key], key),
       focus: () => rfbRef.current?.focus({ preventScroll: true }),
     }),
     [],
@@ -93,7 +136,7 @@ export function VncViewer({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || paused) return;
+    if (!container || !inSight) return;
 
     let cancelled = false;
     let rfb: RFB | null = null;
@@ -109,8 +152,7 @@ export function VncViewer({
         rfbRef.current = rfb;
 
         const settings = initialSettings();
-        rfb.scaleViewport = settings.scale === "fit";
-        rfb.clipViewport = false;
+        applyScale(rfb, settings.scale);
         rfb.viewOnly = settings.viewOnly;
         rfb.background = "transparent";
         rfb.qualityLevel = 6;
@@ -161,11 +203,11 @@ export function VncViewer({
       rfbRef.current = null;
       rfb?.disconnect();
     };
-  }, [path, connectKey, paused]);
+  }, [path, connectKey, inSight]);
 
   // Apply display settings to the live connection without reconnecting.
   useEffect(() => {
-    if (rfbRef.current) rfbRef.current.scaleViewport = scale === "fit";
+    if (rfbRef.current) applyScale(rfbRef.current, scale);
   }, [scale]);
   useEffect(() => {
     if (rfbRef.current) rfbRef.current.viewOnly = viewOnly;

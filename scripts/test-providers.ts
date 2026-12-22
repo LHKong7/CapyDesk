@@ -91,6 +91,22 @@ test("both built-in MiniMax catalogs offer M4 alongside the existing chat models
   }
 });
 
+test("whether a custom model hears: the user's word is kept in models.json, else judged by its name", async () => {
+  saveCustomProvider(input(), stateDir);
+  saveCustomProvider(input({ modelId: "qwen3-omni-flash", key: "" }), stateDir);
+  saveCustomProvider(input({ modelId: "my-ears", supportsAudio: true, key: "" }), stateDir);
+  saveCustomProvider(input({ modelId: "gemini-2.5-pro", supportsAudio: false, key: "" }), stateDir);
+  // An API that carries no audio can't be told to.
+  saveCustomProvider(input({ provider: "claude-like", api: "anthropic-messages", modelId: "m", supportsAudio: true }), stateDir);
+  const hears = new Map(readCustomProviders(stateDir).map((model) => [model.modelId, model.supportsAudio]));
+  assert.deepEqual([...hears].sort(), [["gemini-2.5-pro", false], ["m", false], ["my-ears", true], ["qwen3-omni-flash", true], ["vision-test", false]]);
+  const runtime = await loadRuntime();
+  assert.equal(runtime.getError(), undefined, "pi accepts the extra field");
+  assert.equal((await runtime.getAvailable("test-gateway")).length, 4);
+  saveCustomProvider(input({ modelId: "my-ears", supportsAudio: false, key: "" }), stateDir);
+  assert.equal(readCustomProviders(stateDir).find((model) => model.modelId === "my-ears")?.supportsAudio, false);
+});
+
 test("adding and updating custom models preserves other models and providers", async () => {
   saveCustomProvider(input(), stateDir);
   saveCustomProvider(input({ modelId: "text-test", supportsImages: false, key: "" }), stateDir);
@@ -292,6 +308,7 @@ test("the WebSocket parser rejects malformed custom-provider payloads", () => {
     { ...input(), key: undefined },
     { ...input(), provider: 123 },
     { ...input(), supportsImages: "true" },
+    { ...input(), supportsAudio: "yes" },
     { ...input(), noAuth: null },
     { ...input(), contextWindow: "32768" },
     { ...input(), maxTokens: null },

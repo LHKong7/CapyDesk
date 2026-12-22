@@ -42,7 +42,7 @@ import {
   type ParsedMarkdown,
 } from "../../lib/knowledge/okf";
 import { validateBundle } from "../../lib/knowledge/validate";
-import { isWithin, realpathDeep, resolveToolPath } from "../../lib/workspace/paths";
+import { isWithin, realpathDeep, toolTarget } from "../../lib/workspace/paths";
 import { applyEditsToNormalizedContent, normalizeToLF, splitBom, type EditInput } from "../tools/edit-diff";
 import { selectTools } from "../tools/select";
 import type { ToolDef, ToolResult } from "../tools/types";
@@ -275,7 +275,7 @@ export function knowledgeModule(context: ModuleContext): CapySparkModule | null 
     }
     return null;
   };
-  const target = (value: unknown) => (typeof value === "string" && value ? realpathDeep(resolveToolPath(value, context.config.cwd)) : null);
+  const target = (tool: string, value: unknown) => (typeof value === "string" && value ? realpathDeep(toolTarget(tool, value, context.config.cwd)) : null);
   const mtime = (file: string) => {
     try {
       return fs.statSync(file).mtimeMs;
@@ -341,7 +341,7 @@ export function knowledgeModule(context: ModuleContext): CapySparkModule | null 
     },
     async beforeToolCall(call) {
       if (!WRITING_TOOLS.has(call.tool.name)) return undefined;
-      const file = target(call.args.path);
+      const file = target(call.tool.name, call.args.path);
       const found = file ? locate(file) : null;
       // Not a knowledge base, or one it only reads (the boundary refuses the write).
       if (!file || !found || found.mount.base.access !== "write") return undefined;
@@ -354,7 +354,7 @@ export function knowledgeModule(context: ModuleContext): CapySparkModule | null 
       // Reads of knowledge base files: what "read it first" checks.
       if (!isError && (call.tool.name === "read" || call.tool.name === "knowledge_read")) {
         let file: string | null = null;
-        if (call.tool.name === "read") file = target(call.args.path);
+        if (call.tool.name === "read") file = target(call.tool.name, call.args.path);
         else {
           const details = result.details as { kb?: string; concept?: string } | undefined;
           const mount = mounts.find((item) => item.base.id === details?.kb);

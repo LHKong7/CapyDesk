@@ -407,6 +407,72 @@ test("tool names follow pi's rules; exposure decides what the model is given (co
   await module.dispose!();
 });
 
+test("a tool whose parameter names providers reject is never declared, and the user is told once", async () => {
+  const base = dir("undeclarable");
+  const bad = { type: "object", properties: { "用户 名": { type: "string" } } };
+  const { module, notices } = harness(base, { servers: [stdioServer("direct", { exposure: "direct" }), stdioServer("lazy")], errors: [], logPath: path.join(base, "mcp.log") }, {
+    createTransport: fakeTransports({
+      direct: { tools: [{ name: "good" }, { name: "bad", inputSchema: bad }] },
+      lazy: { tools: [{ name: "find_user", description: "Find a user by name", inputSchema: bad }] },
+    }),
+  });
+  await module.beforeRun!();
+  assert.deepEqual(names(module.tools!()), ["mcp__direct__good", TOOL_SEARCH_TOOL]);
+  assert.match(notices.join("\n"), /direct 的工具 bad 用不了/);
+  const found = await find(module, TOOL_SEARCH_TOOL).execute("call-1", { query: "find user" }, toolContext(base));
+  assert.equal(text(found), "No matching tools found.");
+  assert.equal(notices.filter((notice) => notice.includes("用不了")).length, 2, "once per server");
+  await module.dispose!();
+});
+
+test("a stdio server that only speaks MCP 2026-07-28 is started again with it, and its tool changes are followed", async () => {
+  const base = dir("stateless");
+  const tools = [{ name: "first", inputSchema: { type: "object" } }];
+  let starts = 0;
+  let announce = () => {};
+  const { module } = harness(base, { servers: [stdioServer("modern", { exposure: "direct" })], errors: [], logPath: path.join(base, "mcp.log") }, {
+    createTransport: async () => {
+      const { createInMemoryTransportPair } = await import("@earendil-works/pi-mcp/testing");
+      const { client, server: end } = createInMemoryTransportPair();
+      const start = ++starts;
+      let refused = false;
+      await end.start();
+      end.onMessage((message) => {
+        const request = message as { id?: string | number; method?: string };
+        if (request.id === undefined || !request.method) return;
+        const send = (body: Record<string, unknown>) => void end.send({ jsonrpc: "2.0", ...body } as never);
+        const respond = (result: Record<string, unknown>) => send({ id: request.id, result: { resultType: "complete", ...result } });
+        // The first process refuses everything once it was sent `initialize`, as rmcp servers do.
+        if (request.method === "initialize") refused = true;
+        if (refused || (start === 1 && request.method === "server/discover")) {
+          return send({ id: request.id, error: { code: -32600, message: "initialize is not supported" } });
+        }
+        if (request.method === "server/discover") {
+          return respond({ supportedVersions: ["2026-07-28"], capabilities: { tools: { listChanged: true } }, serverInfo: { name: "modern", version: "1" } });
+        }
+        if (request.method === "tools/list") return respond({ tools: [...tools], ttlMs: 0, cacheScope: "private" });
+        if (request.method === "subscriptions/listen") {
+          const meta = { "io.modelcontextprotocol/subscriptionId": request.id };
+          send({ method: "notifications/subscriptions/acknowledged", params: { notifications: { toolsListChanged: true }, _meta: meta } });
+          announce = () => send({ method: "notifications/tools/list_changed", params: { _meta: meta } });
+          return;
+        }
+        send({ id: request.id, error: { code: -32601, message: "Method not found" } });
+      });
+      return client;
+    },
+  });
+  await module.beforeRun!();
+  assert.equal(starts, 2);
+  assert.deepEqual(names(module.tools!()), ["mcp__modern__first"]);
+  tools.push({ name: "second", inputSchema: { type: "object" } });
+  await until(() => {
+    announce();
+    return names(module.tools!()).includes("mcp__modern__second");
+  }, "the changed tools");
+  await module.dispose!();
+});
+
 test("tool_search starts deferred servers, ranks with BM25 and declares the matches from then on", async () => {
   const base = dir("search");
   const connects: string[] = [];

@@ -7,7 +7,7 @@
 import { open } from "node:fs/promises";
 
 import { REVIEW_ENTRY_TYPE } from "../agent/approval-shared";
-import { splitAttachments } from "../agent/attachments";
+import { saidText, splitAttachments } from "../agent/attachments";
 import type { ChatMessage } from "../agent/protocol";
 import { titleOf } from "../agent/session-list";
 import { describeTool } from "../agent/tool-meta";
@@ -350,14 +350,14 @@ export async function buildRunReport(file: string, selector: RunSelector, option
   const finalAnswer = answer as string | null;
   const last = steps[steps.length - 1];
   if (last?.kind === "text" && finalAnswer?.endsWith(last.text)) steps.pop();
-  const { text: promptText, paths: attachments } = splitAttachments(prompt);
+  const { paths: attachments } = splitAttachments(prompt);
 
   return {
     agent: options.agent,
     sessionId,
     startEntryId: path[range[0]].id,
     title: titleOf(prompt) || "（没有文字的消息）",
-    prompt: promptText,
+    prompt: saidText(prompt),
     attachments,
     startedAt,
     endedAt,
@@ -382,4 +382,86 @@ export function urlProjector(project: (message: ChatMessage) => ChatMessage) {
       return null;
     }
   };
+}
+
+/** A tool result line longer than this (screenshots) isn't read for a conversation's text. */
+const TEXT_LINE_BYTES = 256 * 1024;
+
+/** One run of a conversation as text: who said what, and one line per tool step. */
+export interface ConversationTurn {
+  at?: number;
+  lines: string[];
+}
+
+export interface ConversationText {
+  sessionId: string;
+  turns: ConversationTurn[];
+  /** The branch's last entry (what a dream records as reviewed). */
+  lastId?: string;
+  /** `after` is no longer on the branch (the conversation went another way): all of it is here. */
+  restarted?: boolean;
+}
+
+/**
+ * A whole conversation as text (session_read, docs/multi-session-memory-design.md):
+ * the active branch's runs, each with the user's and the agent's words, the
+ * messages that came in along the way, and a line per tool call (no
+ * screenshots, results left out). A compaction shows its summary.
+ */
+export async function conversationTurns(file: string, options: { after?: string } = {}): Promise<ConversationText> {
+  const { sessionId, path } = await activeBranch(file);
+  const starts = runStarts(path);
+  if (!starts.length || starts[0] > 0) starts.unshift(0);
+  // Only what came after an entry (a dream's `dreamed_through`); all of it when the entry is no longer on the branch.
+  const afterIndex = options.after ? path.findIndex((entry) => entry.id === options.after) : -1;
+  const restarted = Boolean(options.after) && afterIndex === -1;
+  const wanted = path.filter((entry, index) => index > afterIndex && !(entry.role === "toolResult" && entry.length > TEXT_LINE_BYTES));
+  const entries = new Map((await readEntries(file, wanted)).map((entry) => [String(entry.id), entry]));
+  const turns: ConversationTurn[] = [];
+  const failed = new Set<string>();
+  for (const entry of entries.values()) {
+    const message = entry.type === "message" ? (entry.message as Json | undefined) : undefined;
+    if (message?.role === "toolResult" && message.isError === true) failed.add(String(message.toolCallId));
+  }
+  starts.forEach((start, index) => {
+    const end = starts[index + 1] ?? path.length;
+    const lines: string[] = [];
+    let at: number | undefined;
+    for (const indexed of path.slice(Math.max(start, afterIndex + 1), end)) {
+      const entry = entries.get(indexed.id);
+      if (!entry) continue;
+      at ??= indexed.at;
+      if (entry.type === "compaction") {
+        const summary = typeof entry.summary === "string" ? entry.summary.trim() : "";
+        lines.push(`[The conversation before this point was compacted into a summary${summary ? `:\n${shorten(summary, 4000)}` : ""}]`);
+        continue;
+      }
+      if (entry.type === "custom_message") {
+        if (entry.display !== true) continue;
+        const text = contentText(entry.content).trim();
+        if (text) lines.push(`Message (${String(entry.customType ?? "custom")}): ${text}`);
+        continue;
+      }
+      const message = entry.type === "message" ? (entry.message as Json | undefined) : undefined;
+      if (!message) continue;
+      if (message.role === "user") {
+        const text = contentText(message.content).trim();
+        if (text) lines.push(`User: ${text}`);
+      } else if (message.role === "assistant") {
+        for (const block of Array.isArray(message.content) ? (message.content as Json[]) : []) {
+          if (block.type === "text" && typeof block.text === "string" && block.text.trim()) lines.push(`Assistant: ${block.text.trim()}`);
+          else if (block.type === "toolCall") {
+            const name = String(block.name ?? "");
+            const { summary } = describeTool(name, (block.arguments ?? {}) as Json);
+            lines.push(`  [tool ${name}${summary ? `: ${summary}` : ""}${failed.has(String(block.id)) ? " — failed" : ""}]`);
+          }
+        }
+        if (message.stopReason === "error" && typeof message.errorMessage === "string") lines.push(`  [the model request failed: ${shorten(message.errorMessage, 300)}]`);
+        if (message.stopReason === "aborted") lines.push("  [stopped by the user]");
+      }
+    }
+    if (lines.length) turns.push({ ...(at !== undefined ? { at } : {}), lines });
+  });
+  const last = path.at(-1)?.id;
+  return { sessionId, turns, ...(last ? { lastId: last } : {}), ...(restarted ? { restarted } : {}) };
 }

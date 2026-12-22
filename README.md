@@ -148,10 +148,17 @@ rows. The file panel previews these files and downloads any file. This needs
 no Office or LibreOffice (`lib/document/`); reading PDFs needs `pdftotext`
 (`poppler-utils`, installed by the install script).
 
-**Voice input.** The microphone button in the chat turns speech into text.
-By default it uses the browser's own speech recognition (Chrome, Edge,
-Safari; text appears as you speak, and Chrome's needs Google's servers).
-In the model service settings (语音输入) you can instead have a multimodal
+**Voice and images.** When the chat's model hears (Gemini, Qwen-Omni, GPT
+audio, Voxtral; the model list marks them), the microphone button sends the
+recording itself, together with its transcript, and the chat can play it back.
+Images go to models that see; for others they are saved to the working
+directory and the chat says so. For a custom endpoint, tick what its model
+takes. If a provider refuses a recording, the message is sent as text.
+
+**Voice input.** With other models, and in group chats, the microphone turns
+speech into text. By default it uses the browser's own speech recognition
+(Chrome, Edge, Safari; text appears as you speak, and Chrome's needs Google's
+servers). In the model service settings (语音输入) you can instead have a multimodal
 model listen to the recording — GPT-4o audio, Gemini, Qwen-Omni or any
 OpenAI-compatible endpoint, with a key already configured there — or a
 speech-to-text model such as Whisper. The microphone needs the page to be

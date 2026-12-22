@@ -29,29 +29,41 @@ async function queueKey(filePath: string): Promise<string> {
 }
 
 /** Run `fn` once every earlier mutation of the same file has settled. */
-export async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+export function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  return withFileMutationQueues([filePath], fn);
+}
+
+/**
+ * Run `fn` once every earlier mutation of any of `filePaths` has settled, in
+ * request order: for a tool that finds its file among a path's spellings
+ * (`toolPathCandidates`) inside `fn`, so an edit and a later write of one
+ * file never swap. The first is the path as written; one of the others that
+ * doesn't resolve is queued under its lexical place.
+ */
+export async function withFileMutationQueues<T>(filePaths: string[], fn: () => Promise<T>): Promise<T> {
   const registered = registration.then(async () => {
-    const key = await queueKey(filePath);
-    const previous = queues.get(key) ?? Promise.resolve();
+    const [written, ...others] = filePaths;
+    const keys = [...new Set(await Promise.all([queueKey(written), ...others.map((file) => queueKey(file).catch(() => resolve(file)))]))];
+    const previous = Promise.all(keys.map((key) => queues.get(key)));
     let release!: () => void;
     const mine = new Promise<void>((done) => {
       release = done;
     });
     const chained = previous.then(() => mine);
-    queues.set(key, chained);
-    return { key, previous, chained, release };
+    for (const key of keys) queues.set(key, chained);
+    return { keys, previous, chained, release };
   });
   registration = registered.then(
     () => undefined,
     () => undefined,
   );
 
-  const { key, previous, chained, release } = await registered;
+  const { keys, previous, chained, release } = await registered;
   await previous;
   try {
     return await fn();
   } finally {
     release();
-    if (queues.get(key) === chained) queues.delete(key);
+    for (const key of keys) if (queues.get(key) === chained) queues.delete(key);
   }
 }

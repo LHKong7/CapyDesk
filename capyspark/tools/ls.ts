@@ -7,7 +7,7 @@
 import { readdir, stat } from "node:fs/promises";
 import nodePath from "node:path";
 
-import { pathExists, resolveToCwd } from "./path-utils";
+import { findExisting, pathExists } from "./path-utils";
 import { DEFAULT_MAX_BYTES, formatSize, truncateHead, type TruncationResult } from "./truncate";
 import type { ToolDef } from "./types";
 
@@ -47,7 +47,7 @@ export function createLsTool(): ToolDef<LsToolInput, LsToolDetails | undefined> 
       };
       throwIfAborted();
 
-      const dirPath = resolveToCwd(path || ".", ctx.cwd);
+      const dirPath = findExisting(path || ".", ctx.cwd).absolutePath;
       // A limit of 0 would list nothing and report "(empty directory)", so it means 1.
       const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
 

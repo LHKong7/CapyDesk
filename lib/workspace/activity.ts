@@ -96,6 +96,11 @@ export class WorkspaceActivity {
     this.runs.set(source, new Map());
   }
 
+  /** The files an agent's current run changed so far, per workspace (empty when it isn't running). */
+  runFiles(source: string): Map<string, string[]> {
+    return new Map([...(this.runs.get(source) ?? new Map<string, Set<string>>()).entries()].map(([id, files]) => [id, [...files]]));
+  }
+
   /** An agent's run ended: the files it changed, per workspace. */
   endRun(source: string): Map<string, string[]> {
     const run = this.runs.get(source);

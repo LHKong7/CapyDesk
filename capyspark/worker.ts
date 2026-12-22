@@ -15,6 +15,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 
 import { AgentTerminal } from "./terminal";
 import type { ServerReply, ServerRequest } from "../lib/agent/approval-shared";
+import type { AudioContent } from "../lib/agent/audio";
 import { CAPYSPARK_PROTOCOL, type HostReply, type HostRequest, type CapySparkConfig } from "../lib/agent/capyspark-protocol";
 import type { BoundaryRules } from "../lib/workspace/boundary";
 import { realpathDeep } from "../lib/workspace/paths";
@@ -26,14 +27,19 @@ import { activityModule, deniedNote } from "./modules/activity";
 import { browserModule } from "./modules/browser";
 import { groupModule, workspacesModule } from "./modules/context";
 import { desktopModule } from "./modules/desktop";
+import { dreamModule } from "./modules/dream";
 import { documentsModule } from "./modules/documents";
 import { knowledgeModule } from "./modules/knowledge";
 import { mcpModule } from "./modules/mcp";
+import { memoryModule } from "./modules/memory";
 import { permissionModule } from "./modules/permission";
+import { profileModule } from "./modules/profile";
+import { sessionsModule } from "./modules/sessions";
+import { subSessionsModule } from "./modules/subsessions";
 import { sudoModule } from "./modules/sudo";
 import type { HostClient, ModuleFactory } from "./modules/types";
 import { preferOomKill } from "./oom";
-import { releasePrunedScreenshots } from "./pruning";
+import { releaseOldRecordings, releasePrunedScreenshots } from "./pruning";
 import { boundaryRules, sandboxSpec } from "./sandbox";
 import { ScriptedGateway } from "./script-model";
 import { AgentSession } from "./session";
@@ -145,7 +151,15 @@ async function init(config: CapySparkConfig) {
     sudoModule,
     (context) => activityModule(context, terminal),
     (context) => mcpModule(context),
+    // The user profile comes before the group and the agent's memory in the prompt.
+    (context) => profileModule(context),
     (context) => groupModule(context),
+    (context) => memoryModule(context),
+    (context) => dreamModule(context),
+    // The agent's other chat tabs: the parallel_sessions section, sessions_list and session_send.
+    (context) => sessionsModule(context),
+    // Sub-sessions: session_spawn and session_wait in a chat; the sub_session section in a sub-session.
+    (context) => subSessionsModule(context),
     (context) => workspacesModule(context),
     (context) => desktopModule(context),
   ];
@@ -156,9 +170,10 @@ async function init(config: CapySparkConfig) {
     terminal: backend,
     modules,
     log,
-    transformContext: releasePrunedScreenshots,
+    transformContext: (messages) => releaseOldRecordings(releasePrunedScreenshots(messages)),
     normalizeImage,
   });
+  if (gateway instanceof SocketGateway) gateway.onAudioRefused = (model) => session?.audioRefused(model);
   await session.init();
   return session.state();
 }
@@ -178,6 +193,7 @@ async function handle(record: Json): Promise<unknown> {
         Array.isArray(record.images) ? (record.images as ImageContent[]) : undefined,
         record.streamingBehavior === "steer" || record.streamingBehavior === "followUp" ? record.streamingBehavior : undefined,
         record.budget as never,
+        Array.isArray(record.audio) ? (record.audio as AudioContent[]) : undefined,
       );
       return { disposition };
     }

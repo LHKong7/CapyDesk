@@ -1,11 +1,12 @@
 "use client";
 
 import { Inbox, MessageSquare, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { ApprovalCard } from "@/components/chat/approval-card";
 import { IconButton } from "@/components/chat/chat-panel";
 import { DialogCard, type DialogResponse } from "@/components/chat/dialog-card";
+import { Popover } from "@/components/popover";
 import type { AgentSummary } from "@/lib/agent/protocol";
 
 import { AgentAvatar } from "./agent-avatar";
@@ -15,6 +16,8 @@ type InboxHandlers = {
   onRespond: (agentId: string, requestId: string, response: DialogResponse) => void;
   onOpen: (agentId: string) => void;
 };
+
+const INBOX_TITLE = "其他 Agent 的请求";
 
 export function pendingAgents(agents: AgentSummary[] | null, excludeId: string) {
   return (agents ?? []).filter((agent) => agent.id !== excludeId && agent.requests.length > 0);
@@ -34,28 +37,12 @@ export function ApprovalInbox({
   excludeId: string;
 } & InboxHandlers) {
   const [open, setOpen] = useState(false);
-  const panel = useRef<HTMLDivElement>(null);
   const waiting = pendingAgents(agents, excludeId);
   const count = waiting.reduce((sum, agent) => sum + agent.requests.length, 0);
 
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: MouseEvent | KeyboardEvent) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !panel.current?.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", close);
-    };
-  }, [open]);
-
   return (
-    <div ref={panel} className="relative">
-      <IconButton title={count ? `其他 Agent 有 ${count} 个请求待处理` : "其他 Agent 的请求"} onClick={() => setOpen(!open)} pressed={open}>
+    <div className="relative">
+      <IconButton title={count ? `其他 Agent 有 ${count} 个请求待处理` : INBOX_TITLE} onClick={() => setOpen(!open)} pressed={open}>
         <span className="relative">
           <Inbox className="size-4" />
           {count > 0 && (
@@ -66,9 +53,9 @@ export function ApprovalInbox({
         </span>
       </IconButton>
       {open && (
-        <div className="absolute right-0 top-full z-30 mt-2 max-h-[calc(100dvh-5rem)] w-96 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-white/10 bg-zinc-900 p-3 shadow-2xl">
+        <Popover title={INBOX_TITLE} onClose={() => setOpen(false)} className="wide:right-0 wide:w-96 wide:p-3">
           <ApprovalInboxContent waiting={waiting} onRespond={onRespond} onOpen={onOpen} onClose={() => setOpen(false)} />
-        </div>
+        </Popover>
       )}
     </div>
   );
@@ -80,8 +67,8 @@ export function ApprovalInboxContent({ waiting, onRespond, onOpen, onClose }: In
 }) {
   return (
     <>
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-sm font-medium text-zinc-100">其他 Agent 的请求</span>
+      <div className="mb-2 flex items-center justify-between phone:hidden">
+        <span className="text-sm font-medium text-zinc-100">{INBOX_TITLE}</span>
         <button type="button" aria-label="关闭" onClick={onClose} className="text-zinc-400 hover:text-white">
           <X className="size-4" />
         </button>

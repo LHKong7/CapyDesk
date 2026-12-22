@@ -30,13 +30,16 @@ export function SkillLibraryDialog({
   agents,
   request,
   onClose,
+  prefill,
 }: {
   skills: SkillSummary[];
   agents: AgentSummary[] | null;
   request: AgentsConnection["request"];
   onClose: () => void;
+  /** Open on a new skill with these (a dream's suggestion). */
+  prefill?: SkillInput;
 }) {
-  const [editing, setEditing] = useState<{ skill: SkillInput; previousName?: string; files: string[] } | null>(null);
+  const [editing, setEditing] = useState<{ skill: SkillInput; previousName?: string; files: string[] } | null>(() => (prefill ? { skill: prefill, files: [] } : null));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);

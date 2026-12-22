@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  EllipsisVertical,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -23,6 +24,7 @@ import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { fileIcon, formatSize, toBase64 } from "@/components/chat/attachments";
 import { Markdown } from "@/components/chat/markdown";
 import { formatAge, LaterChanges } from "@/components/files/later-changes";
+import { Popover } from "@/components/popover";
 import type { AgentsConnection } from "@/components/use-agents";
 import type { AgentSummary, LaterChange } from "@/lib/agent/protocol";
 import type { ChangeActor } from "@/lib/workspace/activity";
@@ -77,7 +79,6 @@ export function FilePanel({
   request,
   decorate,
   toolbar,
-  onShowChat,
   agents = [],
   ticks = {},
   reveal,
@@ -92,7 +93,6 @@ export function FilePanel({
   ticks?: Record<string, number>;
   /** Extra buttons in the panel's header (e.g. file history). */
   toolbar?: (workspaceId: string, selected: string | null) => ReactNode;
-  onShowChat?: () => void;
   /** A file to show (e.g. named in a group message): its workspace is opened, its folders unfolded. */
   reveal?: { workspaceId: string; path: string } | null;
   /** The file in `reveal` is shown (or can't be: not one of these workspaces). */
@@ -258,6 +258,10 @@ export function FilePanel({
     }, [parentOf(target)]);
   };
 
+  const download = (target: string) => {
+    if (workspaceId) void run(() => saveFile(request, workspaceId, target), []);
+  };
+
   const onDrop = (event: DragEvent, dir: string) => {
     event.preventDefault();
     event.stopPropagation();
@@ -291,14 +295,14 @@ export function FilePanel({
           return (
             <div key={entryPath}>
               <div
-                className={`group flex items-center gap-1.5 rounded px-1 py-1 text-sm ${active ? "bg-sky-500/15" : "hover:bg-white/5"}`}
+                className={`group flex items-center gap-1.5 rounded px-1 py-1 text-sm pointer-coarse:min-h-11 ${active ? "bg-sky-500/15" : "hover:bg-white/5"}`}
                 style={{ paddingLeft: depth * 14 + 4 }}
                 onDragOver={isDir ? (event) => event.preventDefault() : undefined}
                 onDrop={isDir ? (event) => onDrop(event, entryPath) : undefined}
               >
                 <button
                   type="button"
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left"
                   onClick={() => {
                     setSelected({ path: entryPath, type: entry.type });
                     if (isDir) {
@@ -345,9 +349,9 @@ export function FilePanel({
                 {decorate?.(workspace.id, entryPath, entry)}
                 {entry.change && <ChangedBy change={entry.change} agents={agents} />}
                 {entry.type === "file" && <span className="shrink-0 text-[11px] text-zinc-600 max-sm:hidden">{formatSize(entry.size)}</span>}
-                <span className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+                <span className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden">
                   {entry.type === "file" && (
-                    <RowButton label="下载" onClick={() => void run(() => saveFile(request, workspace.id, entryPath), [])}><Download className="size-3" /></RowButton>
+                    <RowButton label="下载" onClick={() => download(entryPath)}><Download className="size-3" /></RowButton>
                   )}
                   <RowButton label="重命名" onClick={() => setRenaming({ path: entryPath, name: entry.name })}><Pencil className="size-3" /></RowButton>
                   {confirmDelete === entryPath ? (
@@ -356,6 +360,12 @@ export function FilePanel({
                     <RowButton label="删除" onClick={() => setConfirmDelete(entryPath)}><Trash2 className="size-3" /></RowButton>
                   )}
                 </span>
+                <EntryMenu
+                  name={entry.name}
+                  onDownload={entry.type === "file" ? () => download(entryPath) : undefined}
+                  onRename={() => setRenaming({ path: entryPath, name: entry.name })}
+                  onDelete={() => remove(entryPath)}
+                />
               </div>
               {isDir && isOpen && renderDir(entryPath, depth + 1)}
             </div>
@@ -389,7 +399,7 @@ export function FilePanel({
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2">
         <select
           aria-label="工作区"
-          className="min-w-0 max-w-[60%] rounded-md border border-white/10 bg-zinc-900 px-2 py-1 text-sm text-zinc-100"
+          className="min-w-0 max-w-[60%] rounded-md border phone:max-w-none phone:flex-1 phone:basis-24 border-white/10 bg-zinc-900 px-2 py-1 text-sm text-zinc-100"
           value={workspace.id}
           onChange={(event) => setCurrent(event.target.value)}
         >
@@ -402,7 +412,7 @@ export function FilePanel({
         <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${workspace.access === "write" ? "bg-emerald-500/15 text-emerald-200" : "bg-zinc-700/40 text-zinc-300"}`}>
           {workspace.access === "write" ? "可写" : <><Lock className="size-3" /> 只读</>}
         </span>
-        <span className="ml-auto flex items-center gap-1">
+        <span className="ml-auto flex items-center gap-1 phone:gap-0">
           {toolbar?.(workspace.id, selected?.type === "file" ? selected.path : null)}
           {workspace.snapshots && (
             <RowButton
@@ -415,7 +425,6 @@ export function FilePanel({
           <RowButton label="上传文件" onClick={() => fileInput.current?.click()} disabled={busy}><Upload className="size-4" /></RowButton>
           <RowButton label="新建文件夹" onClick={makeFolder} disabled={busy}><FolderPlus className="size-4" /></RowButton>
           <RowButton label="刷新" onClick={refresh} disabled={busy}><RefreshCw className={`size-4 ${busy ? "animate-spin" : ""}`} /></RowButton>
-          {onShowChat && <RowButton label="聊天" onClick={onShowChat} className="md:hidden"><ArrowLeft className="size-4" /></RowButton>}
         </span>
         <input
           ref={fileInput}
@@ -434,13 +443,13 @@ export function FilePanel({
         </div>
       )}
       <div className="flex min-h-0 flex-1">
-        <div className={`min-h-0 w-full overflow-y-auto p-2 md:@min-[36rem]/files:block md:@min-[36rem]/files:w-[min(20rem,44%)] md:@min-[36rem]/files:shrink-0 md:@min-[36rem]/files:border-r md:@min-[36rem]/files:border-white/10 ${viewing ? "hidden" : ""}`}>
+        <div className={`min-h-0 w-full overflow-y-auto p-2 wide:@min-[36rem]/files:block wide:@min-[36rem]/files:w-[min(20rem,44%)] wide:@min-[36rem]/files:shrink-0 wide:@min-[36rem]/files:border-r wide:@min-[36rem]/files:border-white/10 ${viewing ? "hidden" : ""}`}>
           <div className="mb-1 px-1 text-[11px] text-zinc-500">
-            {selected?.type === "dir" ? `新文件会放进 ${selected.path}/` : "拖动文件到这里即可上传"}
+            {selected?.type === "dir" ? `新文件会放进 ${selected.path}/` : <span className="pointer-coarse:hidden">拖动文件到这里即可上传</span>}
           </div>
           {renderDir("", 0)}
         </div>
-        <div className={`min-h-0 min-w-0 flex-1 overflow-auto ${viewing ? "" : "hidden md:@min-[36rem]/files:block"}`}>
+        <div className={`min-h-0 min-w-0 flex-1 overflow-auto ${viewing ? "" : "hidden wide:@min-[36rem]/files:block"}`}>
           {versions ? (
             <VersionsView
               key={`${workspace.id}:${versions.path ?? ""}`}
@@ -458,7 +467,7 @@ export function FilePanel({
             <FileView
               content={content}
               onBack={() => setContent(null)}
-              backButtonClassName="md:@min-[36rem]/files:hidden"
+              backButtonClassName="wide:@min-[36rem]/files:hidden"
               onDownload={selected?.type === "file" && content !== "loading" && content !== null && content.path === selected.path
                 ? () => void run(() => saveFile(request, workspace.id, selected.path), [])
                 : undefined}
@@ -604,6 +613,51 @@ function VersionsView({ workspaceId, path: file, request, tick, onShow, onClose 
   );
 }
 
+/** By touch an entry's actions are behind a button, as nothing hovers: the same ones as beside it with a mouse. */
+function EntryMenu({ name, onDownload, onRename, onDelete }: {
+  name: string;
+  /** Files only. */
+  onDownload?: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+}) {
+  const [state, setState] = useState<"closed" | "open" | "confirm">("closed");
+  const item = (label: string, icon: ReactNode, action: () => void, danger = false) => (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        setState("closed");
+        action();
+      }}
+      className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-1 text-left text-base active:bg-white/5 ${danger ? "text-red-300" : "text-zinc-200"}`}
+    >
+      {icon} {label}
+    </button>
+  );
+  return (
+    <span className="relative shrink-0 pointer-fine:hidden">
+      <RowButton label={`${name} 的操作`} onClick={() => setState(state === "closed" ? "open" : "closed")}><EllipsisVertical className="size-4" /></RowButton>
+      {state !== "closed" && (
+        <Popover role="menu" title={name} onClose={() => setState("closed")} className="wide:right-0 wide:w-56 wide:p-3">
+          {onDownload && item("下载", <Download className="size-4" />, onDownload)}
+          {item("重命名", <Pencil className="size-4" />, onRename)}
+          {state === "confirm" ? item("再点一次：移到回收站", <Trash2 className="size-4" />, onDelete, true) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => setState("confirm")}
+              className="flex min-h-12 w-full items-center gap-3 rounded-lg px-1 text-left text-base text-zinc-200 active:bg-white/5"
+            >
+              <Trash2 className="size-4" /> 删除
+            </button>
+          )}
+        </Popover>
+      )}
+    </span>
+  );
+}
+
 /** Who changed an entry last, and when: an avatar and a short age. */
 function ChangedBy({ change, agents }: { change: { by: ChangeActor; at: number; tool: string }; agents: AgentSummary[] }) {
   const { by } = change;
@@ -639,7 +693,7 @@ function RowButton({ label, onClick, children, danger, disabled, className = "" 
         event.stopPropagation();
         onClick();
       }}
-      className={`inline-flex h-7 min-w-7 items-center justify-center rounded px-1 text-xs disabled:opacity-40 ${
+      className={`inline-flex h-7 min-w-7 pointer-coarse:min-w-9 items-center justify-center rounded px-1 text-xs disabled:opacity-40 ${
         danger ? "text-red-200 hover:bg-red-500/15" : "text-zinc-400 hover:bg-white/10 hover:text-white"
       } ${className}`}
     >
@@ -658,7 +712,7 @@ function PdfView({ data, title }: { data: string; title: string }) {
 }
 
 /** A file's preview: text, Markdown, image, PDF or an Office document (also used by the knowledge pages). */
-export function FileView({ content, onBack, backButtonClassName = "md:hidden", onDownload }: {
+export function FileView({ content, onBack, backButtonClassName = "wide:hidden", onDownload }: {
   content: FileContent | { path: string; error: string } | "loading" | null;
   onBack: () => void;
   backButtonClassName?: string;
@@ -666,7 +720,7 @@ export function FileView({ content, onBack, backButtonClassName = "md:hidden", o
   onDownload?: () => void;
 }) {
   if (content === null) {
-    return <div className="flex h-full items-center justify-center p-6 text-sm text-zinc-600 max-md:hidden">选择一个文件查看内容。</div>;
+    return <div className="flex h-full items-center justify-center p-6 text-sm text-zinc-600 phone:hidden">选择一个文件查看内容。</div>;
   }
   if (content === "loading") {
     return <div className="flex h-full items-center justify-center text-zinc-500"><Loader2 className="size-5 animate-spin" /></div>;

@@ -58,7 +58,7 @@ CAPYDESK_ALLOWED_HOSTS=desk.example.com
 在浏览器或手机上打开 `https://desk.example.com`，会先看到登录页，输入访问码即可。之后：
 
 - 登录状态在这台设备上保持 7 天（`CAPYDESK_SESSION_DAYS`），过期后要重新输入；
-- 侧栏底部，或手机上点左上角 agent 名字展开的菜单里，有「退出登录」。
+- 侧栏底部，或手机上底部导航的「更多」里，有「退出登录」。
 
 ### 环境变量
 
@@ -176,7 +176,7 @@ CAPYDESK_ACCESS_CODE='访问码' npm run agent:test
 
 ### 应用里的改动
 
-- 「退出登录」：宽屏在侧栏底部（`agent-rail.tsx`），窄屏在左上角 agent 菜单里（`agent-switcher.tsx`）；只在服务器要求访问码时显示（`useAccessStatus`）。
+- 「退出登录」：宽屏在侧栏底部（`agent-rail.tsx`），手机在底部导航的「更多」里（`mobile-nav.tsx`）；只在服务器要求访问码时显示（`useAccessStatus`）。
 - 会话过期：`use-agents.ts` 的连接断开时检查登录状态，已退出就跳到 `/login?next=当前页面`，不再无限重连。
 
 ## 代码一览

@@ -537,6 +537,9 @@ async function runEngine(engine: Engine, port: number, display: number): Promise
     await harness.stop();
     const { stopDesktop } = await import("../lib/desktop/manager");
     await stopDesktop(stateDir).catch(() => {});
+    // The dedicated desktops too: they outlive the registry, as in the app.
+    const desktops = path.join(stateDir, "desktops");
+    for (const id of fs.existsSync(desktops) ? fs.readdirSync(desktops) : []) await stopDesktop(path.join(desktops, id)).catch(() => {});
     // The Agent Terminals' tmux servers outlive the agents: stop every one this run started.
     const sockets = path.join(tmuxDir, `tmux-${process.getuid?.() ?? 0}`);
     for (const socket of fs.existsSync(sockets) ? fs.readdirSync(sockets) : []) {

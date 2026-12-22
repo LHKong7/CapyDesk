@@ -1,4 +1,4 @@
-// Vendored from @earendil-works/pi-coding-agent 1.5.2, dist/extensions/llama/provider.js (MIT license).
+// Vendored from @earendil-works/pi-coding-agent 1.11.0, dist/extensions/llama/provider.js (MIT license).
 // pi registers this llama.cpp provider from a built-in extension and does not export it; the model gateway
 // registers it on its ModelRuntime so llama.cpp works as it does in pi. Keep in sync when upgrading pi.
 import { isModelType, } from "@earendil-works/pi-ai";
@@ -6,15 +6,20 @@ import { llamaCppClassifyApi } from "@earendil-works/pi-ai/api/llama-cpp-classif
 import { typesafeSystemOneApi } from "@earendil-works/pi-ai/api/typesafe-system-one.lazy";
 import { stream, streamSimple } from "@earendil-works/pi-ai/compat";
 import { LlamaClient, llamaInferenceUrl, normalizeLlamaServerUrl, } from "./client.js";
+import { classifyLlamaModels, compareLlamaEntries, llamaModelLabel, llamaModelRank, } from "./model-kind.js";
 export const LLAMA_PROVIDER_ID = "llama.cpp";
-export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:8080";
+export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:9931";
 function credentialServerUrl(credential) {
     const value = credential?.env?.LLAMA_BASE_URL;
     return typeof value === "string" && value.trim() ? normalizeLlamaServerUrl(value) : undefined;
 }
-async function resolveServerUrl(ctx, credential) {
-    const configured = credentialServerUrl(credential) ?? (await ctx.env("LLAMA_BASE_URL"))?.trim();
+/** The server URL from the stored credential, else from `LLAMA_BASE_URL`. */
+function configuredServerUrl(credential, envServerUrl) {
+    const configured = credentialServerUrl(credential) ?? envServerUrl?.trim();
     return configured ? normalizeLlamaServerUrl(configured) : undefined;
+}
+async function resolveServerUrl(ctx, credential) {
+    return configuredServerUrl(credential, await ctx.env("LLAMA_BASE_URL"));
 }
 function modelIsSelectable(model, routerAutoload) {
     if (model.status.value === "loaded")
@@ -22,11 +27,16 @@ function modelIsSelectable(model, routerAutoload) {
     // llama.cpp reports idle-slept models as "sleeping"; requests wake them automatically.
     if (model.status.value === "sleeping")
         return true;
-    // Unloaded presets are routable only when llama.cpp router autoload can load them on first use.
-    return routerAutoload && model.status.value === "unloaded" && !model.status.failed && model.source === "preset";
+    return routerAutoload && model.status.value === "unloaded" && !model.status.failed;
+}
+/** Selectable entries in list order. Kinds come from the whole catalog: an unselectable preset still claims its repos. */
+function selectableEntries(catalog, routerAutoload) {
+    return classifyLlamaModels(catalog)
+        .filter((entry) => modelIsSelectable(entry.model, routerAutoload))
+        .sort(compareLlamaEntries);
 }
 async function routerAutoloadEnabled(client, catalog, signal) {
-    if (!catalog.some((model) => model.status.value === "unloaded" && model.source === "preset"))
+    if (!catalog.some((model) => model.status.value === "unloaded"))
         return false;
     try {
         return (await client.props({ signal })).models_autoload === true;
@@ -56,7 +66,8 @@ function contextWindowOf(model, cachedContextWindow) {
         return configuredContext;
     if (cachedContextWindow && cachedContextWindow > 0)
         return cachedContextWindow;
-    const trainingContextWindow = model.meta?.n_ctx_train;
+    // Unloaded models have no `meta`; the router reports their trained context as `context_length`.
+    const trainingContextWindow = model.meta?.n_ctx_train ?? model.context_length;
     return trainingContextWindow && trainingContextWindow > 0 ? trainingContextWindow : 128000;
 }
 /**
@@ -74,10 +85,12 @@ function isChatModel(model) {
 /**
  * A llama.cpp model used as a classifier. Decision models answer natively through llama.cpp's
  * System One endpoint (`/v1/systemone`). Chat models fall back to `llama-cpp-classify`, which reads
- * answers from next-token label probabilities.
+ * answers from next-token label probabilities and takes no images. llama.cpp reads System One images
+ * from the `images` list of data URLs, not from TypeSafe's `assets`.
  */
-function toPiClassifierModel(model, serverUrl, cachedContextWindow) {
+function toPiClassifierModel({ model, kind }, serverUrl, cachedContextWindow) {
     const decision = isDecisionModel(model);
+    const image = decision && model.architecture?.input_modalities?.includes("image") === true;
     return {
         type: "classifier",
         id: model.id,
@@ -85,39 +98,94 @@ function toPiClassifierModel(model, serverUrl, cachedContextWindow) {
         api: decision ? "typesafe-system-one" : "llama-cpp-classify",
         provider: LLAMA_PROVIDER_ID,
         baseUrl: decision ? llamaInferenceUrl(serverUrl) : serverUrl,
-        input: ["text"],
+        input: image ? ["text", "image"] : ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: contextWindowOf(model, cachedContextWindow),
+        rank: llamaModelRank(kind),
+        label: llamaModelLabel(kind),
+        ...(image && { compat: { imageInput: "images", sendImageOptInHeader: false } }),
     };
 }
 function isLlamaClassifierModel(model) {
     return (isModelType(model, "classifier") && (model.api === "llama-cpp-classify" || model.api === "typesafe-system-one"));
 }
-function toPiModel(model, serverUrl, props, cachedContextWindow) {
+const NO_THINKING = { reasoning: false, compat: { supportsReasoningEffort: false } };
+/** Pi's thinking levels above `off`, spelled as llama.cpp's `reasoning_effort` values. */
+const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+/**
+ * Template kwargs for a template with effort levels, as llama-ui sends them. `enable_thinking` is
+ * explicit, so a level turns thinking on even where the server or preset sets `reasoning = off`;
+ * llama.cpp's top-level `reasoning_effort` only ever turns it off. The effort is the level mapped
+ * through `thinkingLevelMap`, and absent for off unless the map gives one.
+ */
+const EFFORT_KWARGS = {
+    enable_thinking: { $var: "thinking.enabled" },
+    reasoning_effort: { $var: "thinking.effort" },
+};
+/**
+ * How a model thinks, read from its `/props`. A template that renders distinct effort levels gets
+ * exactly those levels through `chat_template_kwargs`. For off it gets `reasoning_effort: "none"`
+ * only when it renders "none" as a level of its own, which is what llama.cpp does for a top-level
+ * "none". A template that only reads `enable_thinking` gets on and off. llama.cpp reports no
+ * capability for that, so the template text is searched. Older servers report no effort levels,
+ * so their thinking models also take this path.
+ */
+function thinkingFromProps(props) {
+    const levels = props.chat_template_caps?.reasoning_effort_levels ?? [];
+    if (EFFORT_LEVELS.some((level) => levels.includes(level))) {
+        // `off: null` would hide off, so a template without a "none" level leaves off unmapped.
+        const thinkingLevelMap = levels.includes("none") ? { off: "none" } : {};
+        for (const level of EFFORT_LEVELS)
+            thinkingLevelMap[level] = levels.includes(level) ? level : null;
+        return {
+            reasoning: true,
+            thinkingLevelMap,
+            compat: { supportsReasoningEffort: false, thinkingFormat: "chat-template", chatTemplateKwargs: EFFORT_KWARGS },
+        };
+    }
+    if (props.chat_template?.includes("enable_thinking")) {
+        return {
+            reasoning: true,
+            thinkingLevelMap: { off: "off", minimal: null, low: null, medium: "medium", high: null, xhigh: null },
+            compat: { supportsReasoningEffort: false, thinkingFormat: "qwen-chat-template" },
+        };
+    }
+    return NO_THINKING;
+}
+/** The thinking fields of a stored catalog entry. */
+function storedThinking(model) {
+    return {
+        reasoning: model.reasoning,
+        ...(model.thinkingLevelMap && { thinkingLevelMap: model.thinkingLevelMap }),
+        compat: {
+            supportsReasoningEffort: model.compat?.supportsReasoningEffort ?? false,
+            ...(model.compat?.thinkingFormat && { thinkingFormat: model.compat.thinkingFormat }),
+            ...(model.compat?.chatTemplateKwargs && { chatTemplateKwargs: model.compat.chatTemplateKwargs }),
+        },
+    };
+}
+function toPiModel({ model, kind }, serverUrl, thinking = NO_THINKING, cachedContextWindow) {
     const contextWindow = contextWindowOf(model, cachedContextWindow);
-    const reasoning = props?.chat_template?.includes("enable_thinking") === true;
     return {
         id: model.id,
         name: model.id,
         api: "openai-completions",
         provider: LLAMA_PROVIDER_ID,
         baseUrl: llamaInferenceUrl(serverUrl),
-        reasoning,
-        ...(reasoning && {
-            thinkingLevelMap: { off: "off", minimal: null, low: null, medium: "medium", high: null, xhigh: null },
-        }),
+        reasoning: thinking.reasoning,
+        ...(thinking.thinkingLevelMap && { thinkingLevelMap: thinking.thinkingLevelMap }),
         input: model.architecture?.input_modalities?.includes("image") ? ["text", "image"] : ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow,
         maxTokens: contextWindow,
+        rank: llamaModelRank(kind),
+        label: llamaModelLabel(kind),
         compat: {
             supportsStore: false,
-            supportsDeveloperRole: false,
-            supportsReasoningEffort: false,
             supportsUsageInStreaming: true,
             supportsStrictMode: false,
             maxTokensField: "max_tokens",
-            ...(reasoning && { thinkingFormat: "qwen-chat-template" }),
+            ...thinking.compat,
         },
     };
 }
@@ -127,9 +195,9 @@ export function createLlamaProvider() {
     const fallbackClassifier = llamaCppClassifyApi();
     const decisionClassifier = typesafeSystemOneApi();
     const setCatalog = (catalog, serverUrl, options = {}) => {
-        const selectable = catalog.filter((model) => modelIsSelectable(model, options.routerAutoload === true));
-        models = selectable.filter(isChatModel).map((model) => toPiModel(model, serverUrl));
-        classifiers = selectable.map((model) => toPiClassifierModel(model, serverUrl));
+        const selectable = selectableEntries(catalog, options.routerAutoload === true);
+        models = selectable.filter((entry) => isChatModel(entry.model)).map((entry) => toPiModel(entry, serverUrl));
+        classifiers = selectable.map((entry) => toPiClassifierModel(entry, serverUrl));
     };
     const provider = {
         id: LLAMA_PROVIDER_ID,
@@ -179,6 +247,7 @@ export function createLlamaProvider() {
         getAllModels: () => [...models, ...classifiers],
         refreshModels: async (context) => {
             const cachedContextWindows = new Map();
+            const cachedThinking = new Map();
             if (context.stored) {
                 const stored = context.stored.models.filter((model) => model.provider === LLAMA_PROVIDER_ID);
                 const restored = stored.filter((model) => isModelType(model, "chat") && model.api === "openai-completions");
@@ -186,6 +255,8 @@ export function createLlamaProvider() {
                 for (const model of [...restored, ...restoredClassifiers]) {
                     cachedContextWindows.set(model.id, model.contextWindow);
                 }
+                for (const model of restored)
+                    cachedThinking.set(model.id, storedThinking(model));
                 if (!(await context.publish({
                     update: () => {
                         models = restored;
@@ -195,31 +266,37 @@ export function createLlamaProvider() {
                     return;
                 }
             }
-            if (!context.allowNetwork || context.signal.aborted || context.credential?.type !== "api_key")
+            if (!context.allowNetwork || context.signal.aborted)
                 return;
-            const serverUrl = credentialServerUrl(context.credential);
+            const credential = context.credential?.type === "api_key" ? context.credential : undefined;
+            // Refreshes get no AuthContext; Pi's default one, which resolve() reads, is process.env.
+            const serverUrl = configuredServerUrl(credential, process.env.LLAMA_BASE_URL);
             if (!serverUrl)
                 return;
-            const client = new LlamaClient(serverUrl, context.credential.key);
+            const client = new LlamaClient(serverUrl, credential?.key ?? process.env.LLAMA_API_KEY);
             const catalog = await client.list({ signal: context.signal });
             if (context.signal.aborted)
                 return;
             const routerAutoload = await routerAutoloadEnabled(client, catalog, context.signal);
             if (context.signal.aborted)
                 return;
-            const selectable = catalog.filter((model) => modelIsSelectable(model, routerAutoload));
-            // Only loaded models expose their chat template without side effects. Unloaded autoload presets would
-            // need to be loaded, while querying sleeping models may wake them. Those models remain without thinking
-            // support until they are loaded and a later catalog refresh discovers it. Decision models need no
-            // template, and llama.cpp reports them in the catalog regardless of their status.
-            const refreshed = await Promise.all(selectable.filter(isChatModel).map(async (model) => {
-                const cachedContextWindow = cachedContextWindows.get(model.id);
-                if (model.status.value !== "loaded")
-                    return toPiModel(model, serverUrl, undefined, cachedContextWindow);
-                const props = await client.props({ model: model.id, signal: context.signal });
-                return toPiModel(model, serverUrl, props, cachedContextWindow);
+            const selectable = selectableEntries(catalog, routerAutoload);
+            // Loaded and sleeping models report their chat template without loading anything: a sleeping
+            // model answers `/props` from the props it cached when it fell asleep, and stays asleep. Unloaded
+            // models would have to load, so they keep the thinking support found while they last ran (#10702).
+            // Decision models need no template, and llama.cpp reports them in the catalog regardless of status.
+            const refreshed = await Promise.all(selectable
+                .filter((entry) => isChatModel(entry.model))
+                .map(async (entry) => {
+                const { id, status } = entry.model;
+                const cachedContextWindow = cachedContextWindows.get(id);
+                if (status.value !== "loaded" && status.value !== "sleeping") {
+                    return toPiModel(entry, serverUrl, cachedThinking.get(id), cachedContextWindow);
+                }
+                const props = await client.props({ model: id, signal: context.signal });
+                return toPiModel(entry, serverUrl, thinkingFromProps(props), cachedContextWindow);
             }));
-            const refreshedClassifiers = selectable.map((model) => toPiClassifierModel(model, serverUrl, cachedContextWindows.get(model.id)));
+            const refreshedClassifiers = selectable.map((entry) => toPiClassifierModel(entry, serverUrl, cachedContextWindows.get(entry.model.id)));
             if (context.signal.aborted)
                 return;
             await context.publish({
@@ -230,8 +307,10 @@ export function createLlamaProvider() {
                 },
             });
         },
+        chatApis: ["openai-completions"],
         stream: (model, context, options) => stream(model, context, options),
         streamSimple: (model, context, options) => streamSimple(model, context, options),
+        classifierApis: ["typesafe-system-one", "llama-cpp-classify"],
         classify: (model, context, options) => (model.api === "typesafe-system-one" ? decisionClassifier : fallbackClassifier).classify(model, context, options),
     };
     return { provider, setCatalog };

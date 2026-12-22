@@ -131,7 +131,7 @@ function cronPreview(cron: string): { text: string; runs: Date[]; error?: string
 }
 
 /** Scheduled tasks: list, edit, run, and each task's runs with their reports. */
-export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, onOpenInstance, onClose }: {
+export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, onOpenInstance, onClose, prefill }: {
   tasks: TaskSummary[];
   /** The user's agents (not instances). */
   agents: AgentSummary[];
@@ -141,8 +141,22 @@ export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, 
   /** Show a task instance's chat ("查看过程"). */
   onOpenInstance: (instanceId: string) => void;
   onClose: () => void;
+  /** Open on a new task with these (a dream's suggestion). */
+  prefill?: { name: string; agentId: string; prompt: string; cron?: string };
 }) {
-  const [view, setView] = useState<View>({ kind: "list" });
+  const [view, setView] = useState<View>(() => prefill
+    ? {
+      kind: "edit",
+      taskId: null,
+      draft: {
+        ...draftOf(null, agents, workspaces),
+        name: prefill.name,
+        agentId: prefill.agentId,
+        prompt: prefill.prompt,
+        ...(prefill.cron ? { kind: "schedule" as const, cron: prefill.cron } : {}),
+      },
+    }
+    : { kind: "list" });
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -353,9 +367,9 @@ export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, 
             const missingAgent = !agentName.has(task.agentId);
             return (
               <li key={task.id} className="rounded-lg border border-white/10 px-3 py-2.5">
-                <div className="flex items-start gap-3">
+                <div className="flex items-start gap-3 phone:flex-wrap">
                   <span className={`mt-0.5 ${task.enabled ? "text-sky-300" : "text-zinc-600"}`}>{TRIGGER_ICONS[task.trigger.kind]}</span>
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 phone:basis-2/3">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium text-zinc-100">{task.name}</span>
                       {!task.enabled && <span className="shrink-0 rounded bg-white/5 px-1.5 text-[11px] text-zinc-500">已暂停</span>}
@@ -372,7 +386,7 @@ export function TasksDialog({ tasks, agents, workspaces, request, onOpenReport, 
                       )}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
+                  <div className="flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
                     {task.running ? (
                       <IconAction title="停止" onClick={() => void act(`stop-${task.id}`, () => request({ type: "stop_task", taskId: task.id }))}>
                         <Square className="size-3.5" />

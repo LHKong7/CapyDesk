@@ -6,7 +6,7 @@
 
 CapySpark is CapyDesk's agent runtime: the program that runs each chat agent, talks to the model, runs tools and keeps the conversation on disk. This document describes how it works as built. The design and the reasoning behind it (why a runtime of our own, what was ported from pi and why, the phases) are in Chinese in [`agent-runtime-design.md`](agent-runtime-design.md). Where the two disagree, the code and this document are current.
 
-CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent` 1.5.2, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
+CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent`, ported from 1.5.2 and followed up to 1.11, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
 - **pi-ai**: the provider layer and message types.
 - **pi-coding-agent**: its `ModelRuntime`, used in the model gateway for credentials, `models.json` and remote catalogs.
 - **pi-mcp**: the MCP client.
@@ -126,7 +126,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | Command | Fields | Does |
 |---|---|---|
 | `init` | `config: CapySparkConfig` | First command; replies with `get_state`'s data |
-| `prompt` | `message`, `images?`, `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}`. The answer comes before the run's first event, so the bridge always sends a behavior and counts the agent as working from a "started" |
+| `prompt` | `message`, `images?`, `audio?` (recordings, [Voice messages](#voice-messages)), `streamingBehavior?: "steer" \| "followUp"`, `budget?` | Starts a run, or queues the message when one is running (behavior required then); replies `{disposition: "started" \| "queued"}`. The answer comes before the run's first event, so the bridge always sends a behavior and counts the agent as working from a "started" |
 | `inject` | `messages: InjectedMessage[]`, `deliver: "context" \| "followUp"`, `budget?` | Custom messages (group messages); see [Injected messages](#injected-messages) |
 | `abort` | | Cancels open host requests, aborts the run and waits until it settles |
 | `clear_queue` | | Drops queued steering and follow-ups |
@@ -135,7 +135,7 @@ CapySpark → server   { type: "ready", protocol }                       once, a
 | `set_model` | `provider`, `modelId` | Fails when unknown or without credentials; clamps the thinking level |
 | `set_thinking_level` | `level` | Clamped to what the model supports |
 | `compact` | `customInstructions?` | Aborts a run, then compacts now. Fails with pi's messages ("Nothing to compact (session too small)", "Already compacted", "Compaction cancelled"); `abort` cancels it, and a `prompt` meanwhile is refused |
-| `configure` | `config: CapySparkConfigPatch` | Changes `model`, `thinking`, `instructions`, `tools`, `skills`, `contextFiles`, `mcp`, `limits`; applies from the next run or turn |
+| `configure` | `config: CapySparkConfigPatch` | Changes `model`, `thinking`, `instructions`, `tools`, `skills`, `contextFiles`, `mcp`, `limits`, `parallelSessions`; applies from the next run or turn (modules hear of it through `onConfigure`) |
 | `get_state` | | `{sessionFile, sessionId, model, thinkingLevel, isStreaming}` |
 | `get_entries` | `since?` | Session entries after an entry id, and the leaf id |
 | `get_session_stats` | | Token and cost totals of the session file, context usage |
@@ -155,6 +155,7 @@ CapySpark's own:
 |---|---|
 | `agent_settled` | `{aborted, report: RunReport}` after every run, once retries, compaction and queued messages are done |
 | `entry_appended` | A custom session entry was written (approval decisions, `REVIEW_ENTRY_TYPE`) |
+| `audio_refused` | `{provider, id}`: the provider refused a recording and answered without it; the model counts as one that doesn't hear |
 | `notice` | `{level, message}` for the chat (a run that could not start, a module's message) |
 | `module_error` | `{mod, error}`: a module hook threw; the run goes on |
 
@@ -250,7 +251,7 @@ agent_end
 2. A threshold compaction check.
 3. Each module's `beforeRun()`.
 4. `refreshSections()`: reload skills, prompt templates, context files and module sections, and rebuild the system prompt sections ([System prompt](#system-prompt)).
-5. Build the user message. `/skill:name args` expands to the skill, then `/template args` to a prompt template. The images are fitted to the model's limits (`processImage`), and their notes follow the text.
+5. Build the user message. `/skill:name args` expands to the skill, then `/template args` to a prompt template. The images are fitted to the model's limits (`processImage`), and their notes follow the text. Recordings come last.
 6. Put a system message first if the sections or the tool loadout changed (`systemUpdate`), then run the loop.
 7. After each loop run, the post-run checks, in pi's order. Each can continue the agent with another loop run:
    - **Retry.** A transient error reply (pi-ai's `isRetryableAssistantError`, not a context overflow) is hidden from the context and retried after 2, 4, then 8 s, capped at 60 s. `auto_retry_start` comes before each wait, and `auto_retry_end` when a reply succeeds or the attempts run out. An abort during the wait ends the retry with "Retry cancelled".
@@ -312,6 +313,7 @@ Sections, in order:
 | `addendum` | The profile's `append` instructions, or `APPEND_SYSTEM.md` |
 | `project_context` | Context files: the CapySpark directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off. For a managed workspace (inside the state directory) the search stops below the state directory, so the folders around it (e.g. the CapyDesk checkout) are not read |
 | `skills` | Each skill's name, description and location (when `read` or `bash` is active) |
+| `model` | The model the next request goes to (name, ID and provider), as pi 1.11 tells it; rewritten when the model changes, also in the middle of a run |
 | `cwd` | The working directory |
 | `mcp_servers` | MCP module: connected servers and how to reach their tools |
 | `capydesk_group` | Group module: the group's context from the server (`group_context`), member instances only |
@@ -341,6 +343,10 @@ A tool throws to fail, or returns `isError: true` to keep its `details`. It stre
 - the agent's `tmpDir`;
 - the terminal backend;
 - whether the model takes images, and its image limits.
+
+### Paths
+
+Tools take a path as written: only a leading `~`, a `file://` URL and a path relative to `cwd` are resolved (`lib/workspace/paths.ts`, as pi 1.11 does). No "@" is stripped and no Unicode space replaced, so a file with such a name can be read, written and created. When the path as written doesn't exist, tools that work on an existing file (`read`, `edit`, `grep`, `find`, `ls`, the document tools) try the spellings pi knows (`toolPathCandidates`: without the "@", with ordinary spaces, macOS screenshot names, NFD, curly quotes) and say which one they used. The permission, activity and knowledge modules judge the same file with `toolTarget`.
 
 ### Built-in tools
 
@@ -494,7 +500,12 @@ The terminal runner stays outside the sandbox and wraps only the command. Withou
 | `permission` | The permission pipeline above |
 | `activity` | `[read]`/`[write]`/`[edit]` lines (with a colored diff; the document tools too) and denied actions in the Agent Terminal; `file_read` and `files_changed` reports for the change records |
 | `mcp` | MCP servers, their tools, `tool_search`, the resource tools, the `mcp_servers` section |
+| `profile` | The user profile, with `config.userProfile` (`full` or `basic`; the profile's `userProfile`, default `full`, `off` leaves the module out; test instances get `basic`): the `user_profile` section from the `profile_context` server request at the run's start (kept as the conversation has it when the request fails), and the tools `user_profile_read` (`full` only) and `user_profile_propose` (approval `never`; at most 3 proposals a run, a conversation that used a web tool says so). Reading an entry the user marked "on request" raises a `permission` host request of its own in every approval mode ("允许一次 / 本次会话都允许 / 拒绝", `labels`), recorded as a `REVIEW_ENTRY_TYPE` entry; "for this session" is kept until the next session. A proposal is only stored for the user to accept: the server's `ProfileStore` merges it with a similar pending one, or answers that the profile already says it or that the user declined one like it |
 | `group` | The `capydesk_group` section (member instances only) |
+| `memory` | The agent's memory, with `config.memory` (its profile turns memory on): the `agent_memory` section (its notes within a token budget) and `recent_sessions` (its latest earlier conversations, kept as the conversation first got them), from the `memory_context` server request at the run's start; the tools `memory_save` and `memory_forget` (only with `config.memory.writable`: chats, not group members or tasks; at most 10 changes a run), `memory_search`, `session_search` and `session_read` (approval `never`), all answered by the server's `MemoryStore`. It remembers the revision of every entry the agent saw and sends it with a change, so the model names only the id; an entry it hasn't seen can't be changed. A conversation that used a web tool marks what it saves `web`. In a dream's tidying run (`config.memory.dream`, the dream instance `d-<agent id>`, lib/memory/dream.ts) `memory_save` cites the conversations it comes from (`sessions`, required) instead of pinning, there is no `recent_sessions` section and the limit is `dream.changes` (40); the server applies the dream's write rules |
+| `dream` | Only in a dream's tidying run (`config.memory.dream`): `dream_suggest` (approval `never`, at most 5 a run) puts a scheduled task or a skill the user could set up into the wake report through the `dream_suggest` server request; nothing is set up |
+| `sessions` | Parallel sessions: while the agent has other chat tabs open (`config.parallelSessions`, switched with `configure` as tabs open and close), the `parallel_sessions` section (each other tab's id, conversation, status, current step and the files its run changed, from the `sessions_context` server request at the run's start) and the tools `sessions_list` and `session_send` (approval `never`; at most 5 notes a run). A note reaches the other tab as a `capydesk-session-note` custom message, injected as `context`: read before its next step, never starting a run, and kept by the server for the next start when that tab isn't running. Never for group members |
+| `subsessions` | Sub-sessions: with `config.subSessions` (the profile's `subSessions`; never for group members, tasks, tests, dreams or sub-sessions), `session_spawn` (approval `review`; at most 3 a run; sends a `subsession_spawn` server request with the title, the task, whether it needs the desktop and what the run's budget has left, `AgentSession.runBudget`) and `session_wait` (approval `never`; `subsession_wait` with the ids and a timeout, default 600 s, at most 1800 s; adds what each finished sub-session used to the run once, `AgentSession.addRunUsage`, which `finishTurn`'s budget check counts). In a sub-session (`config.subSession`) only the `sub_session` section: whose task it does, that the task comes from that session and not the user, and that its last message is the answer |
 | `workspaces` | The `capydesk_workspaces` section |
 | `desktop` | The desktop tools and the `capydesk_desktop` section |
 
@@ -504,7 +515,7 @@ A module (`CapySparkModule`, `capyspark/modules/types.ts`) may implement these h
 - `beforeRun()`;
 - `beforeToolCall()`: the first block wins; a throw blocks the call;
 - `afterToolCall()`: overrides merge in order;
-- `onSessionStart()`, `onEvent()`, `dispose()`.
+- `onSessionStart()`, `onConfigure(patch)` (`configure` changed these fields; `context.config` keeps the values the process started with), `onEvent()`, `dispose()`.
 
 Its `ModuleContext` gives:
 - the configuration;
@@ -522,11 +533,12 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Exposure:**
   - `direct` tools are declared like built-in tools.
   - `deferred` tools, and pi's default `codemode` (CapySpark has no code mode), become available once `tool_search` finds them. They then stay declared for the rest of the session, also after a restart.
-  - `hidden` tools are never offered.
+  - `hidden` tools are never offered. Neither is a tool whose parameter names a model provider would refuse (pi-mcp's `isMcpInputSchemaDeclarable`): one such tool would fail every request. The agent's log names it, and the MCP settings' connection test marks it.
 - **Connections:**
   - HTTP servers, and stdio servers with `direct` tools, connect when the module starts. The first run waits up to 10 s for servers whose tools are declared.
   - A stdio server whose tools are all deferred starts when first needed.
   - A stdio server unused for 10 minutes is stopped, and the next call starts it again.
+  - A stdio server that refuses `initialize` (a stateless server of MCP 2026-07-28) is started again with that protocol version, and its tool changes come over `subscriptions/listen`.
   - stdio servers run in the agent's sandbox, in the primary workspace, with the workspaces as MCP roots.
 - **Approval.** MCP tools have `approval: "review"` unless configured otherwise, so they go through the same pipeline. Tool names are `mcp__<server>__<tool>`.
 - **OAuth.** HTTP servers that sign in get access tokens from the gateway (`mcp.authorize`). Refresh tokens stay in the gateway.
@@ -536,7 +548,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 
 `capyspark/gateway.ts` (process), `lib/agent/model-gateway.ts` (server's client), `capyspark/llm.ts` (worker's client).
 
-- **Compatibility.** The gateway runs pi's `ModelRuntime` with pi-ai's providers, `auth.json`, `models.json`, OAuth refresh and the remote catalogs, so every vendor pi supports works the same way. A llama.cpp provider is added (`capyspark/gateway/llama/`).
+- **Compatibility.** The gateway runs pi's `ModelRuntime` with pi-ai's providers, `auth.json`, `models.json`, OAuth refresh and the remote catalogs, so every vendor pi supports works the same way. A llama.cpp provider is added (`capyspark/gateway/llama/`, pi 1.11's own, which pi doesn't export): the models a router can load on first use, thinking levels read from the chat template.
 - **Identity.** Requests carry CapySpark's own identity: user agent `CapySpark/<version> (<platform>; node/<version>; <arch>)`, and no pi attribution headers.
 - **Request options.** Options come from `settings.json` with pi's defaults: transport, timeouts, provider retries, thinking budgets. A caller may set `reasoning`, `sessionId`, `maxTokens`, `temperature`, `cacheRetention`, `toolChoice`.
 - **Worker socket** (`<stateDir>/run/gateway.sock`, JSONL; requests other than model calls time out after a minute):
@@ -546,6 +558,21 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Server admin (stdio):** `register_token`/`revoke_token`, `providers.list`, `auth.login`/`auth.answer`/`auth.cancel`/`auth.logout` (the settings page's sign-in flows), `mcp.*`, `credentials_changed`, `catalog.refresh`.
 - **Credentials.** Keys stay in the gateway: `lib/agent/settings.ts` writes `auth.json` (mode 600), and only the gateway reads it. Keys starting with `!` are rejected, because `ModelRuntime` would run them as a command. A saved key or custom model refreshes every agent's model list without a restart (`credentialsSaved`).
 - **`CAPYSPARK_OFFLINE`** is passed on as pi's `PI_OFFLINE` (no catalog fetches).
+
+### Voice messages
+
+A user message can hold recordings (`AudioContent` in `lib/agent/audio.ts`: 16 kHz mono WAV); what was said is in its text (`withVoice`). pi-ai's messages have no audio, so `capyspark/gateway/audio.ts` replaces each recording by a marker in the text and puts the provider's audio part in its place in `onPayload`, just before the request is sent:
+
+| API | Part |
+|---|---|
+| Chat Completions | `input_audio` with base64 and `format: "wav"`; a data URL for DashScope and Xiaomi; Qwen's omni models are asked for text only (`modalities`) |
+| Responses (OpenAI, Codex) | `input_audio` with a data URL in `audio_url` |
+| Gemini, Vertex | `inlineData` |
+| Mistral | `input_audio` with the base64 |
+
+- **Which models hear** (`Hearing`): the `audio` field of the model in `models.json` if it is there, else `takesAudio` (by API and id). `models.list` and `models.get` say so in `audio`. Other models get a note in place of the recording.
+- **A refusal.** Events are held back until the model answers. When the request fails with an error that can mean the audio (400, 415, 422, "not supported", not a login or a limit), it is sent again without recordings; if that works, the model counts as deaf until its credentials or settings change, and the caller gets `llm.notice` `audio_refused`.
+- **Transcripts** come from `voice.transcribe` (server only, `capyspark/gateway/voice.ts`).
 
 ## Session files
 
@@ -558,7 +585,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Size.** Files are read in 1 MiB chunks, so a session past V8's longest string (about 512 MiB) still opens.
 - **Location.** `<sessionDir>/<timestamp>_<id>.jsonl`. For `main` this is `<capySparkDir>/sessions/--<cwd with dashes>--/`, where pi kept it; other agents use `agents/<id>/sessions/`, and group members `groups/<id>/members/<agent>/sessions/`. `continue` opens the newest file, passing over files that aren't sessions. `open` (a restart) reopens the file; a session that never reached the disk (new, no message yet), or an empty file, begins again at that path with its id, so a restart never falls back to an older conversation.
 - **Projection.** `projection()` rebuilds the context from the active branch: messages, context edits applied, compaction summaries in place of older entries, and the current model and thinking level.
-- **Images.** `releaseImages()` replaces image data that left the context with a marker, so large base64 strings don't stay in memory. The file keeps them.
+- **Images and recordings.** `releaseImages()` replaces their data with a marker once they left the context, so large base64 strings don't stay in memory. The file keeps them. A recording is a content block of CapyDesk's own, `{type: "audio", mimeType: "audio/wav", data}`, which pi doesn't have.
 
 ## Compaction and screenshot pruning
 
@@ -576,6 +603,8 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - `releasePrunedScreenshots` also drops the pruned base64 from memory.
 
 `settings.json` `images.blockImages` replaces every image with a note.
+
+**Recordings** of voice messages are pruned the same way (`releaseOldRecordings`): past 6 of them, or 10 MB of base64, the oldest go until 3 (5 MB) are left; the newest message always keeps its own. Their transcripts stay in the text. For compaction a second counts as 32 tokens.
 
 ## Skills and prompt templates
 
@@ -658,6 +687,8 @@ Tests use `node:test` through tsx. `npm run test:capyspark` runs `scripts/test-c
 | `scripts/test-capyspark-tools.ts` | The built-in tools, including rg/fd against their fallbacks |
 | `scripts/test-capyspark-compaction.ts` | Token estimates, where the cut falls, split turns, repeated compaction, failures |
 | `scripts/test-capyspark-gateway.ts` | The gateway: providers from `ModelRuntime`, streaming over the socket, unknown tokens, reconnecting after a restart |
+| `scripts/test-capyspark-audio.ts` | Voice messages: which models hear, the request for each provider API, a provider that refuses, a worker with a recording in its session, pruning |
+| `scripts/test-capyspark-voice.ts` | Dictation through the gateway: providers that take audio, the requests of each kind |
 | `scripts/test-capyspark-mcp.ts` | MCP: configuration and values, OAuth files, exposure and `tool_search`, results, resources, the sandbox, real stdio and HTTP servers |
 | `scripts/test-capyspark-documents.ts` | `lib/document/` (XML and ZIP round trips, Word and PowerPoint edits across runs, Excel cells, shared formulas and recalculation, new documents) and the document tools and module |
 | `scripts/test-capyspark-browser.ts` | Browser discovery, the URL policy, keys, snapshot rendering, pieces and change lists; with a Chrome or Chromium installed (else skipped), the browser itself, headless, against a local site: reading (shadow DOM, iframes, hidden parts), clicks, a covered element, styled radio buttons, dialogs, forms, refs of an earlier page, new tabs, scrolling, screenshots, long pages, downloads, a browser that dies, the WebSocket transport, and the module's checks before approval |

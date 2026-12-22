@@ -1,13 +1,13 @@
 "use client";
 
-import { ArrowLeft, FlaskConical, FolderTree, Inbox, Monitor, Settings2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { ArrowLeft, Brain, FlaskConical, FolderTree, Inbox, Monitor, Moon, Settings2, SquarePlus, UserRound, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { signOut, useAccessStatus } from "@/components/access";
 import type { OverlayMark, OverlayWindow } from "@/components/agent-overlay";
 
 import { AgentAvatar } from "@/components/agents/agent-avatar";
-import { agentActivity, agentLabel, AgentRail } from "@/components/agents/agent-rail";
+import { agentActivity, agentLabel, AgentRail, isOwnAgent } from "@/components/agents/agent-rail";
 import { AgentSettingsDialog, CreateAgentDialog } from "@/components/agents/agent-settings";
 import { AgentTestDialog } from "@/components/agents/agent-test-dialog";
 import { AgentSwitcher } from "@/components/agents/agent-switcher";
@@ -16,18 +16,23 @@ import { ApprovalInbox, ApprovalInboxContent, pendingAgents } from "@/components
 import { FileLinkContext, toBase64, type UploadFiles } from "@/components/chat/attachments";
 import { VoiceContext } from "@/components/chat/voice";
 import { ChatPanel, IconButton, type ChatHeaderAction } from "@/components/chat/chat-panel";
-import { PathLabelContext } from "@/components/chat/tool-card";
+import { MemoryUndoContext, OpenTabContext, PathLabelContext } from "@/components/chat/tool-card";
 import { DesktopApp, type DesktopAgentProps } from "@/components/desktop-app";
 import type { DesktopAgentChip } from "@/components/desktop-status";
 import { FilePanel, type PanelWorkspace } from "@/components/files/file-panel";
 import { GroupChat } from "@/components/groups/group-chat";
 import { defaultGroupInput, GroupSettingsDialog } from "@/components/groups/group-settings";
+import { MobileNav } from "@/components/mobile-nav";
 import { useAgents } from "@/components/use-agents";
 import { WorkspaceLayout } from "@/components/workspace-layout";
 import { WorkspacesDialog } from "@/components/workspaces/workspaces-dialog";
 import { KnowledgeDialog } from "@/components/knowledge/knowledge-dialog";
 import { UsageDialog } from "@/components/usage/usage-dialog";
 import { SessionsDialog } from "@/components/chat/sessions-dialog";
+import { MemoryDialog, type MemoryView } from "@/components/memory/memory-dialog";
+import { dreamCountsText } from "@/components/memory/dreams";
+import { ProfileDialog, type ProfileView } from "@/components/profile/profile-dialog";
+import { SessionTabs, tabName, tabsOf, tabTitle, userTabCount } from "@/components/chat/session-tabs";
 import { RunReportDialog } from "@/components/reports/run-report-dialog";
 import { BoardDialog } from "@/components/tasks/board-dialog";
 import { TasksDialog } from "@/components/tasks/tasks-dialog";
@@ -35,7 +40,11 @@ import { RunReportContext } from "@/components/reports/report-context";
 import type { ReportTarget } from "@/lib/agent/protocol";
 import { localDay, type UsageReport } from "@/lib/usage/usage-config";
 import { UPLOAD_FOLDER } from "@/lib/agent/attachments";
-import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList } from "@/lib/agent/protocol";
+import type { AgentSummary, DesktopWindowInfo, LaterChange, McpServerList, SkillInput } from "@/lib/agent/protocol";
+import type { DreamState, DreamSuggestion } from "@/lib/memory/memory-config";
+import { isValidCron } from "@/lib/tasks/cron";
+import { maxSessions, parseTabInstanceId } from "@/lib/agent/agent-config";
+import { MEMORY_LIMITS } from "@/lib/memory/memory-config";
 import { memberInstanceId, type GroupInput, type GroupSummary } from "@/lib/group/group-config";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
 
@@ -47,7 +56,14 @@ export function Workspace() {
   const { agent, agents, selectedId, select } = hub;
   const { state } = agent;
   const [mobileView, setMobileView] = useState<"chat" | "desktop">("chat");
-  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "tasks" | "board" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "test" | "create" | "skills" | "knowledge" | "workspaces" | "group" | "create-group" | "usage" | "sessions" | "memory" | "profile" | "tasks" | "board" | null>(null);
+  /** The user profile page's first tab (its proposals, when opened from their badge). */
+  const [profileView, setProfileView] = useState<ProfileView>("basics");
+  /** The memory panel's first page (梦境, from the chat's banner). */
+  const [memoryView, setMemoryView] = useState<MemoryView>("active");
+  /** A dream's suggestion, opened in the task or skill dialog. */
+  const [taskPrefill, setTaskPrefill] = useState<{ name: string; agentId: string; prompt: string; cron?: string } | null>(null);
+  const [skillPrefill, setSkillPrefill] = useState<SkillInput | null>(null);
   const [rightTab, setRightTab] = useState<"desktop" | "files">("desktop");
   const [desktopTab, setDesktopTab] = useState(SHARED_DESKTOP);
   /** The run report shown, if any. */
@@ -89,6 +105,17 @@ export function Workspace() {
     select(id);
     setMobileView("chat");
   };
+  // The tab last open for each agent: choosing the agent again (rail, switcher) goes back to it.
+  const lastTabs = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const base = parseTabInstanceId(selectedId)?.agentId;
+    if (base) lastTabs.current[base] = selectedId;
+    else lastTabs.current[selectedId] = selectedId;
+  }, [selectedId]);
+  const chooseAgent = (id: string) => {
+    const last = lastTabs.current[id];
+    selectAgent(last && agents?.some((item) => item.id === last && item.tab?.agentId === id) ? last : id);
+  };
   const openGroup = (id: string) => {
     hub.openGroup(id);
     setMemberView(null);
@@ -117,7 +144,16 @@ export function Workspace() {
   const bounded = inGroup && !showingMember
     ? (agents ?? []).some((item) => item.group?.id === hub.group?.id && item.boundary !== "off")
     : summary?.boundary !== undefined && summary.boundary !== "off";
-  const own = (agents ?? []).filter((item) => !item.group && !item.task);
+  const own = (agents ?? []).filter(isOwnAgent);
+  // The agent's chat tabs (its own and its session instances), when an agent of the user's is open.
+  const baseId = summary?.tab?.agentId ?? (summary && isOwnAgent(summary) ? summary.id : null);
+  /** The agent itself, when one of its tabs is open (its dreams are on it). */
+  const baseSummary = baseId ? agents?.find((item) => item.id === baseId) : undefined;
+  const agentTabs = baseId ? tabsOf(agents, baseId) : [];
+  // Sub-sessions don't count toward the agent's tab limit.
+  const userTabs = userTabCount(agentTabs);
+  const tabLimit = state?.profile ? maxSessions(state.profile) : userTabs + 1;
+  const [tabError, setTabError] = useState<string | null>(null);
   const panelWorkspaces = useMemo(() => {
     if (groupSummary && !showingMember) {
       // The group's own workspaces: the group workspace (NOTES.md first) and the others.
@@ -161,13 +197,20 @@ export function Workspace() {
 
   // Tool cards name files by workspace: "工作区名 / 相对路径".
   const pathLabel = useMemo(() => workspacePathLabel(summary?.workspaces ?? [], hub.workspaces), [summary?.workspaces, hub.workspaces]);
+  // A memory_save card's 撤销 (the memory is the agent's, whichever tab asks).
+  const undoMemory = useCallback(async (change: { id: string; commit: string; revision: number }) => {
+    await hub.request({ type: "memory_undo", agentId: selectedId, ...change });
+  }, [hub, selectedId]);
+  /** A sub-session's tab: one conversation, no history to switch to (docs/multi-session-memory-design.md, part 6). */
+  const subTab = Boolean(summary?.tab?.parent);
   const { request } = hub;
   const spent = useAgentSpent(request, dialog === "settings" ? profile?.id ?? null : null);
   const listMcpServers = useCallback(() => request<McpServerList>({ type: "list_mcp_servers" }), [request]);
   const fileLinks = useMemo(() => ({ canOpen: canOpenGroupFile, open: openGroupFile }), [canOpenGroupFile, openGroupFile]);
   const voice = useMemo(() => ({
     settings: hub.voice,
-    transcribe: async (data: string) => (await request<{ text: string }>({ type: "transcribe", data })).text,
+    transcribe: async (data: string, model?: { provider: string; id: string }) =>
+      (await request<{ text: string }>({ type: "transcribe", data, ...(model ? { model: { provider: model.provider, id: model.id } } : {}) })).text,
   }), [hub.voice, request]);
 
   // Files attached in the chat go into its working directory: the agent's primary workspace, or the group workspace.
@@ -182,30 +225,76 @@ export function Workspace() {
     return paths;
   } : undefined, [uploadTarget, request]);
 
+  const openProfile = (view: ProfileView = "basics") => {
+    setProfileView(view);
+    setDialog("profile");
+  };
+  const openMemory = (view: MemoryView = "active") => {
+    setMemoryView(view);
+    setDialog("memory");
+  };
+  /** A dream suggested a scheduled task or a skill: the dialog opens on it, for the user to set up or not. */
+  const openSuggestion = (agentId: string, suggestion: DreamSuggestion) => {
+    if (suggestion.kind === "task") {
+      setTaskPrefill({
+        name: suggestion.title,
+        agentId,
+        prompt: suggestion.prompt ?? suggestion.reason,
+        ...(suggestion.schedule && isValidCron(suggestion.schedule) ? { cron: suggestion.schedule } : {}),
+      });
+      setDialog("tasks");
+    } else {
+      setSkillPrefill({ name: "", description: `${suggestion.title}：${suggestion.reason}`.slice(0, 500), body: suggestion.prompt ?? `# ${suggestion.title}\n\n${suggestion.reason}\n` });
+      setDialog("skills");
+    }
+  };
+  const profilePending = hub.userProfile.pending;
   const switcher = (
     <AgentSwitcher
       agents={agents}
       selectedId={selectedId}
-      onSelect={selectAgent}
+      onSelect={chooseAgent}
       onCreate={() => setDialog("create")}
-      onOpenSkills={() => setDialog("skills")}
-      onOpenKnowledge={() => setDialog("knowledge")}
-      onOpenWorkspaces={() => setDialog("workspaces")}
-      onOpenUsage={() => setDialog("usage")}
-      onOpenTasks={() => setDialog("tasks")}
-      onOpenBoard={() => setDialog("board")}
       groups={hub.groups}
       selectedGroup={inGroup && !showingMember ? groupSummary : null}
       onSelectGroup={openGroup}
       onCreateGroup={() => setDialog("create-group")}
-      onSignOut={onSignOut}
     />
   );
+  /** The pages of the machine, not of one agent: at the foot of the agent list, or on phones under 更多. */
+  const pages = {
+    onOpenSkills: () => setDialog("skills"),
+    onOpenKnowledge: () => setDialog("knowledge"),
+    onOpenWorkspaces: () => setDialog("workspaces"),
+    onOpenUsage: () => setDialog("usage"),
+    onOpenTasks: () => setDialog("tasks"),
+    onOpenBoard: () => setDialog("board"),
+    onOpenProfile: () => openProfile(profilePending ? "proposals" : "basics"),
+    onSignOut,
+  };
   const inbox: ComponentProps<typeof ApprovalInbox> = {
     agents,
     excludeId: inGroup && !showingMember ? "" : selectedId,
     onRespond: (agentId, id, response) => hub.sendRaw({ type: "ui_response", agentId, id, ...response }),
     onOpen: selectAgent,
+  };
+
+  /** Another chat tab for the open agent: a new conversation, or `sessionId`; it opens once the server confirms. */
+  const openTab = (sessionId?: string) => {
+    if (!baseId) return;
+    setTabError(null);
+    request<{ instanceId: string }>({ type: "open_tab", agentId: baseId, ...(sessionId ? { sessionId } : {}) })
+      .then(({ instanceId }) => selectAgent(instanceId), (error: Error) => setTabError(error.message));
+  };
+  const closeTab = (id: string) => {
+    setTabError(null);
+    // Closing the open tab: the one before it opens.
+    if (id === selectedId) {
+      const at = agentTabs.findIndex((tab) => tab.id === id);
+      const next = agentTabs[at - 1] ?? agentTabs[at + 1];
+      if (next) selectAgent(next.id);
+    }
+    request({ type: "close_tab", instanceId: id }).catch((error: Error) => setTabError(error.message));
   };
 
   let chat: ReactNode;
@@ -224,12 +313,23 @@ export function Workspace() {
         onOpenSettings={() => setDialog("group")}
         onOpenMember={openMember}
         onLoadEarlier={hub.loadEarlierGroupMessages}
-        onShowDesktop={() => setMobileView("desktop")}
         canOpenFile={canOpenGroupFile}
         onOpenFile={openGroupFile}
         upload={upload}
         title={switcher}
-        headerActions={<ApprovalInbox {...inbox} />}
+        headerActions={(
+          <>
+            {profilePending > 0 && (
+              <IconButton title={`用户资料有 ${profilePending} 个提议待确认`} onClick={() => openProfile("proposals")}>
+                <span className="relative">
+                  <UserRound className="size-4" />
+                  <span className="absolute -right-2 -top-2 rounded-full bg-amber-400 px-1 text-[10px] font-semibold leading-4 text-zinc-950">{profilePending}</span>
+                </span>
+              </IconButton>
+            )}
+            <ApprovalInbox {...inbox} />
+          </>
+        )}
       />
     ) : (
       <div className="flex h-full items-center justify-center text-sm text-zinc-500">这个群组已不存在。</div>
@@ -239,7 +339,12 @@ export function Workspace() {
     const taskOf = summary?.task;
     const waiting = pendingAgents(agents, inbox.excludeId);
     const count = waiting.reduce((sum, item) => sum + item.requests.length, 0);
-    const testing = hub.agentTests[selectedId]?.state === "running";
+    const testing = hub.agentTests[baseId ?? selectedId]?.state === "running";
+    // Settings and tests are the agent's: from one of its extra tabs they open on the agent's own.
+    const openAgentDialog = (which: "settings" | "test") => {
+      if (summary?.tab) selectAgent(summary.tab.agentId);
+      setDialog(which);
+    };
     const headerActions: ChatHeaderAction[] = [{
       id: "approvals",
       label: count ? `其他 Agent 有 ${count} 个请求待处理` : "其他 Agent 的请求",
@@ -247,23 +352,56 @@ export function Workspace() {
       badge: count,
       renderPanel: (close) => <ApprovalInboxContent waiting={waiting} onRespond={inbox.onRespond} onOpen={inbox.onOpen} onClose={close} />,
     }];
+    if (profilePending > 0) {
+      headerActions.push({
+        id: "profile-proposals",
+        label: `用户资料有 ${profilePending} 个提议待确认`,
+        icon: <UserRound className="size-4" />,
+        badge: profilePending,
+        onClick: () => openProfile("proposals"),
+      });
+    }
     if (!member && !taskOf) {
+      // With one tab, a button for another; with several, the tab row has "+".
+      if (agentTabs.length === 1) {
+        headerActions.push({
+          id: "new-tab",
+          label: "新标签页：同时开始另一个对话",
+          icon: <SquarePlus className="size-4" />,
+          onClick: () => openTab(),
+          disabled: !agent.connected || agentTabs.length >= tabLimit,
+        });
+      }
+      if (profile?.memory?.enabled) {
+        headerActions.push({
+          id: "memory",
+          label: "记忆",
+          icon: <Brain className="size-4" />,
+          onClick: () => openMemory("active"),
+        });
+      }
       headerActions.push({
         id: "test",
         label: testing ? "正在测试这个 Agent" : "测试 Agent",
         icon: <FlaskConical className={`size-4 ${testing ? "animate-pulse text-sky-300" : ""}`} />,
-        onClick: () => setDialog("test"),
+        onClick: () => openAgentDialog("test"),
         disabled: !profile,
       }, {
         id: "settings",
         label: "Agent 设置",
         icon: <Settings2 className="size-4" />,
-        onClick: () => setDialog("settings"),
+        onClick: () => openAgentDialog("settings"),
         disabled: !profile,
       });
     }
     chat = (
       <PathLabelContext.Provider value={pathLabel}>
+      <MemoryUndoContext.Provider value={undoMemory}>
+      <OpenTabContext.Provider value={member || taskOf ? null : (id: string) => {
+        // A session_spawn or session_wait card opens the sub-session's tab, while it is open.
+        if (agentTabs.some((tab) => tab.id === id)) selectAgent(id);
+        else setTabError("这个子会话已经关闭了。");
+      }}>
       <RunReportContext.Provider value={openReport}>
       <ChatPanel
         agent={agent}
@@ -272,9 +410,9 @@ export function Workspace() {
         onUndoRun={hub.versions ? async (workspaceId, commit) => {
           await hub.request({ type: "undo_run", workspaceId, commit });
         } : undefined}
-        onShowDesktop={() => setMobileView("desktop")}
         upload={upload}
-        onOpenSessions={member || taskOf ? undefined : () => setDialog("sessions")}
+        onOpenSessions={member || taskOf || subTab ? undefined : () => setDialog("sessions")}
+        canStartOver={!subTab}
         title={taskOf ? (
           <span className="flex min-w-0 items-center gap-1.5">
             <IconButton title="返回" className="shrink-0" onClick={() => selectAgent(taskOf.agentId)}>
@@ -299,8 +437,29 @@ export function Workspace() {
           </span>
         ) : switcher}
         headerActions={headerActions}
+        banner={!member && !taskOf && baseId && profile?.memory?.enabled ? (
+          <DreamBanner
+            dream={baseSummary?.dream}
+            onOpen={() => openMemory("dreams")}
+            onDismiss={(reportId) => void hub.request({ type: "dream_seen", agentId: baseId, reportId }).catch(() => {})}
+          />
+        ) : undefined}
+        tabs={!member && !taskOf && (agentTabs.length > 1 || tabError) ? (
+          <SessionTabs
+            tabs={agentTabs}
+            selectedId={selectedId}
+            canAdd={agent.connected && userTabs < tabLimit}
+            onSelect={selectAgent}
+            onNew={() => openTab()}
+            onClose={closeTab}
+            error={tabError}
+            onDismissError={() => setTabError(null)}
+          />
+        ) : undefined}
       />
       </RunReportContext.Provider>
+      </OpenTabContext.Provider>
+      </MemoryUndoContext.Provider>
       </PathLabelContext.Provider>
     );
   }
@@ -313,21 +472,28 @@ export function Workspace() {
           agents={agents}
           selectedId={selectedId}
           resources={hub.resources}
-          onSelect={selectAgent}
+          onSelect={chooseAgent}
           onCreate={() => setDialog("create")}
-          onOpenSkills={() => setDialog("skills")}
-          onOpenKnowledge={() => setDialog("knowledge")}
-          onOpenWorkspaces={() => setDialog("workspaces")}
-          onOpenUsage={() => setDialog("usage")}
-          onOpenTasks={() => setDialog("tasks")}
-          onOpenBoard={() => setDialog("board")}
+          {...pages}
+          profilePending={profilePending}
           runningTasks={hub.tasks.filter((task) => task.running).length}
           groups={hub.groups}
           selectedGroupId={hub.group?.id ?? null}
           unread={unread}
           onSelectGroup={openGroup}
           onCreateGroup={() => setDialog("create-group")}
-          onSignOut={onSignOut}
+        />
+      )}
+      nav={(
+        <MobileNav
+          {...pages}
+          current={mobileView === "chat" ? "chat" : rightTab}
+          onPick={(tab) => {
+            setMobileView(tab === "chat" ? "chat" : "desktop");
+            if (tab !== "chat") setRightTab(tab);
+          }}
+          requests={(agents ?? []).reduce((sum, item) => sum + item.requests.length, 0)}
+          profilePending={profilePending}
         />
       )}
       chat={(
@@ -353,7 +519,6 @@ export function Workspace() {
                 ) : undefined
               }
               agent={desktopAgent}
-              onShowChat={() => setMobileView("chat")}
             />
           </div>
           {rightTab === "files" && (
@@ -364,8 +529,7 @@ export function Workspace() {
                 request={hub.request}
                 agents={own}
                 ticks={hub.fileTicks}
-                onShowChat={() => setMobileView("chat")}
-                reveal={reveal}
+                  reveal={reveal}
                 onRevealed={clearReveal}
               />
             </div>
@@ -373,7 +537,7 @@ export function Workspace() {
         </>
       )}
     >
-      {dialog === "settings" && profile && !summary?.group && (
+      {dialog === "settings" && profile && !summary?.group && !summary?.tab && (
         <AgentSettingsDialog
           key={profile.id}
           profile={profile}
@@ -388,6 +552,7 @@ export function Workspace() {
           onOpenSkills={() => setDialog("skills")}
           onOpenKnowledge={() => setDialog("knowledge")}
           onOpenWorkspaces={() => setDialog("workspaces")}
+          onOpenProfile={() => openProfile("basics")}
           onSave={(input) => {
             if (hub.sendRaw({ type: "update_agent", agentId: profile.id, profile: input })) setDialog(null);
           }}
@@ -403,6 +568,7 @@ export function Workspace() {
           onTest={() => setDialog("test")}
           browserGate={summary?.browserGate}
           onBrowserGate={(op) => hub.request({ type: "browser_gate", agentId: profile.id, op })}
+          models={state?.models}
           onClose={() => setDialog(null)}
         />
       )}
@@ -413,7 +579,47 @@ export function Workspace() {
           agentName={summary.name}
           request={hub.request}
           busy={summary.status === "running" || summary.requests.length > 0}
-          onOpened={agent.returnToLatest}
+          tabNames={Object.fromEntries(agentTabs.map((tab) => [tab.id, `${tabName(tab)} · ${tabTitle(tab)}`]))}
+          canOpenTab={userTabs < tabLimit}
+          onOpened={(tab) => {
+            if (tab && tab !== summary.id) selectAgent(tab);
+            else agent.returnToLatest();
+          }}
+          onOpenInTab={(sessionId) => openTab(sessionId)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "memory" && summary && profile && baseId && (
+        <MemoryDialog
+          key={baseId}
+          agentId={summary.id}
+          agentName={profile.name}
+          coreTokens={profile.memory?.coreTokens ?? MEMORY_LIMITS.coreTokens.default}
+          workspaces={(summary.workspaces ?? []).flatMap((grant) => {
+            const workspace = hub.workspaces.find((item) => item.id === grant.id);
+            return workspace ? [{ id: workspace.id, name: workspace.name }] : [];
+          })}
+          tick={hub.memoryTicks[baseId] ?? 0}
+          request={hub.request}
+          onOpenSettings={() => {
+            if (summary.tab) selectAgent(summary.tab.agentId);
+            setDialog("settings");
+          }}
+          onOpenProfile={() => openProfile("entries")}
+          initialView={memoryView}
+          dream={baseSummary?.dream}
+          onSuggest={(suggestion) => openSuggestion(baseId, suggestion)}
+          onOpenProposals={() => openProfile("proposals")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog === "profile" && (
+        <ProfileDialog
+          initialView={profileView}
+          tick={hub.profileTick}
+          identity={hub.knowledgeIdentity}
+          request={hub.request}
+          onOpenKnowledge={() => setDialog("knowledge")}
           onClose={() => setDialog(null)}
         />
       )}
@@ -429,7 +635,11 @@ export function Workspace() {
             setDialog(null);
             selectAgent(instanceId);
           }}
-          onClose={() => setDialog(null)}
+          prefill={taskPrefill ?? undefined}
+          onClose={() => {
+            setTaskPrefill(null);
+            setDialog(null);
+          }}
         />
       )}
       {dialog === "board" && (
@@ -450,13 +660,13 @@ export function Workspace() {
           request={hub.request}
           onClose={() => setDialog(null)}
           onEditAgent={(agentId) => {
-            if (!agents?.some((item) => item.id === agentId && !item.group && !item.task)) return;
+            if (!agents?.some((item) => item.id === agentId && isOwnAgent(item))) return;
             selectAgent(agentId);
             setDialog("settings");
           }}
         />
       )}
-      {dialog === "test" && profile && !summary?.group && (
+      {dialog === "test" && profile && !summary?.group && !summary?.tab && (
         <AgentTestDialog
           key={profile.id}
           agentName={profile.name}
@@ -528,7 +738,16 @@ export function Workspace() {
         />
       )}
       {dialog === "skills" && (
-        <SkillLibraryDialog skills={hub.skills} agents={own} request={hub.request} onClose={() => setDialog(null)} />
+        <SkillLibraryDialog
+          skills={hub.skills}
+          agents={own}
+          request={hub.request}
+          prefill={skillPrefill ?? undefined}
+          onClose={() => {
+            setSkillPrefill(null);
+            setDialog(null);
+          }}
+        />
       )}
       {dialog === "knowledge" && (
         <KnowledgeDialog
@@ -645,7 +864,7 @@ function groupInputOf(group: GroupSummary): GroupInput {
 function uniqueDesktops(agents: AgentSummary[]): AgentSummary[] {
   const seen = new Set<string>();
   return agents
-    .filter((agent) => !agent.group && !agent.task)
+    .filter(isOwnAgent)
     .filter((agent) => agent.desktop.id && !seen.has(agent.desktop.id) && seen.add(agent.desktop.id));
 }
 
@@ -819,4 +1038,35 @@ function useAgentSpent(request: ReturnType<typeof useAgents>["request"], agentId
     };
   }, [request, agentId]);
   return spent && spent.id === agentId ? spent : null;
+}
+
+/** When a dream ended, in words: 今天、昨晚 or the date. */
+function dreamWhen(iso: string): string {
+  const date = new Date(iso);
+  const today = new Date();
+  const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+    - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000);
+  if (days <= 0) return date.getHours() < 6 ? "今天凌晨" : "今天";
+  if (days === 1) return date.getHours() >= 18 ? "昨晚" : "昨天";
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+/** The latest dream's wake report, until the user has looked at it: "昨晚整理了记忆：新增 3 条…  [查看]". */
+function DreamBanner({ dream, onOpen, onDismiss }: { dream?: DreamState; onOpen: () => void; onDismiss: (reportId: string) => void }) {
+  const last = dream?.last;
+  if (!last || last.seen || dream?.running) return null;
+  const failed = last.status === "error" || last.status === "aborted";
+  const text = failed
+    ? `${dreamWhen(last.finished)}的梦境没有完成${last.added + last.changed + last.archived ? `（${dreamCountsText(last)}）` : ""}`
+    : `${dreamWhen(last.finished)}整理了记忆：${dreamCountsText(last)}`;
+  return (
+    <div className={`flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs ${failed ? "bg-amber-500/10 text-amber-100" : "bg-indigo-500/10 text-indigo-100"}`}>
+      <Moon className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{text}</span>
+      <button type="button" onClick={onOpen} className="shrink-0 underline hover:text-white">查看</button>
+      <button type="button" aria-label="知道了" title="知道了" onClick={() => onDismiss(last.id)} className="shrink-0 opacity-70 hover:opacity-100">
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
 }

@@ -3,6 +3,7 @@
 import { KeyRound, Loader2, Mic, Plug } from "lucide-react";
 import { useState } from "react";
 
+import { apiCarriesAudio, takesAudio } from "@/lib/agent/audio";
 import {
   CUSTOM_PROVIDER_APIS,
   type CustomProviderApi,
@@ -255,6 +256,17 @@ export function ApiKeyForm({
               />
               模型支持图片输入（桌面操作需要）
             </label>
+            {apiCarriesAudio(custom.api) && (
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={custom.supportsAudio ?? takesAudio({ api: custom.api, provider: custom.provider, id: custom.modelId })}
+                  onChange={(e) => setCustom({ ...custom, supportsAudio: e.target.checked })}
+                  className="accent-sky-500"
+                />
+                模型支持语音输入（麦克风录下的话直接发给它听）
+              </label>
+            )}
             <details className="rounded-md border border-white/10 px-2.5 py-2">
               <summary className="cursor-pointer text-xs text-zinc-400">高级设置</summary>
               <div className="mt-3 space-y-3">

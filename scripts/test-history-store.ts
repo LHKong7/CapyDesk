@@ -209,6 +209,26 @@ test("long screenshot history reads a bounded suffix and returns a bounded page"
   }
 });
 
+test("a photo or a long voice message doesn't push the messages before it off the page", async (t) => {
+  const entries: Entry[] = [];
+  let parent: string | null = null;
+  for (let i = 0; i < 6; i++) {
+    const attached = i === 5 ? { type: "audio", mimeType: "audio/wav", data: "A".repeat(3_000_000) } : i === 3 ? { type: "image", mimeType: "image/jpeg", data: "A".repeat(2_000_000) } : null;
+    entries.push(message(`u${i}`, parent, "user", [{ type: "text", text: "看" }, ...(attached ? [attached] : [])]), message(`a${i}`, `u${i}`, "assistant", "好"));
+    parent = `a${i}`;
+  }
+  const { history } = await fixture(t, entries);
+  const page = await history.page({ leafId: "a5" });
+  assert.equal(page.messages.length, 12);
+  assert.equal((page.messages[10].content as { data?: string }[])[1].data?.length, 3_000_000, "with their data, which HistoryMedia takes out");
+
+  // Still bounded: many of them are several pages.
+  const many = await fixture(t, Array.from({ length: 12 }, (_, i) => message(`m${i}`, i ? `m${i - 1}` : null, "user", [{ type: "image", mimeType: "image/jpeg", data: "A".repeat(2_000_000) }])));
+  const last = await many.history.page({ leafId: "m11" });
+  assert.ok(last.messages.length >= 4 && last.messages.length <= 6, `${last.messages.length} messages`);
+  assert.ok(last.olderCursor);
+});
+
 test("reviews without tool results are preserved, while unrelated metadata is not retained", async (t) => {
   const { file, history } = await fixture(t, [message("user", null), message("calls", "user", "assistant", [
     { type: "toolCall", id: "pending-call", name: "bash", arguments: {} },

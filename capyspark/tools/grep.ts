@@ -16,7 +16,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-import { resolveToCwd } from "./path-utils";
+import { findExisting } from "./path-utils";
 import { DEFAULT_MAX_BYTES, formatSize, GREP_MAX_LINE_LENGTH, truncateHead, truncateLine, type TruncationResult } from "./truncate";
 import type { ToolDef, ToolResult } from "./types";
 import { escapeRegExp, GlobMatcher, walkTree } from "./walk";
@@ -347,7 +347,7 @@ export function createGrepTool(options: GrepToolOptions = {}): ToolDef<GrepToolI
       const { signal } = ctx;
       if (signal.aborted) throw new Error("Operation aborted");
 
-      const searchPath = resolveToCwd(searchDir || ".", ctx.cwd);
+      const searchPath = findExisting(searchDir || ".", ctx.cwd).absolutePath;
       let isDirectory: boolean;
       try {
         isDirectory = (await stat(searchPath)).isDirectory();

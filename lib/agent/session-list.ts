@@ -9,7 +9,8 @@ import fs from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
-import { splitAttachments } from "./attachments";
+import { SESSION_NOTE_TYPE } from "./approval-shared";
+import { saidText, splitAttachments } from "./attachments";
 import type { SessionInfo, SessionMatch } from "./protocol";
 
 export type { SessionInfo, SessionMatch };
@@ -88,8 +89,7 @@ function contentText(content: unknown): string {
 
 /** A message's text as a title: attachments and whitespace removed, shortened. */
 export function titleOf(text: string): string {
-  const { text: body, paths } = splitAttachments(text);
-  const line = body.replace(/\s+/g, " ").trim() || paths.map((file) => path.basename(file)).join("、");
+  const line = saidText(text).replace(/\s+/g, " ").trim() || splitAttachments(text).paths.map((file) => path.basename(file)).join("、");
   const chars = [...line];
   return chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS).join("")}…` : line;
 }
@@ -106,6 +106,11 @@ function entryText(entry: Json): { role: "user" | "assistant" | "custom"; text: 
   }
   if (entry.type === "custom_message" && entry.display === true) return { role: "custom", text: contentText(entry.content), at };
   return null;
+}
+
+function isSessionNote(entry: Json): boolean {
+  const message = entry.message as Json | undefined;
+  return (entry.type === "custom_message" ? entry.customType : message?.customType) === SESSION_NOTE_TYPE;
 }
 
 /** The session's id, start time and first user message (cached: none of them change once written). */
@@ -125,7 +130,8 @@ async function headOf(file: string, info: fs.Stats): Promise<{ id: string | null
       return;
     }
     const shown = entryText(value);
-    if (shown && (shown.role === "user" || shown.role === "custom") && shown.text.trim()) {
+    // A note from another tab (session_send) doesn't name the conversation.
+    if (shown && (shown.role === "user" || (shown.role === "custom" && !isSessionNote(value))) && shown.text.trim()) {
       title = titleOf(shown.text);
       return false;
     }
@@ -200,6 +206,19 @@ export async function listSessions(dir: string): Promise<SessionInfo[]> {
   return sessions;
 }
 
+/** The title a session is listed with (the user's, or its first message); null while nothing was said or the file is missing. */
+export async function sessionTitle(file: string): Promise<string | null> {
+  let info: fs.Stats;
+  try {
+    info = await stat(file);
+  } catch {
+    return null;
+  }
+  const head = await headOf(file, info);
+  const named = head.id ? readTitles(path.dirname(file))[head.id] : undefined;
+  return named ?? head.title;
+}
+
 /** The file of a session in the directory. */
 export async function findSession(dir: string, sessionId: string): Promise<string | null> {
   if (!/^[0-9a-f-]{36}$/.test(sessionId)) return null;
@@ -248,7 +267,7 @@ export async function searchSessions(
       if (!shown) return;
       const index = shown.text.toLowerCase().indexOf(lower);
       if (index === -1) return;
-      const text = shown.role === "user" || shown.role === "custom" ? splitAttachments(shown.text).text : shown.text;
+      const text = shown.role === "user" || shown.role === "custom" ? saidText(shown.text) : shown.text;
       const at = text.toLowerCase().indexOf(lower);
       hits.push({ entryId: entry.id, role: shown.role, snippet: snippet(at === -1 ? shown.text : text, at === -1 ? index : at, needle.length), at: shown.at });
       if (hits.length >= hitsPerSession) return false;
@@ -258,4 +277,21 @@ export async function searchSessions(
     }
   }
   return results;
+}
+
+/** When a session file's conversation started (its header's timestamp), or null. */
+export function sessionStarted(file: string): string | null {
+  try {
+    const handle = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(4096);
+      const read = fs.readSync(handle, buffer, 0, buffer.length, 0);
+      const header = JSON.parse(buffer.subarray(0, read).toString("utf8").split("\n")[0]) as { type?: string; timestamp?: unknown };
+      return header.type === "session" && typeof header.timestamp === "string" && !Number.isNaN(Date.parse(header.timestamp)) ? header.timestamp : null;
+    } finally {
+      fs.closeSync(handle);
+    }
+  } catch {
+    return null;
+  }
 }

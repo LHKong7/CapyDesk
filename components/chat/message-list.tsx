@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, ClipboardList, History, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, BookOpen, Brain, ChevronDown, ChevronUp, CircleStop, ClipboardList, GitBranchPlus, History, Loader2, MessageSquareShare, TriangleAlert } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 
+import { SESSION_NOTE_TYPE, SUBSESSION_TASK_TYPE, type SessionNoteDetails, type SubSessionTaskDetails } from "@/lib/agent/approval-shared";
 import type { HistoryView } from "@/lib/agent/history-controller";
 import type { ChatMessage, ContentBlock, ReviewRecord, TranscriptState } from "@/lib/agent/protocol";
 import type { StreamingToolCall } from "@/lib/agent/transcript";
@@ -12,6 +13,7 @@ import { RunReportContext } from "@/components/reports/report-context";
 
 import { AttachedFiles, FileLinkContext } from "./attachments";
 import { Markdown } from "./markdown";
+import { VoiceMessage } from "./recordings";
 import { ToolCard } from "./tool-card";
 
 interface HistoryNavigation {
@@ -31,8 +33,8 @@ interface HistoryNavigation {
  */
 const SKILL_INVOCATION = /^<skill name="([^"]+)" location="[^"]*">\n[\s\S]*?\n<\/skill>\s*/;
 
-function UserText({ text: whole }: { text: string }) {
-  const { text, paths } = splitAttachments(whole);
+function UserText({ text: whole, recordings }: { text: string; recordings: (string | undefined)[] }) {
+  const { text, voice, paths, imagesLeftOut } = splitAttachments(whole);
   const skill = SKILL_INVOCATION.exec(text);
   const rest = skill ? text.slice(skill[0].length) : text;
   return (
@@ -43,7 +45,9 @@ function UserText({ text: whole }: { text: string }) {
         </p>
       )}
       {rest && <p className="whitespace-pre-wrap break-words">{rest}</p>}
+      {voice.map((note, i) => <VoiceMessage key={i} note={note} src={recordings[i]} />)}
       <AttachedFiles paths={paths} />
+      {imagesLeftOut > 0 && <p className="text-xs text-amber-200">有 {imagesLeftOut} 张图片太大或格式不对，没有发给模型。</p>}
     </>
   );
 }
@@ -130,8 +134,12 @@ export function MessageList({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <HistoryToolbar {...history} />
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      {/* On phones "浏览历史" is at the start of the messages, so it takes no height from them. */}
+      <div className={history.view.active || history.view.error ? "" : "phone:hidden"}><HistoryToolbar {...history} /></div>
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 phone:px-3">
+        {!history.view.active && !history.view.error && (
+          <div className="-mt-3 mb-2 flex justify-center wide:hidden"><HistoryToolbar {...history} /></div>
+        )}
         {visible.length === 0 && (!running || historical) ? (
           empty
         ) : (
@@ -157,7 +165,7 @@ export function MessageList({
         )}
       </div>
       {footer && (
-        <div aria-label="当前任务状态" className="max-h-[40dvh] shrink-0 space-y-3 overflow-y-auto border-t border-white/10 px-4 py-3">
+        <div aria-label="当前任务状态" className="max-h-[40dvh] shrink-0 space-y-3 phone:max-h-[60%] phone:px-3 overflow-y-auto border-t border-white/10 px-4 py-3">
           {footer}
         </div>
       )}
@@ -169,7 +177,7 @@ function HistoryToolbar({ view, available, connected, onBrowse, onEarlier, onNew
   if (!available && !view.active) return null;
   const buttonClass = "inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-zinc-300 hover:bg-white/10 disabled:opacity-40";
   return (
-    <div className="shrink-0 space-y-1 border-b border-white/10 px-3 py-1.5" aria-label="聊天历史导航" aria-busy={view.loading}>
+    <div className={`shrink-0 space-y-1 px-3 py-1.5 ${view.active || view.error ? "border-b border-white/10" : "wide:border-b wide:border-white/10"}`} aria-label="聊天历史导航" aria-busy={view.loading}>
       {view.active ? (
         <>
           <div className="flex items-center gap-1">
@@ -219,6 +227,38 @@ function blocksOf(message: ChatMessage): ContentBlock[] {
     : message.content;
 }
 
+/** A note from another tab of the same agent (session_send): the agent's own message, not the user's. */
+function SessionNote({ text, details }: { text: string; details?: SessionNoteDetails }) {
+  const marker = /^\[来自「([^」]*)」的留言\]\n?/.exec(text);
+  const from = details?.label ? (details.title ? `${details.label} · ${details.title}` : details.label) : marker?.[1] ?? "其他会话";
+  return (
+    <div className="rounded-md border border-violet-400/20 bg-violet-500/[0.06] px-3 py-2 text-xs leading-relaxed">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-violet-300">
+        <MessageSquareShare className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">来自「{from}」的留言</span>
+      </div>
+      <div className="whitespace-pre-wrap break-words text-zinc-300">{marker ? text.slice(marker[0].length) : text}</div>
+    </div>
+  );
+}
+
+/** A sub-session's task (session_spawn): from the chat that started it, not from the user. */
+function SubSessionTask({ text, details }: { text: string; details?: SubSessionTaskDetails }) {
+  const marker = /^\[来自「([^」]*)」的子任务「([^」]*)」\]\n?/.exec(text);
+  const label = details?.label ?? marker?.[1] ?? "上一个会话";
+  const from = details?.conversation ? `${label} · ${details.conversation}` : label;
+  const title = details?.title ?? marker?.[2];
+  return (
+    <div className="rounded-md border border-teal-400/20 bg-teal-500/[0.06] px-3 py-2 text-xs leading-relaxed">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-teal-300">
+        <GitBranchPlus className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">来自「{from}」的子任务{title ? `「${title}」` : ""}</span>
+      </div>
+      <div className="whitespace-pre-wrap break-words text-zinc-300">{marker ? text.slice(marker[0].length) : text}</div>
+    </div>
+  );
+}
+
 function Message({
   message,
   transcript,
@@ -242,13 +282,14 @@ function Message({
 
   if (message.role === "user") {
     // Persisted messages (not live ones) start a run that has a report.
+    const recordings = blocks.filter((block) => block.type === "audio").map((block) => block.url ?? (block.data ? `data:${block.mimeType};base64,${block.data}` : undefined));
     const reportId = openReport && message.id && !message.id.startsWith("live-") ? message.id : null;
     return (
       <div className="group/user flex flex-col items-end gap-0.5">
         <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-sky-500/15 px-3.5 py-2.5 text-sm text-zinc-100">
           {blocks.map((block, i) =>
             block.type === "text" ? (
-              <UserText key={i} text={block.text} />
+              <UserText key={i} text={block.text} recordings={recordings} />
             ) : block.type === "image" ? (
               // eslint-disable-next-line @next/next/no-img-element -- inline data URLs
               <img
@@ -265,13 +306,23 @@ function Message({
           <button
             type="button"
             onClick={() => openReport!(reportId)}
-            className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-zinc-500 opacity-0 transition hover:text-sky-300 focus:opacity-100 group-hover/user:opacity-100"
+            className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-zinc-500 opacity-0 transition hover:text-sky-300 focus:opacity-100 group-hover/user:opacity-100 pointer-coarse:opacity-100"
           >
             <ClipboardList className="size-3" /> 运行报告
           </button>
         )}
       </div>
     );
+  }
+
+  if (message.role === "custom" && message.customType === SESSION_NOTE_TYPE) {
+    const text = blocks.map((b) => (b.type === "text" ? b.text : "")).join("");
+    return <SessionNote text={text} details={message.details as SessionNoteDetails | undefined} />;
+  }
+
+  if (message.role === "custom" && message.customType === SUBSESSION_TASK_TYPE) {
+    const text = blocks.map((b) => (b.type === "text" ? b.text : "")).join("");
+    return <SubSessionTask text={text} details={message.details as SubSessionTaskDetails | undefined} />;
   }
 
   if (message.role !== "assistant") {

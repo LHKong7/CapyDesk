@@ -12,7 +12,7 @@ import { TextDecoder } from "node:util";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 
 import { detectImageMimeTypeFromFile, processImage } from "./images";
-import { resolveReadPath } from "./path-utils";
+import { findExisting } from "./path-utils";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead, type TruncationResult } from "./truncate";
 import type { ToolDef } from "./types";
 
@@ -247,7 +247,7 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
       aborted.catch(() => undefined);
 
       const run = async () => {
-        const absolutePath = await resolveReadPath(args.path, ctx.cwd);
+        const { spelling: shown, absolutePath } = findExisting(args.path, ctx.cwd);
         ctx.checkPath?.(absolutePath, "read");
         await access(absolutePath, constants.R_OK);
         const mimeType = await detectImageMimeTypeFromFile(absolutePath);
@@ -255,9 +255,10 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
         if (mimeType) {
           const processed = await processImage(await readFile(absolutePath), mimeType, ctx.imageLimits);
           if (!processed.ok) {
-            return { content: [{ type: "text", text: `Read image file [${mimeType}]\n${processed.message}` }] as TextContent[] };
+            return { content: [{ type: "text", text: `Read image file ${shown} [${mimeType}]\n${processed.message}` }] as TextContent[] };
           }
-          let note = `Read image file [${processed.mimeType}]`;
+          // Named: after several reads the model could not otherwise tell which image is which.
+          let note = `Read image file ${shown} [${processed.mimeType}]`;
           if (processed.hints.length > 0) note += `\n${processed.hints.join("\n")}`;
           const content: (TextContent | ImageContent)[] = [
             { type: "text", text: note },
@@ -267,7 +268,7 @@ export function createReadTool(): ToolDef<ReadToolInput, ReadToolDetails | undef
           return { content };
         }
 
-        const { text, details } = await readText(absolutePath, args, signal);
+        const { text, details } = await readText(absolutePath, { ...args, path: shown }, signal);
         return { content: [{ type: "text", text }] as TextContent[], details };
       };
 

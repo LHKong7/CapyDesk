@@ -23,6 +23,9 @@ import {
   desktopMode,
   isAgentId,
   isSkillName,
+  isSubIndex,
+  MAX_SUB_INDEX,
+  tabInstanceId,
   THINKING_LEVELS,
   type AgentProfile,
 } from "./agent-config";
@@ -48,8 +51,10 @@ export interface AgentPaths {
   settingsFile: string;
   /** The agent's session directory; undefined: the default agent's, in the CapySpark directory (pi's layout). */
   sessionDir?: string;
-  /** Its directory holds the agent's sandbox tmp/ and home/. */
+  /** Its directory holds the agent's sandbox tmp/ and home/ (and its browser profile). */
   instructionsFile: string;
+  /** The sandbox home, when not next to instructionsFile (a tab shares its agent's). */
+  sandboxHome?: string;
   /** Job files and FIFO of the Agent Terminal. */
   terminalDir: string;
   /** tmux `-L` socket name of the Agent Terminal. */
@@ -119,6 +124,41 @@ export function taskPaths(stateDir: string, taskId: string, agentId: string, boa
   };
 }
 
+/**
+ * One of an agent's extra chat tabs (a session instance, `c-<n>-<agent id>`;
+ * docs/multi-session-memory-design.md): the agent's settings file and session
+ * directory (every tab shows the same conversations) and its sandbox home,
+ * but its own Agent Terminal, sandbox tmp/ and browser profile under
+ * `agents/<id>/tabs/<n>/`.
+ *
+ * A sub-session (n 9–39) keeps its conversations apart, in the `subsessions/`
+ * folder of the agent's session directory (`agentSessionDir`: where the
+ * agent's own tab keeps them), so they never show in the conversation list
+ * nor get continued by a tab.
+ */
+export function tabPaths(stateDir: string, agentId: string, index: number, agentSessionDir?: string): AgentPaths {
+  if (!isAgentId(agentId) || !Number.isInteger(index) || index < 1 || index > MAX_SUB_INDEX) throw new Error("Invalid session instance.");
+  const sub = isSubIndex(index);
+  if (sub && !agentSessionDir) throw new Error("A sub-session needs its agent's session directory.");
+  const agent = agentPaths(stateDir, agentId);
+  const root = path.join(agentDir(stateDir, agentId), "tabs", String(index));
+  const id = tabInstanceId(agentId, index);
+  return {
+    id,
+    settingsFile: agent.settingsFile,
+    sessionDir: sub ? subSessionDir(agentSessionDir!) : agent.sessionDir,
+    instructionsFile: path.join(root, "instructions.md"),
+    sandboxHome: path.join(path.dirname(agent.instructionsFile), "home"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `capydesk-agent-${id}`,
+  };
+}
+
+/** Where an agent's sub-sessions keep their conversations: a folder in its session directory. */
+export function subSessionDir(agentSessionDir: string): string {
+  return path.join(agentSessionDir, "subsessions");
+}
+
 /** The id of an agent's test instance (lib/agent/agent-test.ts); never a stored agent's id. */
 export function testInstanceId(agentId: string): string {
   return `t-${agentId}`;
@@ -141,6 +181,27 @@ export function testPaths(stateDir: string, agentId: string): AgentPaths & { roo
     instructionsFile: path.join(root, "instructions.md"),
     terminalDir: path.join(root, "agent-terminal"),
     tmuxSocket: `capydesk-agent-${testInstanceId(agentId)}`,
+  };
+}
+
+/**
+ * Where an agent's dreams run their tidying (`<stateDir>/agents/<id>/dream/`,
+ * docs/multi-session-memory-design.md, part 5): the dream instance's own
+ * settings file (the dream's model), its runs' sessions (the latest kept),
+ * an empty working directory and the sandbox's tmp/ and home/.
+ */
+export function dreamPaths(stateDir: string, agentId: string): AgentPaths & { root: string; work: string } {
+  const root = path.join(agentDir(stateDir, agentId), "dream");
+  const id = `d-${agentId}`;
+  return {
+    id,
+    root,
+    work: path.join(root, "work"),
+    settingsFile: path.join(root, "agent.json"),
+    sessionDir: path.join(root, "sessions"),
+    instructionsFile: path.join(root, "instructions.md"),
+    terminalDir: path.join(root, "agent-terminal"),
+    tmuxSocket: `capydesk-agent-${id}`,
   };
 }
 
@@ -203,14 +264,22 @@ export interface CapySparkLaunch {
   /** The X display number, when the agent has a desktop. */
   display?: number;
   group?: { id: string; name: string };
-  /** Reopen this session (after a restart); otherwise continue the latest one. */
+  /** Reopen this session (after a restart); otherwise continue the latest one (or start one, `newSession`). */
   sessionFile?: string;
+  /** Without `sessionFile`: begin a new session rather than continue the latest (a new tab). */
+  newSession?: boolean;
   gateway: { socket: string; token: string };
   terminalRunner: string;
   /** CapyDesk's own skills (builtinSkillsDir()); the default when omitted. */
   builtinSkillsDir?: string;
   /** An agent test's process: it also offers the scripted test model. */
   selfTest?: boolean;
+  /** The agent has other chat tabs open (capyspark/modules/sessions.ts). */
+  parallelSessions?: boolean;
+  /** A dream's tidying run (lib/memory/dream.ts): the memory tools in dream mode, at most `changes` changes. */
+  dream?: { changes: number };
+  /** A sub-session (docs/multi-session-memory-design.md, part 6): the chat that started it, and its task's title. */
+  subSession?: { parent: string; parentLabel: string; title: string };
 }
 
 /** An agent profile as CapySpark's configuration (sent with `init`). */
@@ -229,6 +298,17 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
   const sudo = profile.sudo === true && allowsSudoTool(profile.tools)
     && !launch.group && !launch.selfTest && !parseTaskInstanceId(profile.id);
   const skillDirs = skills.map((name) => path.join(launch.skillsDir, name));
+  // Memory: read and written in chats (and a test's throwaway memory); only read in groups and scheduled tasks.
+  const task = parseTaskInstanceId(profile.id) !== null;
+  // A sub-session reads the agent's memory; the chat that started it writes it.
+  const memory = launch.dream ? { writable: true, dream: { changes: launch.dream.changes } }
+    : profile.memory?.enabled !== true || (launch.group && profile.memory.inGroups === false) ? undefined
+    : { writable: !launch.group && !task && !launch.subSession };
+  // Sub-sessions: only in the agent's own chats, and one level deep.
+  const subSessions = profile.subSessions === true && !launch.group && !task && !launch.selfTest && !launch.dream && !launch.subSession;
+  // The user profile: the agent's access (members, tasks and tabs follow it); an agent test sees only the basics.
+  const access = profile.userProfile ?? "full";
+  const userProfile = access === "off" ? undefined : launch.selfTest ? "basic" : access;
   if (harness) skillDirs.push(path.join(launch.builtinSkillsDir ?? builtinSkillsDir(), BROWSER_HARNESS_SKILL));
   return {
     protocol: 1,
@@ -243,9 +323,9 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
       terminalRunner: launch.terminalRunner,
       tmuxSocket: paths.tmuxSocket,
       tmp: path.join(sandboxBase, "tmp"),
-      home: path.join(sandboxBase, "home"),
+      home: paths.sandboxHome ?? path.join(sandboxBase, "home"),
     },
-    session: launch.sessionFile ? { mode: "open", file: launch.sessionFile } : { mode: "continue" },
+    session: launch.sessionFile ? { mode: "open", file: launch.sessionFile } : { mode: launch.newSession ? "new" : "continue" },
     cwd: launch.cwd,
     workspaces: launch.workspaces,
     boundary: { mode: boundary, allowedApps: profile.allowedApps ?? [], sandbox: boundary !== "off" && launch.sandbox },
@@ -265,5 +345,10 @@ export function buildCapySparkConfig(launch: CapySparkLaunch): CapySparkConfig {
     ...(harness ? { browser: { mode: "harness" as const } } : {}),
     limits: profile.limits?.maxTurnsPerRun ? { maxTurnsPerRun: profile.limits.maxTurnsPerRun } : {},
     ...(launch.selfTest ? { selfTest: true } : {}),
+    ...(launch.parallelSessions ? { parallelSessions: true } : {}),
+    ...(memory ? { memory } : {}),
+    ...(userProfile ? { userProfile } : {}),
+    ...(subSessions ? { subSessions: true } : {}),
+    ...(launch.subSession ? { subSession: launch.subSession } : {}),
   };
 }

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { DEFAULT_AGENT_ID, type AgentProfileInput } from "@/lib/agent/agent-config";
+import { DEFAULT_AGENT_ID, parseTabInstanceId, type AgentProfileInput } from "@/lib/agent/agent-config";
 import { createHistoryController, EMPTY_HISTORY_VIEW, type HistoryView } from "@/lib/agent/history-controller";
 import { createAgentMessageBatcher } from "@/lib/agent/message-batcher";
 import {
@@ -19,7 +19,8 @@ import {
 } from "@/lib/agent/protocol";
 import type { AgentTestOptions, AgentTestReport } from "@/lib/agent/agent-test-shared";
 import type { WorkspaceSummary } from "@/lib/workspace/workspace-config";
-import type { BoardRequest, KnowledgeRequest, ReportRequest, SessionRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { BoardRequest, DreamRequest, KnowledgeRequest, MemoryRequest, ProfileRequest, ReportRequest, SessionRequest, TabRequest, TaskRequest } from "@/lib/agent/protocol";
+import type { UserProfileSummary } from "@/lib/profile/profile-config";
 import type { KnowledgeSummary } from "@/lib/knowledge/knowledge-config";
 import type { GroupMessage, GroupSummary } from "@/lib/group/group-config";
 import type { BoardCard } from "@/lib/tasks/board-types";
@@ -40,11 +41,15 @@ export type RequestMessage =
   | Extract<ClientMessage, { type: "usage_report" }>
   | Extract<ClientMessage, { type: "browser_gate" }>
   | SessionRequest
+  | TabRequest
   | ReportRequest
   | TaskRequest
   | BoardRequest
   | WorkspaceRequest
-  | KnowledgeRequest;
+  | KnowledgeRequest
+  | MemoryRequest
+  | DreamRequest
+  | ProfileRequest;
 
 /** What a provider or MCP sign-in started in this tab asks or tells (lib/agent/protocol.ts). */
 export type LoginMessage = Extract<ServerMessage, { type: "provider_login_prompt" | "provider_login_prompt_closed" | "provider_login_event" }>;
@@ -107,6 +112,12 @@ export interface AgentsConnection {
   knowledgeIdentity: string | null;
   /** Counts changes per knowledge base, so open knowledge pages know to refresh. */
   knowledgeTicks: Record<string, number>;
+  /** Counts `memory_changed` by agent (its own id, never a tab's): an open memory panel reloads. */
+  memoryTicks: Record<string, number>;
+  /** The user profile's summary (pending proposals, entries). */
+  userProfile: UserProfileSummary;
+  /** Counts `user_profile` messages: an open profile page reloads. */
+  profileTick: number;
   /** Every group's summary. */
   groups: GroupSummary[];
   /** Every scheduled task's summary. */
@@ -178,6 +189,9 @@ export function useAgents(): AgentsConnection {
   const [knowledge, setKnowledge] = useState<KnowledgeSummary[]>([]);
   const [knowledgeIdentity, setKnowledgeIdentity] = useState<string | null>(null);
   const [knowledgeTicks, setKnowledgeTicks] = useState<Record<string, number>>({});
+  const [memoryTicks, setMemoryTicks] = useState<Record<string, number>>({});
+  const [userProfile, setUserProfile] = useState<UserProfileSummary>({ pending: 0, entries: 0, basics: false });
+  const [profileTick, setProfileTick] = useState(0);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [boardCards, setBoardCards] = useState<BoardCard[] | null>(null);
@@ -291,8 +305,12 @@ export function useAgents(): AgentsConnection {
           case "agents":
             setAgents(message.agents);
             setResources(message.resources);
-            // The selected agent was deleted (here or in another tab): fall back to the default one.
-            if (!message.agents.some((agent) => agent.id === selectedRef.current)) select(DEFAULT_AGENT_ID);
+            // The selected agent was deleted (here or in another tab): fall back to the default one;
+            // a closed chat tab to its agent.
+            if (!message.agents.some((agent) => agent.id === selectedRef.current)) {
+              const base = parseTabInstanceId(selectedRef.current)?.agentId;
+              select(base && message.agents.some((agent) => agent.id === base) ? base : DEFAULT_AGENT_ID);
+            }
             return;
           case "agent_created":
             if (pendingCreates.current.delete(message.requestId)) select(message.agentId);
@@ -320,6 +338,13 @@ export function useAgents(): AgentsConnection {
             return;
           case "knowledge_changed":
             setKnowledgeTicks((ticks) => ({ ...ticks, [message.knowledgeId]: (ticks[message.knowledgeId] ?? 0) + 1 }));
+            return;
+          case "memory_changed":
+            setMemoryTicks((ticks) => ({ ...ticks, [message.agentId]: (ticks[message.agentId] ?? 0) + 1 }));
+            return;
+          case "user_profile":
+            setUserProfile(message.summary);
+            setProfileTick((tick) => tick + 1);
             return;
           case "groups":
             setGroups(message.groups);
@@ -535,6 +560,9 @@ export function useAgents(): AgentsConnection {
     knowledge,
     knowledgeIdentity,
     knowledgeTicks,
+    memoryTicks,
+    userProfile,
+    profileTick,
     groups,
     tasks,
     boardCards,

@@ -13,11 +13,12 @@ import { commandExists, createGrepTool } from "../capyspark/tools/grep";
 import { detectImageMimeType, loadPhoton, processImage } from "../capyspark/tools/images";
 import { BUILTIN_TOOL_NAMES, createBuiltinTools } from "../capyspark/tools/index";
 import { createLsTool } from "../capyspark/tools/ls";
-import { resolveReadPath } from "../capyspark/tools/path-utils";
+import { findExisting } from "../capyspark/tools/path-utils";
 import { createReadTool } from "../capyspark/tools/read";
 import { formatSize, truncateHead, truncateLine, truncateTail } from "../capyspark/tools/truncate";
 import { DEFAULT_IMAGE_LIMITS, type TerminalBackend, type ToolContext, type ToolDef, type ToolResult } from "../capyspark/tools/types";
 import { createWriteTool } from "../capyspark/tools/write";
+import { checkFileTool } from "../lib/workspace/boundary";
 
 function temp(t: TestContext): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capyspark-tools-")));
@@ -213,17 +214,49 @@ test("read pages through long files with pi's continuation hints", async (t) => 
   await assert.rejects(run(read, { path: "big.txt" }, { ...ctx, signal: aborted.signal }), { message: "Operation aborted" });
 });
 
-test("read resolves ~, @ and macOS screenshot names, but never through a symlinked variant", async (t) => {
+test("paths are tried as written first, then as macOS and models spell the same name (pi 1.11)", async (t) => {
   const ctx = context(t);
-  fs.writeFileSync(path.join(ctx.cwd, "Capture d’écran.txt"), "screenshot");
-  assert.equal(text(await run(createReadTool(), { path: "@Capture d'écran.txt" }, ctx)), "screenshot");
+  const file = (name: string) => path.join(ctx.cwd, name);
+  fs.writeFileSync(file("Capture d’écran.txt"), "screenshot");
+  assert.equal(text(await run(createReadTool(), { path: "Capture d'écran.txt" }, ctx)), "screenshot");
 
-  fs.writeFileSync(path.join(ctx.cwd, "secret.txt"), "secret");
-  fs.symlinkSync(path.join(ctx.cwd, "secret.txt"), path.join(ctx.cwd, "it’s.txt"));
-  assert.equal(await resolveReadPath("it's.txt", ctx.cwd), path.join(ctx.cwd, "it's.txt"));
+  // Names that hold a full-width space or start with "@" are found as written, and win over the plain spelling.
+  fs.writeFileSync(file("报告\u3000一.txt"), "full-width");
+  assert.equal(text(await run(createReadTool(), { path: "报告\u3000一.txt" }, ctx)), "full-width");
+  assert.equal(findExisting("报告 一.txt", ctx.cwd).absolutePath, file("报告 一.txt"), "a plain space is not turned into a full-width one");
+  fs.writeFileSync(file("报告 一.txt"), "plain");
+  assert.equal(text(await run(createReadTool(), { path: "报告\u3000一.txt" }, ctx)), "full-width");
+  fs.writeFileSync(file("two words.txt"), "plain");
+  assert.equal(text(await run(createReadTool(), { path: "two\u00a0words.txt" }, ctx)), "plain", "a space the model changed");
+  fs.mkdirSync(file("@types"));
+  fs.writeFileSync(file("@types/x.d.ts"), "types");
+  assert.equal(text(await run(createReadTool(), { path: "@types/x.d.ts" }, ctx)), "types");
 
-  assert.equal(await resolveReadPath("~/notes.txt", ctx.cwd), path.join(os.homedir(), "notes.txt"));
-  assert.equal(await resolveReadPath("@sub/x.txt", ctx.cwd), path.join(ctx.cwd, "sub/x.txt"));
+  // write creates the path as written; edit works on the entry found, and names it as found.
+  await run(createWriteTool(), { path: "two\u00a0words.txt", content: "new" }, ctx);
+  assert.equal(fs.readFileSync(file("two words.txt"), "utf8"), "plain");
+  fs.rmSync(file("two\u00a0words.txt"));
+  const edited = await run(createEditTool(), { path: "two\u00a0words.txt", edits: [{ oldText: "plain", newText: "edited" }] }, ctx);
+  assert.equal(text(edited), "Successfully replaced 1 block(s) in two words.txt.");
+  assert.equal(fs.readFileSync(file("two words.txt"), "utf8"), "edited");
+
+  assert.equal(findExisting("~/notes.txt", ctx.cwd).absolutePath, path.join(os.homedir(), "notes.txt"));
+  assert.equal(findExisting("missing\u00a0file.txt", ctx.cwd).absolutePath, file("missing\u00a0file.txt"), "as written when nothing exists");
+});
+
+test("the boundary judges the file a tool finds, also under another spelling", (t) => {
+  const ctx = context(t);
+  const inside = path.join(ctx.cwd, "work");
+  const outside = path.join(ctx.cwd, "outside.txt");
+  fs.mkdirSync(inside);
+  fs.writeFileSync(outside, "secret");
+  // The spelling the tool falls back to is a link out of the workspace.
+  fs.symlinkSync(outside, path.join(inside, "it’s.txt"));
+  const rules = { mode: "strict" as const, workspaces: [{ name: "w", path: inside, access: "write" as const }], stateDir: path.join(ctx.cwd, "state") };
+  assert.equal(findExisting("it's.txt", inside).absolutePath, path.join(inside, "it’s.txt"));
+  assert.equal(checkFileTool(rules, "read", { path: "it's.txt" }, inside).action, "deny");
+  assert.equal(checkFileTool(rules, "edit", { path: "it's.txt" }, inside).action, "deny");
+  assert.equal(checkFileTool(rules, "write", { path: "it's.txt" }, inside).action, "allow", "write creates the name as written");
 });
 
 test("read detects images by content and returns them as image blocks", async (t) => {
@@ -239,7 +272,7 @@ test("read detects images by content and returns them as image blocks", async (t
   fs.writeFileSync(path.join(ctx.cwd, "picture.txt"), png);
   const result = await run(createReadTool(), { path: "picture.txt" }, ctx);
   assert.equal(result.content.length, 2);
-  assert.deepEqual(result.content[0], { type: "text", text: "Read image file [image/png]" });
+  assert.deepEqual(result.content[0], { type: "text", text: "Read image file picture.txt [image/png]" });
   const image = result.content[1];
   assert.equal(image.type, "image");
   if (image.type === "image") {

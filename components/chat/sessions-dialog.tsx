@@ -1,10 +1,11 @@
 "use client";
 
-import { Check, Loader2, MessageSquare, Pencil, Search, Trash2, X } from "lucide-react";
+import { Check, Loader2, MessageSquare, Pencil, Search, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button, inputClass, Modal } from "@/components/agents/agent-settings";
 import type { AgentsConnection } from "@/components/use-agents";
+import { hasPhoneKeyboard } from "@/components/use-app-viewport";
 import type { SessionInfo, SessionMatch } from "@/lib/agent/protocol";
 
 /** "14:30" today, "昨天 14:30", "11月3日", "2025年11月3日". */
@@ -36,18 +37,29 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-/** An agent's earlier conversations: search, continue, rename or delete one. */
-export function SessionsDialog({ agentId, agentName, request, busy, onOpened, onClose }: {
+/**
+ * An agent's earlier conversations: search, continue, rename or delete one.
+ * Continuing one opens it in this tab, or, while this tab works, in a new
+ * one; a conversation open in another tab switches to that tab.
+ */
+export function SessionsDialog({ agentId, agentName, request, busy, tabNames = {}, canOpenTab = false, onOpened, onOpenInTab, onClose }: {
+  /** The agent, or the chat tab the dialog was opened from. */
   agentId: string;
   agentName: string;
   request: AgentsConnection["request"];
-  /** The agent is working: it can't switch now. */
+  /** This tab is working: a conversation opens in a new tab. */
   busy: boolean;
-  /** A conversation was opened (the chat shows its latest messages). */
-  onOpened: () => void;
+  /** The agent's open tabs by id, as they are named ("会话 2 · 标题"). */
+  tabNames?: Record<string, string>;
+  /** Another tab may be opened. */
+  canOpenTab?: boolean;
+  /** A conversation was opened: in this tab, or in `tab`. */
+  onOpened: (tab?: string) => void;
+  /** Open a conversation in a new tab; absent: not offered. */
+  onOpenInTab?: (sessionId: string) => void;
   onClose: () => void;
 }) {
-  const [list, setList] = useState<{ sessions: SessionInfo[]; current: string | null } | null>(null);
+  const [list, setList] = useState<{ sessions: SessionInfo[]; current: string | null; open?: Record<string, string> } | null>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<{ query: string; items: SessionMatch[] } | null>(null);
   const [searching, setSearching] = useState(false);
@@ -59,7 +71,7 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
 
   useEffect(() => {
     let cancelled = false;
-    request<{ sessions: SessionInfo[]; current: string | null }>({ type: "list_sessions", agentId })
+    request<{ sessions: SessionInfo[]; current: string | null; open?: Record<string, string> }>({ type: "list_sessions", agentId })
       .then((data) => !cancelled && setList(data))
       .catch((err: Error) => !cancelled && setError(err.message));
     return () => {
@@ -97,12 +109,24 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
   };
 
   const open = (sessionId: string) => act(sessionId, async () => {
-    await request({ type: "open_session", agentId, sessionId });
-    onOpened();
+    // Open in another tab: go there.
+    const holder = list?.open?.[sessionId];
+    if (holder && holder !== agentId) {
+      onOpened(holder);
+      onClose();
+      return;
+    }
+    const reply = await request<{ tab?: string } | undefined>({ type: "open_session", agentId, sessionId });
+    onOpened(reply?.tab);
     onClose();
   });
 
   const current = list?.current ?? null;
+  /** The other tab a conversation is open in, if any. */
+  const openIn = (sessionId: string) => {
+    const tab = list?.open?.[sessionId];
+    return tab && tab !== agentId ? tab : null;
+  };
   const titles = new Map((list?.sessions ?? []).map((session) => [session.id, session.title]));
   const showingSearch = query.trim().length > 0;
 
@@ -113,7 +137,7 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
       footer={
         <>
           {error && <span className="min-w-0 flex-1 text-xs text-red-300">{error}</span>}
-          {busy && !error && <span className="min-w-0 flex-1 text-xs text-amber-200">Agent 正在工作，完成或停止后才能切换会话。</span>}
+          {busy && !error && <span className="min-w-0 flex-1 text-xs text-amber-200">这个标签页正在工作：打开的会话会出现在新标签页里。</span>}
           <span className="ml-auto" />
           <Button onClick={onClose}>关闭</Button>
         </>
@@ -125,7 +149,8 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
           className={`${inputClass} pl-8`}
           placeholder="搜索所有会话里的消息"
           value={query}
-          autoFocus
+          // On a phone it would bring up the keyboard over the list.
+          autoFocus={!hasPhoneKeyboard()}
           onChange={(e) => setQuery(e.target.value)}
         />
         {query && (
@@ -146,19 +171,21 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
               <li key={match.sessionId} className="rounded-lg border border-white/10">
                 <button
                   type="button"
-                  disabled={busy || working !== null || match.sessionId === current}
+                  disabled={working !== null || match.sessionId === current}
                   onClick={() => void open(match.sessionId)}
                   className="w-full px-3 py-2 text-left hover:bg-white/5 disabled:cursor-default disabled:hover:bg-transparent"
                 >
                   <div className="flex items-center gap-2 text-sm">
                     <span className="min-w-0 flex-1 truncate text-zinc-100">{titles.get(match.sessionId) ?? match.title}</span>
-                    {match.sessionId === current ? <span className="text-[11px] text-sky-300">当前</span> : <span className="text-[11px] text-zinc-500">{shortTime(match.updatedAt)}</span>}
+                    {match.sessionId === current ? <span className="text-[11px] text-sky-300">当前</span>
+                      : openIn(match.sessionId) ? <span className="text-[11px] text-violet-300">在「{tabNames[openIn(match.sessionId)!] ?? "另一个标签页"}」</span>
+                      : <span className="text-[11px] text-zinc-500">{shortTime(match.updatedAt)}</span>}
                     {working === match.sessionId && <Loader2 className="size-3.5 animate-spin text-zinc-400" />}
                   </div>
                   <ul className="mt-1 space-y-0.5">
                     {match.hits.map((hit) => (
                       <li key={hit.entryId} className="line-clamp-2 text-xs text-zinc-400">
-                        <span className="mr-1 text-zinc-500">{hit.role === "assistant" ? "Agent：" : hit.role === "custom" ? "群消息：" : "你："}</span>
+                        <span className="mr-1 text-zinc-500">{hit.role === "assistant" ? "Agent：" : hit.role === "custom" ? "消息：" : "你："}</span>
                         <Highlight text={hit.snippet} query={matches.query} />
                       </li>
                     ))}
@@ -176,6 +203,7 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
         <ul className="divide-y divide-white/5 rounded-lg border border-white/10">
           {list.sessions.map((session) => {
             const isCurrent = session.id === current;
+            const elsewhere = openIn(session.id);
             const renaming = editing?.id === session.id;
             return (
               <li key={session.id} className="group flex items-center gap-2 px-3 py-2">
@@ -199,14 +227,15 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
                 ) : (
                   <button
                     type="button"
-                    disabled={isCurrent || busy || working !== null}
+                    disabled={isCurrent || working !== null}
                     onClick={() => void open(session.id)}
-                    title={isCurrent ? "正在进行的会话" : "继续这个会话"}
+                    title={isCurrent ? "正在进行的会话" : elsewhere ? "切换到这个会话所在的标签页" : busy ? "在新标签页里继续这个会话" : "继续这个会话"}
                     className="min-w-0 flex-1 text-left disabled:cursor-default"
                   >
                     <span className="flex items-center gap-2">
                       <span className="min-w-0 truncate text-sm text-zinc-100">{session.title}</span>
                       {isCurrent && <span className="shrink-0 rounded bg-sky-500/15 px-1.5 text-[11px] text-sky-300">当前</span>}
+                      {elsewhere && <span className="shrink-0 truncate rounded bg-violet-500/15 px-1.5 text-[11px] text-violet-300">在「{tabNames[elsewhere] ?? "另一个标签页"}」</span>}
                     </span>
                     <span className="block text-[11px] text-zinc-500">
                       {shortTime(session.updatedAt)} · 开始于 {shortTime(session.createdAt)} · {sizeText(session.size)}
@@ -215,11 +244,26 @@ export function SessionsDialog({ agentId, agentName, request, busy, onOpened, on
                 )}
                 {working === session.id && <Loader2 className="size-3.5 shrink-0 animate-spin text-zinc-400" />}
                 {!renaming && (
-                  <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+                  <span className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100 pointer-coarse:opacity-100">
+                    {onOpenInTab && !isCurrent && !elsewhere && canOpenTab && (
+                      <button
+                        type="button"
+                        aria-label="在新标签页打开"
+                        title="在新标签页打开"
+                        disabled={working !== null}
+                        onClick={() => {
+                          onOpenInTab(session.id);
+                          onClose();
+                        }}
+                        className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white"
+                      >
+                        <SquareArrowOutUpRight className="size-3.5" />
+                      </button>
+                    )}
                     <button type="button" aria-label="重命名" title="重命名" onClick={() => setEditing({ id: session.id, title: session.named ? session.title : "" })} className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-white">
                       <Pencil className="size-3.5" />
                     </button>
-                    {!isCurrent && (
+                    {!isCurrent && !elsewhere && (
                       <button
                         type="button"
                         aria-label="删除"

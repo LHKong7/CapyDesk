@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { HistoryMedia } from "../lib/agent/history-media";
+import { HistoryMedia, parseRange } from "../lib/agent/history-media";
 import type { AgentEvent, ChatMessage, ContentBlock } from "../lib/agent/protocol";
 
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
@@ -151,4 +151,40 @@ test("HTTP rejects cross-origin requests, invalid IDs, traversal, symlinks and u
     fs.symlinkSync(privateFile, path.join(dir, "history-images", linkId));
     assert.equal((await get(server, `/agent-images/${linkId}`)).status, 404);
   } finally { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); cleanup(); }
+});
+
+test("recordings are stored and served like images, in parts when asked (Safari plays nothing else)", { timeout: 10_000 }, async () => {
+  const { dir, media, cleanup } = fixture();
+  const wav = Buffer.concat([Buffer.from("RIFF"), Buffer.from(Array.from({ length: 996 }, (_, i) => i % 256))]);
+  const projected = media.projectMessage({ role: "user", content: [{ type: "text", text: "听" }, { type: "audio", mimeType: "audio/wav", data: wav.toString("base64") }] });
+  const block = (projected.content as ContentBlock[])[1] as { type: string; data: string; url?: string };
+  const id = `${createHash("sha256").update(wav).digest("hex")}.wav`;
+  assert.deepEqual(block, { type: "audio", mimeType: "audio/wav", data: "", url: `/agent-images/${id}` });
+  assert.deepEqual(fs.readFileSync(path.join(dir, "history-images", id)), wav);
+  const server = createServer((req, res) => { if (!media.handle(req, res)) res.writeHead(418).end(); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const whole = await get(server, block.url!);
+    assert.equal(whole.status, 200);
+    assert.deepEqual(whole.body, wav);
+    assert.equal(whole.headers["content-type"], "audio/wav");
+    assert.equal(whole.headers["accept-ranges"], "bytes");
+    const first = await get(server, block.url!, { range: "bytes=0-1" });
+    assert.equal(first.status, 206);
+    assert.deepEqual(first.body, wav.subarray(0, 2));
+    assert.equal(first.headers["content-range"], "bytes 0-1/1000");
+    assert.equal(first.headers["content-length"], "2");
+    assert.deepEqual((await get(server, block.url!, { range: "bytes=900-" })).body, wav.subarray(900));
+    const beyond = await get(server, block.url!, { range: "bytes=1000-" });
+    assert.equal(beyond.status, 416);
+    assert.equal(beyond.headers["content-range"], "bytes */1000");
+    assert.equal((await get(server, block.url!, { range: "bytes=0-1", "sec-fetch-site": "cross-site" })).status, 403);
+  } finally { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); cleanup(); }
+
+  assert.deepEqual(parseRange("bytes=-100", 1000), { start: 900, end: 999 });
+  assert.deepEqual(parseRange("bytes=10-5000", 1000), { start: 10, end: 999 });
+  assert.equal(parseRange("bytes=5-2", 1000), "invalid");
+  assert.equal(parseRange("bytes=0-1,5-6", 1000), null, "several parts: the whole file");
+  assert.equal(parseRange(undefined, 1000), null);
 });

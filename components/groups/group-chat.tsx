@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, ChevronRight, ImagePlus, Loader2, MessageSquarePlus, Monitor, Paperclip, Settings2, Square, Users, X } from "lucide-react";
+import { ArrowUp, ChevronRight, ImagePlus, Loader2, MessageSquarePlus, Paperclip, Settings2, Square, Users, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -9,10 +9,11 @@ import { AgentAvatar } from "@/components/agents/agent-avatar";
 import { agentActivity } from "@/components/agents/agent-rail";
 import { AttachedFiles, PendingFiles, useAttachments, type UploadFiles } from "@/components/chat/attachments";
 import { IconButton } from "@/components/chat/chat-panel";
-import { isInlineImage, readImage } from "@/components/chat/composer";
+import { splitImages } from "@/components/chat/images";
 import { VoiceButton } from "@/components/chat/voice";
 import { Markdown } from "@/components/chat/markdown";
 import type { GroupView } from "@/components/use-agents";
+import { hasPhoneKeyboard } from "@/components/use-app-viewport";
 import { splitAttachments, withAttachments } from "@/lib/agent/attachments";
 import type { AgentSummary } from "@/lib/agent/protocol";
 import { memberInstanceId, usageText, type GroupMessage, type GroupSummary, type RunUsage } from "@/lib/group/group-config";
@@ -35,7 +36,6 @@ export function GroupChat({
   onOpenSettings,
   onOpenMember,
   onLoadEarlier,
-  onShowDesktop,
   canOpenFile,
   onOpenFile,
   upload,
@@ -54,7 +54,6 @@ export function GroupChat({
   /** Open a member's work in this group ("查看工作过程"). */
   onOpenMember: (agentId: string) => void;
   onLoadEarlier: () => Promise<void>;
-  onShowDesktop?: () => void;
   /** File paths in members' messages that open in the file panel (the group's workspaces). */
   canOpenFile?: (path: string) => boolean;
   onOpenFile?: (path: string) => void;
@@ -123,12 +122,12 @@ export function GroupChat({
   return (
     <div className="flex h-full min-h-0 flex-col bg-zinc-950">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/10 bg-zinc-900/80 px-3">
-        {title && <span className="min-w-0 md:hidden">{title}</span>}
-        <span className={`min-w-0 items-center gap-2 ${title ? "hidden md:flex" : "flex"}`}>
+        {title && <span className="min-w-0 wide:hidden">{title}</span>}
+        <span className={`min-w-0 items-center gap-2 ${title ? "phone:hidden wide:flex" : "flex"}`}>
           <Users className="size-4 shrink-0 text-sky-300" />
           <span className="truncate font-semibold tracking-tight">{group.name}</span>
         </span>
-        <span className="flex shrink-0 -space-x-1.5">
+        <span className="flex shrink-0 -space-x-1.5 phone:hidden">
           {members.slice(0, 5).map((agent) => (
             <span key={agent.id} className={working.includes(agent.id) ? "rounded-full ring-2 ring-sky-400" : ""}>
               <AgentAvatar name={agent.name} avatar={agent.avatar} size="sm" />
@@ -148,11 +147,6 @@ export function GroupChat({
           <IconButton title="群设置" onClick={onOpenSettings}>
             <Settings2 className="size-4" />
           </IconButton>
-          {onShowDesktop && (
-            <IconButton title="查看桌面" onClick={onShowDesktop} className="md:hidden">
-              <Monitor className="size-4" />
-            </IconButton>
-          )}
         </div>
       </header>
       {topic && (
@@ -352,10 +346,9 @@ function GroupComposer({ members, disabled, onSend, upload }: {
 
   const addFiles = async (files: Iterable<File>) => {
     const list = [...files];
-    const asImages = attachments.enabled ? list.filter(isInlineImage) : list;
-    if (attachments.enabled) attachments.add(list.filter((file) => !isInlineImage(file)));
-    const read = (await Promise.all(asImages.map(readImage))).filter(Boolean) as ImageContent[];
-    if (read.length) setImages((current) => [...current, ...read].slice(0, MAX_IMAGES));
+    const { images: read, others } = await splitImages(list);
+    if (attachments.enabled) attachments.add(others);
+    if (read.length) setImages((current) => [...current, ...read.map((image) => image.content)].slice(0, MAX_IMAGES));
   };
 
   const empty = !text.trim() && !images.length && !attachments.files.length;
@@ -396,7 +389,8 @@ function GroupComposer({ members, disabled, onSend, upload }: {
         return;
       }
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    // As in the chat's composer.
+    if (event.key === "Enter" && !event.shiftKey && !hasPhoneKeyboard() && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       void submit();
     }
@@ -493,7 +487,7 @@ function GroupComposer({ members, disabled, onSend, upload }: {
           aria-label="发送"
           disabled={disabled || attachments.uploading || voiceBusy || empty}
           onClick={() => void submit()}
-          className="inline-flex size-8 items-center justify-center rounded-lg bg-sky-500 text-zinc-950 disabled:opacity-40"
+          className="inline-flex size-8 items-center justify-center rounded-lg bg-sky-500 text-zinc-950 disabled:opacity-40 pointer-coarse:size-10"
         >
           <ArrowUp className="size-4" />
         </button>

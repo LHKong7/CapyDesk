@@ -13,6 +13,7 @@ import path from "node:path";
 import type { Api, AssistantMessage, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, getCurrentSystemMessage, isContextOverflow, isRecoverableLength, isRetryableAssistantError } from "@earendil-works/pi-ai";
 
+import type { AudioContent } from "../lib/agent/audio";
 import type { CapySparkCapabilities, CapySparkConfig, CapySparkConfigPatch, InjectDelivery, InjectedMessage, RunBudget, RunReport, RunStopReason } from "../lib/agent/capyspark-protocol";
 import { checkFileTool, zoneOf, type BoundaryRules } from "../lib/workspace/boundary";
 import { realpathDeep } from "../lib/workspace/paths";
@@ -21,7 +22,7 @@ import { ABORTED_BEFORE_START, type LlmEvent, type ModelGateway } from "./llm";
 import { runLoop, type LoopEvent, type LoopHooks, type ToolCallInfo } from "./loop";
 import { addUsage, EMPTY_USAGE, messageText, type AgentMessage, type CustomMessage } from "./messages";
 import type { HostClient, CapySparkModule, ModuleContext, ModuleFactory, ModuleSession } from "./modules/types";
-import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from "./prompt";
+import { buildSections, loadContextFiles, readPromptFile, systemUpdate, withModel } from "./prompt";
 import { boundaryRules } from "./sandbox";
 import { SessionFile, SessionFormatError, type SessionEntry } from "./session-file";
 import { readCapySparkSettings, type CapySparkSettings } from "./settings";
@@ -114,6 +115,8 @@ export class AgentSession implements ModuleSession {
   private templates: PromptTemplate[] = [];
   private budget: RunBudget | null = null;
   private runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop" as RunStopReason, errorMessage: undefined as string | undefined };
+  /** Work done for the current run elsewhere (its sub-sessions'): it counts toward the run's budget. */
+  private runExternal = { tokens: 0, cost: 0 };
 
   constructor(config: CapySparkConfig, private readonly deps: SessionDeps) {
     this.config = config;
@@ -218,6 +221,22 @@ export class AgentSession implements ModuleSession {
     this.deps.emit({ type: "entry_appended", entry });
   }
 
+  /** The current run's budget and what it used so far, its sub-sessions' work included; null between runs. */
+  runBudget(): { budget: RunBudget | null; used: { tokens: number; cost: number } } | null {
+    if (!this.run) return null;
+    return {
+      budget: this.budget,
+      used: { tokens: this.runState.usage.totalTokens + this.runExternal.tokens, cost: this.runState.usage.cost.total + this.runExternal.cost },
+    };
+  }
+
+  /** Work done for the current run elsewhere (a sub-session): counted toward its budget from the next turn. */
+  addRunUsage(tokens: number, cost: number) {
+    if (!this.run) return;
+    this.runExternal.tokens += Math.max(0, tokens);
+    this.runExternal.cost += Math.max(0, cost);
+  }
+
   async complete(request: { systemPrompt: string; prompt: string; maxTokens?: number; signal?: AbortSignal }): Promise<string> {
     const model = this.requireModel();
     const stream = this.deps.gateway.stream(model, {
@@ -273,9 +292,15 @@ export class AgentSession implements ModuleSession {
       tools: this.activeTools(),
       contextFiles: config.contextFiles ? loadContextFiles(capySparkDir, config.cwd, config.paths.stateDir) : [],
       skills: this.skills,
+      model: this.requireModel(),
       cwd: config.cwd,
       sections: moduleSections,
     });
+  }
+
+  /** The system message to add before the next request; the prompt names the model that request goes to. */
+  private systemUpdate() {
+    return systemUpdate(this.context, this.model ? withModel(this.sections, this.model) : this.sections, this.activeTools());
   }
 
   private requireModel(): Model<Api> {
@@ -445,7 +470,7 @@ export class AgentSession implements ModuleSession {
         // Between turns: compact when the context grew past the threshold, then patch the
         // system message (tool loadout) against the context that results, as pi does.
         await this.compactIfNeeded("threshold", signal);
-        const update = systemUpdate(this.context, this.sections, this.activeTools());
+        const update = this.systemUpdate();
         return update ? [update] : [];
       },
       beforeToolCall: async (call, abort) => {
@@ -484,9 +509,9 @@ export class AgentSession implements ModuleSession {
           this.runState.stopReason = "max_turns";
           return "end";
         }
-        const { budget } = this;
-        if (budget && ((budget.maxTokens && this.runState.usage.totalTokens >= budget.maxTokens)
-          || (budget.maxCost && this.runState.usage.cost.total >= budget.maxCost))) {
+        const { budget, runExternal } = this;
+        if (budget && ((budget.maxTokens && this.runState.usage.totalTokens + runExternal.tokens >= budget.maxTokens)
+          || (budget.maxCost && this.runState.usage.cost.total + runExternal.cost >= budget.maxCost))) {
           this.runState.stopReason = "budget";
           return "end";
         }
@@ -507,6 +532,7 @@ export class AgentSession implements ModuleSession {
     const controller = new AbortController();
     this.budget = budget ?? null;
     this.runState = { turns: 0, usage: EMPTY_USAGE(), stopReason: "stop", errorMessage: undefined };
+    this.runExternal = { tokens: 0, cost: 0 };
     this.runReplies = new WeakSet();
     const done = this.execute(prompts, controller).finally(() => {
       this.run = null;
@@ -531,7 +557,7 @@ export class AgentSession implements ModuleSession {
       await this.refreshSections();
       const prompts = typeof input === "function" ? await input() : input;
       // The system prompt (or its patch) comes before the prompt, as pi orders its starting messages.
-      const update = systemUpdate(this.context, this.sections, this.activeTools());
+      const update = this.systemUpdate();
       let next = update ? [update, ...prompts] : prompts;
       let skipInitialSteeringPoll = false;
       // pi's AgentSession: one loop run, then the post-run checks (retry, overflow, compaction,
@@ -727,28 +753,36 @@ export class AgentSession implements ModuleSession {
 
   // --- commands (pi's RPC names) -----------------------------------------------------
 
-  private userMessage(text: string, images: ImageContent[] = []): AgentMessage {
-    return { role: "user", content: [{ type: "text", text }, ...images] as (TextContent | ImageContent)[], timestamp: Date.now() };
+  private userMessage(text: string, images: ImageContent[] = [], audio: AudioContent[] = []): AgentMessage {
+    // Recordings are CapyDesk's own blocks; the gateway puts them into the request (capyspark/gateway/audio.ts).
+    return { role: "user", content: [{ type: "text", text }, ...images, ...audio] as (TextContent | ImageContent)[], timestamp: Date.now() };
   }
 
   /**
    * The user's message, as pi builds it: `/skill:name` expanded, then a
-   * prompt template (`/name args`), then the images fitted, with their notes.
+   * prompt template (`/name args`), then the images fitted, with their notes;
+   * recordings follow (their transcripts are already in the text).
    */
-  private async userPrompt(text: string, images: ImageContent[] | undefined): Promise<AgentMessage> {
+  private async userPrompt(text: string, images: ImageContent[] | undefined, audio?: AudioContent[]): Promise<AgentMessage> {
     const skill = expandSkillCommand(text, this.skills, (name, error) => this.notify("error", `技能“${name}”读取失败，消息按原样发送：${error}`));
     const expanded = expandPromptTemplate(skill, this.templates);
     const normalized = await this.normalizeImages(images ?? []);
     // The images' notes (original size, conversion, left out) follow the prompt, as pi writes them.
-    return this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images);
+    return this.userMessage(normalized.hints.length ? `${expanded}\n\n${normalized.hints.join("\n")}` : expanded, normalized.images, audio);
   }
 
-  async prompt(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp" | undefined, budget?: RunBudget): Promise<PromptDisposition> {
+  async prompt(
+    text: string,
+    images: ImageContent[] | undefined,
+    behavior: "steer" | "followUp" | undefined,
+    budget?: RunBudget,
+    audio?: AudioContent[],
+  ): Promise<PromptDisposition> {
     // pi's check: a run started now would race the compaction rewriting the context.
     if (this.manualCompaction) throw new Error("Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.");
     if (this.run) {
       if (!behavior) throw new Error("Agent is busy: send it as steer or followUp.");
-      const message = await this.userPrompt(text, images);
+      const message = await this.userPrompt(text, images, audio);
       // The run may have ended while the message was being built: then it starts one.
       if (this.run) {
         (behavior === "steer" ? this.steering : this.followUps).push({ message });
@@ -762,7 +796,7 @@ export class AgentSession implements ModuleSession {
     }
     this.requireModel();
     // Built when the run starts, with the skills and templates it loads.
-    void this.startRun(() => this.userPrompt(text, images).then((message) => [message]), budget);
+    void this.startRun(() => this.userPrompt(text, images, audio).then((message) => [message]), budget);
     return "started";
   }
 
@@ -869,6 +903,12 @@ export class AgentSession implements ModuleSession {
     return model;
   }
 
+  /** The provider turned a recording down and answered without it: the model counts as one that doesn't hear. */
+  audioRefused(model: { provider: string; id: string }) {
+    this.deps.emit({ type: "audio_refused", ...model });
+    this.notify("warning", `模型 ${model.id} 没有接受语音录音，这次只把转写的文字发给了它，之后也会这样。`);
+  }
+
   setThinkingLevel(level: ThinkingLevel) {
     this.thinking = this.model ? (clampThinkingLevel(this.model, level) as ThinkingLevel) : level;
     this.file.appendThinkingLevelChange(this.thinking);
@@ -887,6 +927,13 @@ export class AgentSession implements ModuleSession {
 
   configure(patch: CapySparkConfigPatch) {
     this.config = { ...this.config, ...patch };
+    for (const mod of this.modules) {
+      try {
+        mod.onConfigure?.(patch);
+      } catch (error) {
+        this.moduleError(mod.name, error);
+      }
+    }
   }
 
   state(): Json {

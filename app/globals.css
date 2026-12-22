@@ -16,6 +16,60 @@ body {
   font-family: var(--font-sans);
 }
 
+/*
+ * Phones, upright or on their side: one pane at a time, with a navigation bar
+ * (components/mobile-nav.tsx) and dialogs as sheets. `wide:` is everything
+ * else. PHONE_QUERY in components/use-app-viewport.ts is the same condition.
+ */
+@custom-variant phone (@media (width < 48rem) or ((pointer: coarse) and (height < 30rem) and (width < 64rem)));
+@custom-variant wide (@media (width >= 48rem) and (not ((pointer: coarse) and (height < 30rem) and (width < 64rem))));
+/* While a phone's on-screen keyboard is open (useAppViewport). */
+@custom-variant keyboard (&:where([data-keyboard] *));
+
+:root {
+  /* The part of the page the on-screen keyboard leaves visible (useAppViewport). */
+  --app-height: 100dvh;
+  --app-top: 0px;
+}
+
+body {
+  /* The app scrolls inside its panes: no pull-to-refresh, no page bounce. */
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* iOS zooms the page into a focused field whose text is smaller than 16px. Not in a layer, so it wins over text-sm. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="file"]),
+  textarea,
+  select {
+    font-size: 1rem;
+  }
+}
+
+/* Fingers need larger targets than a mouse. A utility (min-h-0, min-w-0) opts out; links inside a sentence do by being in a <p>. */
+@layer base {
+  @media (pointer: coarse) {
+    button:not(p *),
+    select {
+      min-height: 2.25rem;
+      touch-action: manipulation;
+    }
+    button[aria-label]:has(> svg:only-child) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 2.25rem;
+    }
+    input[type="checkbox"],
+    input[type="radio"] {
+      flex-shrink: 0;
+      width: 1.125rem;
+      height: 1.125rem;
+    }
+  }
+}
+
 /* Assistant messages (react-markdown output). */
 .markdown {
   line-height: 1.65;
@@ -55,6 +109,12 @@ body {
 .markdown table { border-collapse: collapse; font-size: 0.9em; }
 .markdown th,
 .markdown td { border: 1px solid rgb(255 255 255 / 0.1); padding: 0.3em 0.6em; }
+@variant phone {
+  /* A wide table scrolls sideways instead of squeezing its columns. */
+  .markdown table { display: block; max-width: 100%; overflow-x: auto; }
+  .markdown th,
+  .markdown td { min-width: 4em; overflow-wrap: break-word; }
+}
 
 /* Agent action overlay on the desktop. */
 @keyframes agent-ripple {

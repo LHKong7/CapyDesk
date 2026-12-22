@@ -37,7 +37,11 @@ import { checkDependencies, which, type DesktopStatus } from "../desktop/manager
 import { createDocx, createXlsx, documentView } from "../document/index";
 import type { LaunchWorkspace } from "../workspace/workspace-config";
 import type { LaunchKnowledge } from "../knowledge/knowledge-config";
-import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, type AgentProfile } from "./agent-config";
+import { BROWSER_TOOLS, browserMode, desktopMode, KNOWLEDGE_TOOLS, MEMORY_TOOLS, PROFILE_TOOLS, RECALL_TOOLS, type AgentProfile } from "./agent-config";
+import type { MemoryStore } from "../memory/store";
+import { answerMemoryTool } from "../memory/tools";
+import type { ProfileStore } from "../profile/store";
+import { answerProfileTool } from "../profile/tools";
 import type { AgentTestOptions, AgentTestReport, TestCheck, TestCheckStatus, TestGroup } from "./agent-test-shared";
 import type {
   BrowserReply,
@@ -79,6 +83,10 @@ export interface AgentTestHost {
   browserGate?: (agentId: string) => BrowserGateState | undefined;
   /** A model reply of the test ended (the usage ledger counts it as the agent's test usage). */
   recordUsage?: (agentId: string, usage: { provider: string; model: string; amount: UsageAmount }) => void;
+  /** Where memories are kept; the test's memory is a throwaway one in its own directory. */
+  memory?: MemoryStore;
+  /** The user profile: the test instance sees only its basics, and its proposals are not stored. */
+  userProfile?: ProfileStore;
   /** The knowledge bases: what the knowledge tools read, and a check of one base (validation, its first concept). */
   knowledge?: {
     answer: (mounts: LaunchKnowledge[], request: KnowledgeToolRequest) => Promise<KnowledgeToolReply>;
@@ -500,10 +508,11 @@ export class AgentTest {
     }
     for (const name of servers) {
       await this.step(`mcp:${name}`, "config", `MCP · ${name}`, async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const result = await Promise.race([
           this.host.gateway.testMcpServer(name),
-          sleep(MCP_TIMEOUT_MS).then(() => null),
-        ]);
+          new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), MCP_TIMEOUT_MS); }),
+        ]).finally(() => clearTimeout(timer));
         if (!result) return fail(`${MCP_TIMEOUT_MS / 1000} 秒内没有连上。`);
         if (result.signIn) return warn("需要先在 MCP 设置里登录。");
         if (!result.ok) return fail(result.error ?? "连接失败。");
@@ -627,6 +636,38 @@ export class AgentTest {
       case "kb_search":
       case "kb_read":
         return this.host.knowledge?.answer(this.input.knowledge ?? [], request) ?? { ok: false, error: "no knowledge bases" };
+      case "memory_context":
+      case "memory_save":
+      case "memory_forget":
+      case "memory_search":
+      case "session_search":
+      case "session_read": {
+        // A throwaway memory in the test's directory: the agent's own is never read or changed.
+        const settings = this.input.profile.memory;
+        if (!this.host.memory || !settings?.enabled) return { ok: false, error: "Memory is off." };
+        return answerMemoryTool({
+          store: this.host.memory,
+          dir: this.memoryDir,
+          writable: true,
+          settings,
+          workspaces: this.workspaces.map((workspace) => workspace.id),
+          sessionDir: this.paths.sessionDir!,
+          summaries: true,
+          author: `${this.input.profile.name}（测试）`,
+        }, request);
+      }
+      case "profile_context":
+      case "profile_read":
+      case "profile_propose":
+        if (!this.host.userProfile || (this.input.profile.userProfile ?? "full") === "off") return { ok: false, error: "The user profile is off." };
+        return answerProfileTool({
+          store: this.host.userProfile,
+          access: "basic",
+          agentId: this.input.profile.id,
+          agentName: this.input.profile.name,
+          trust: "private",
+          dryRun: true,
+        }, request);
       default:
         return { ok: false, error: "unknown request" };
     }
@@ -779,6 +820,8 @@ export class AgentTest {
     }
     await this.browserChecks(has);
     await this.knowledgeChecks(has);
+    await this.memoryChecks(has);
+    await this.profileChecks(has);
     // MCP servers connect for the first run: ask again now that runs happened.
     const later = await this.bridge!.capabilities().catch(() => caps);
     const mcpTools = later.tools.filter((tool) => tool.name.startsWith("mcp__") || tool.name === "tool_search");
@@ -788,10 +831,82 @@ export class AgentTest {
     const known = new Set([
       "write", "read", "edit", "ls", "find", "grep", "bash", "screenshot", "move_mouse", "wait",
       "read_document", "edit_document", "edit_spreadsheet", "create_document", ...Object.keys(ACTING_TOOLS), ...BROWSER_TOOLS, ...KNOWLEDGE_TOOLS,
+      ...MEMORY_TOOLS, ...RECALL_TOOLS, ...PROFILE_TOOLS,
     ]);
     const others = later.tools.filter((tool) => !known.has(tool.name) && !mcpTools.includes(tool));
     if (others.length) {
       this.add("tool:others", "tools", "其他工具", skip(`${others.map((tool) => tool.name).join("、")}：测试不调用。`));
+    }
+    if (this.input.profile.subSessions) {
+      this.add("tool:subsessions", "tools", "子会话", skip("session_spawn、session_wait：测试实例不开子会话，测试不调用。"));
+    }
+  }
+
+  /** The test's throwaway memory (removed with the test's directory). */
+  private get memoryDir(): string {
+    return path.join(this.paths.root, "memory");
+  }
+
+  /**
+   * The memory tools, on the test's throwaway memory: a note saved and found
+   * again; then, in a new conversation, the note in its system prompt and
+   * the earlier conversation found and read.
+   */
+  private async memoryChecks(has: (name: string) => boolean) {
+    if (!has("memory_search")) return;
+    // Not "口令" (a password): memory refuses to keep those.
+    const title = "能力测试的编号";
+    if (has("memory_save")) {
+      await this.scripted("tool:memory_save", "memory_save · 记住", [{ tool: "memory_save", args: { kind: "fact", title, text: `这次能力测试的编号是 ${this.token}。` } }], ([end]) =>
+        /^Saved m-[a-z0-9]{6}/.test(textOf(end.content)) ? pass("记下了一条（在测试自己的临时记忆里）。") : fail(shorten(textOf(end.content), 200)));
+    }
+    await this.scripted("tool:memory_search", "memory_search · 搜索记忆", [{ tool: "memory_search", args: { query: "能力测试 编号" } }], ([end]) =>
+      !has("memory_save") ? pass("搜索可用（这里只能读记忆）。")
+        : textOf(end.content).includes(this.token) ? pass("搜到了刚记下的内容。") : fail(`没有搜到：${shorten(textOf(end.content), 200)}`));
+    if (!has("memory_save") || !has("session_search") || this.find("tool:memory_save")?.status !== "pass") return;
+
+    await this.bridge!.handle({ type: "new_session" });
+    let earlier: string | null = null;
+    await this.scripted("tool:session_search", "session_search · 找以前的会话", [{ tool: "session_search", args: { query: this.token } }], ([end]) => {
+      earlier = /session ([0-9a-f-]{36})/.exec(textOf(end.content))?.[1] ?? null;
+      return earlier ? pass("在新会话里找到了上一个会话。") : fail(`没有找到：${shorten(textOf(end.content), 200)}`);
+    });
+    const latest = this.latestSessionFile();
+    const prompt = latest ? fs.readFileSync(latest, "utf8") : "";
+    this.add("memory:prompt", "tools", "新会话记得", prompt.includes("<agent_memory>") && prompt.includes(this.token)
+      ? pass("新会话的系统提示词里有刚记下的内容。")
+      : fail("新会话的系统提示词里没有刚记下的内容。"));
+    if (has("session_read") && earlier) {
+      await this.scripted("tool:session_read", "session_read · 读以前的会话", [{ tool: "session_read", args: { session: earlier, from: "start" } }], ([end]) =>
+        textOf(end.content).includes("memory_save") ? pass("读到了上一个会话的内容。") : fail(shorten(textOf(end.content), 200)));
+    }
+  }
+
+  /**
+   * The user profile's tools: the test instance sees only the basics (no
+   * user_profile_read), and a proposal is checked but not stored.
+   */
+  private async profileChecks(has: (name: string) => boolean) {
+    if (has("user_profile_propose")) {
+      await this.scripted("tool:user_profile_propose", "user_profile_propose · 提议用户资料", [{
+        tool: "user_profile_propose",
+        args: { kind: "preference", title: "能力测试", text: "这是一次能力测试的提议，不会保存。", quote: "测试" },
+      }], ([end]) => (textOf(end.content).includes("not stored") ? pass("提议可用（测试中不保存，也不会问你）。") : fail(shorten(textOf(end.content), 200))));
+    }
+    if (has("user_profile_read")) {
+      this.add("tool:user_profile_read", "tools", "user_profile_read · 读取用户资料", skip("读取按需条目要你同意，测试中不执行。"));
+    }
+  }
+
+  /** The test instance's newest session file. */
+  private latestSessionFile(): string | null {
+    const dir = this.paths.sessionDir;
+    if (!dir) return null;
+    try {
+      const files = fs.readdirSync(dir).filter((name) => name.endsWith(".jsonl")).map((name) => path.join(dir, name));
+      return files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] ?? null;
+    } catch {
+      return null;
     }
   }
 

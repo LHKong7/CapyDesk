@@ -40,6 +40,8 @@ export type HostRequest =
       reason: PermissionReason;
       title: string;
       choices: PermissionChoice[];
+      /** The buttons' text, when not the usual 允许 / 本次会话都允许「工具」 / 拒绝. */
+      labels?: Partial<Record<PermissionChoice, string>>;
     }
   /** Propose a root command. The server asks the user before running it. */
   | { kind: "sudo"; toolCallId: string; command: string; reason: string }
@@ -128,6 +130,36 @@ export interface CapySparkConfig {
   limits: { maxTurnsPerRun?: number };
   /** An agent test's process (lib/agent/agent-test.ts): it also offers the scripted model SELF_TEST_MODEL. */
   selfTest?: boolean;
+  /**
+   * The agent has other chat tabs open (capyspark/modules/sessions.ts): ask the server
+   * about them as each run starts. Changed with `configure` as tabs open and close.
+   */
+  parallelSessions?: boolean;
+  /**
+   * The agent's memory (capyspark/modules/memory.ts): its sections and tools,
+   * asked from the server. `writable`: memory_save and memory_forget too (not
+   * in a group or a scheduled task, which only read it). `dream`: the dream
+   * instance's tidying run (lib/memory/dream.ts): memory_save cites the
+   * conversations it comes from, at most `changes` changes a run, and
+   * dream_suggest (capyspark/modules/dream.ts).
+   */
+  memory?: { writable: boolean; dream?: { changes: number } };
+  /**
+   * What the agent sees of the user profile (capyspark/modules/profile.ts):
+   * `full` or `basic`; undefined (access `off`) gives no section and no tools.
+   */
+  userProfile?: "full" | "basic";
+  /**
+   * The agent may start sub-sessions (capyspark/modules/subsessions.ts):
+   * session_spawn and session_wait, answered by the server.
+   */
+  subSessions?: boolean;
+  /**
+   * This process is a sub-session: a chat started it for one task (`parent`:
+   * that chat's instance id, `parentLabel` how it is named), and its answer
+   * goes back there. It starts none itself.
+   */
+  subSession?: { parent: string; parentLabel: string; title: string };
 }
 
 /** What `get_capabilities` reports: the tools the model is given and the skills it can load. */
@@ -141,7 +173,7 @@ export interface CapySparkCapabilities {
 
 /** Fields `configure` may change while CapySpark runs; they apply from the next turn. */
 export type CapySparkConfigPatch = Partial<
-  Pick<CapySparkConfig, "model" | "thinking" | "instructions" | "tools" | "skills" | "contextFiles" | "mcp" | "limits">
+  Pick<CapySparkConfig, "model" | "thinking" | "instructions" | "tools" | "skills" | "contextFiles" | "mcp" | "limits" | "parallelSessions">
 >;
 
 /** A message `inject` adds to the conversation (group messages). */

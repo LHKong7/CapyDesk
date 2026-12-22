@@ -26,6 +26,12 @@
  *   - anything else gets a short canned reply.
  * Requests from the 智能体自审 reviewer are answered with allow, or deny when
  * the proposed action contains "rm -rf" or "DENY".
+ * Dreams (lib/memory/dream.ts): a review call gets a summary in the asked
+ * format whose preferences are the user's lines that say 记住/喜欢/不要/
+ * remember/prefer/always (and the previous summary's); the tidying run
+ * ("Dream of …") saves each of those as a preference citing its session,
+ * unless memory has the title already, then says what it did. A PLAN in a
+ * quoted line scripts the tidying run instead.
  *
  * Options: --port <n> (4010), --delay <ms> pause before each reply (500),
  *          --install, --dir <pi agent dir> (.capydesk/pi)
@@ -178,6 +184,78 @@ function capabilityTest(prompt, after) {
   return [{ say: code }];
 }
 
+// --- dreams --------------------------------------------------------------------
+
+const REMEMBER = /记住|喜欢|偏好|不要|别再|总是|remember|prefer|always|never/i;
+const shortText = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** The lines of a "## <heading>" section of a Markdown summary. */
+function sectionLines(text, heading) {
+  const at = text.indexOf(`## ${heading}`);
+  if (at === -1) return [];
+  const rest = text.slice(at).split("\n").slice(1);
+  const end = rest.findIndex((line) => line.startsWith("## "));
+  return (end === -1 ? rest : rest.slice(0, end)).map((line) => line.trim()).filter(Boolean);
+}
+
+/** A review call's summary (DREAM_SUMMARY_SYSTEM_PROMPT's format). */
+function dreamSummary(prompt) {
+  const conversation = /<conversation>\n?([\s\S]*?)<\/conversation>/.exec(prompt)?.[1] ?? "";
+  const previous = /<previous-summary>\n?([\s\S]*?)<\/previous-summary>/.exec(prompt)?.[1] ?? "";
+  const said = conversation.split("\n").filter((line) => line.startsWith("User: ")).map((line) => line.slice(6).trim());
+  const quoted = sectionLines(previous, "The user's preferences and corrections").filter((line) => line.startsWith('- "'));
+  for (const line of said.filter((line) => REMEMBER.test(line))) {
+    const quote = `- ${JSON.stringify(shortText(line, 300))} — (mock 摘要)`;
+    if (!quoted.includes(quote)) quoted.push(quote);
+  }
+  const goal = sectionLines(previous, "Goal")[0] ?? (said[0] ? `- ${shortText(said[0], 120)}` : "- (unknown)");
+  const turns = (conversation.match(/^### Turn /gm) ?? []).length;
+  return [
+    "## Goal", goal, "",
+    "## Outcome", `- (mock 摘要) ${turns} turns read.`, "",
+    "## The user's preferences and corrections", ...(quoted.length ? quoted : ["- (none)"]), "",
+    "## Facts and lessons", "- (none)", "",
+    "## Unfinished", "- (none)",
+  ].join("\n");
+}
+
+/** The tidying run (dreamFirstMessage): each quoted preference saved once, citing its conversation. */
+function dreamSteps(prompt) {
+  const memoryAt = prompt.indexOf("## The memory now");
+  const memory = memoryAt === -1 ? "" : prompt.slice(memoryAt);
+  const calls = [];
+  let session = null;
+  for (const line of (memoryAt === -1 ? prompt : prompt.slice(0, memoryAt)).split("\n")) {
+    const heading = /^### .*: session ([0-9a-f-]{8,}),/.exec(line);
+    if (heading) session = heading[1];
+    const quote = /^- ("(?:[^"\\]|\\.)*")/.exec(line.trim())?.[1];
+    if (!session || !quote) continue;
+    let text;
+    try {
+      text = JSON.parse(quote);
+    } catch {
+      continue;
+    }
+    // A plan the user wrote scripts the tidying run (tests).
+    const plan = findPlan(text);
+    if (plan) {
+      try {
+        return JSON.parse(plan);
+      } catch (err) {
+        return [{ say: `PLAN 不是合法的 JSON：${err.message}` }];
+      }
+    }
+    const title = shortText(text.replace(/^(请)?记住[:：,，]?\s*/, ""), 80);
+    if (memory.includes(title) || calls.some((call) => call.args.title === title)) continue;
+    calls.push({ tool: "memory_save", args: { kind: "preference", title, text, sessions: [session] } });
+  }
+  if (!calls.length) return [{ say: "（mock 梦境）没有需要记住的新内容，记忆保持不变。" }];
+  return [
+    { note: "整理这些对话里用户说过的偏好。", tools: calls },
+    { say: `（mock 梦境）记下了 ${calls.length} 条偏好。` },
+  ];
+}
+
 /** The next step: plan from the latest real user message, minus steps already run. */
 function nextStep(messages) {
   let lastUser = -1;
@@ -190,13 +268,16 @@ function nextStep(messages) {
   }
   const prompt = lastUser >= 0 ? textOf(messages[lastUser].content) : "";
   let steps;
-  const plan = findPlan(prompt);
+  // A dream's first message quotes conversations: its own rules come first.
+  const plan = /^Dream of /.test(prompt) ? null : findPlan(prompt);
   if (plan) {
     try {
       steps = JSON.parse(plan);
     } catch (err) {
       return { say: `PLAN 不是合法的 JSON：${err.message}` };
     }
+  } else if (/^Dream of /.test(prompt)) {
+    steps = dreamSteps(prompt);
   } else if (/演示|demo/i.test(prompt)) {
     steps = DEMO;
   } else if (prompt.includes("CapyDesk 的自动能力测试")) {
@@ -299,6 +380,7 @@ function install() {
           id: "mock-agent",
           name: "Mock Agent",
           input: ["text", "image"],
+          audio: true,
           contextWindow: 128000,
           maxTokens: 4096,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -368,9 +450,22 @@ http
         return;
       }
 
-      // Voice input: the last message carries a recording (16 kHz mono WAV, 32000 bytes a second).
-      const audio = (messages.at(-1)?.content ?? []).find?.((part) => part?.type === "input_audio");
-      if (audio) {
+      if (/long-term memory/.test(system)) {
+        log("dream: summary");
+        replyText(res, dreamSummary(textOf(messages.at(-1)?.content)));
+        return;
+      }
+
+      // The last message carries a recording (16 kHz mono WAV, 32000 bytes a second): voice input to write down,
+      // or (from an agent, with tools) a voice message in the chat, which a PLAN: in its text still scripts.
+      const audio = (messages.at(-1)?.content ?? []).filter?.((part) => part?.type === "input_audio").at(-1);
+      if (audio && data.tools?.length && !textOf(messages.at(-1).content).includes("PLAN:")) {
+        const seconds = Math.max(0, (Buffer.from(audio.input_audio?.data ?? "", "base64").length - 44) / 32000);
+        log(`voice message: ${seconds.toFixed(1)} s`);
+        replyText(res, `（mock）我直接听到了一段 ${seconds.toFixed(1)} 秒的语音。`);
+        return;
+      }
+      if (audio && !data.tools?.length) {
         const bytes = Buffer.from(audio.input_audio?.data ?? "", "base64").length;
         const seconds = Math.max(0, (bytes - 44) / 32000);
         log(`audio: ${seconds.toFixed(1)} s, ${audio.input_audio?.format}`);

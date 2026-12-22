@@ -6,7 +6,7 @@
  */
 import type { ActivityReply, ActivityRequest } from "../../lib/agent/approval-shared";
 import { describeTool } from "../../lib/agent/tool-meta";
-import { realpathDeep, resolveToolPath } from "../../lib/workspace/paths";
+import { realpathDeep, toolTarget } from "../../lib/workspace/paths";
 import type { DeniedAction } from "./permission";
 import type { CapySparkModule, ModuleContext } from "./types";
 
@@ -40,10 +40,10 @@ export function deniedNote({ toolName, input, by, reason }: DeniedAction): strin
 }
 
 export function activityModule(context: ModuleContext, terminal: TerminalNotes): CapySparkModule {
-  const absolute = (input: unknown) => {
+  const absolute = (tool: string, input: unknown) => {
     if (typeof input !== "string" || !input) return null;
     try {
-      return realpathDeep(resolveToolPath(input, context.config.cwd));
+      return realpathDeep(toolTarget(tool, input, context.config.cwd));
     } catch {
       return null;
     }
@@ -52,7 +52,7 @@ export function activityModule(context: ModuleContext, terminal: TerminalNotes):
     name: "activity",
     async afterToolCall(call, result, isError) {
       const file = typeof call.args.path === "string" ? call.args.path : "";
-      const target = isError ? null : absolute(file);
+      const target = isError ? null : absolute(call.tool.name, file);
       let note: string | null = null;
       if (call.tool.name === "edit" && !isError) {
         const diff = (result.details as { diff?: string } | undefined)?.diff ?? "";

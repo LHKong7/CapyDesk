@@ -122,6 +122,34 @@ export function describeTool(name: string, args: Args = {}): { label: string; su
         : "";
       return { label: "运行计算", summary: `${str(args.kb, 30)} / ${str(args.concept, 50)}${params ? `（${str(params, 60)}）` : ""}` };
     }
+    case "sessions_list":
+      return { label: "查看其他会话", summary: "其他标签页在做什么" };
+    case "session_send":
+      return { label: "给其他会话留言", summary: `${str(args.to, 30)}：${str(args.text, 60)}` };
+    case "session_spawn":
+      return { label: "开子会话", summary: `「${str(args.title, 40)}」${args.task ? `：${str(args.task, 60)}` : ""}` };
+    case "session_wait":
+      return { label: "等待子会话", summary: Array.isArray(args.ids) ? args.ids.map((id) => str(id, 20)).join("、") : "" };
+    case "memory_save":
+      return { label: args.id ? "修改记忆" : "记住", summary: str(args.title, 60) };
+    case "memory_forget":
+      return { label: "忘记", summary: `${str(args.id, 20)}${args.reason ? `：${str(args.reason, 50)}` : ""}` };
+    case "memory_search":
+      return { label: "查找记忆", summary: args.query ? `“${str(args.query, 50)}”` : "最近用过的" };
+    case "session_search":
+      return { label: "查找以前的会话", summary: `“${str(args.query, 50)}”` };
+    case "session_read": {
+      const where = typeof args.query === "string" && args.query ? `提到“${str(args.query, 30)}”处`
+        : args.turn !== undefined ? `第 ${num(args.turn)} 轮起`
+        : args.from === "start" ? "开头" : "结尾";
+      return { label: "阅读以前的会话", summary: `${str(args.session, 13)} · ${where}` };
+    }
+    case "user_profile_read":
+      return { label: "读取用户资料", summary: str(args.entry, 60) };
+    case "user_profile_propose":
+      return { label: args.replaces ? "提议修改用户资料" : "提议加入用户资料", summary: str(args.title || args.text, 60) };
+    case "dream_suggest":
+      return { label: args.kind === "skill" ? "建议创建技能" : "建议定时任务", summary: str(args.title, 60) };
     default:
       return { label: name, summary: str(args, 60) };
   }

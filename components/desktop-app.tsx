@@ -3,13 +3,16 @@
 import {
   Bot,
   ClipboardList,
+  CornerDownLeft,
+  Delete,
+  EllipsisVertical,
   Eye,
   EyeOff,
   Hand,
   Keyboard,
+  KeyboardOff,
   Loader2,
   Maximize,
-  MessageSquare,
   Minimize,
   Monitor,
   Play,
@@ -18,6 +21,7 @@ import {
   Square,
 } from "lucide-react";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -28,7 +32,8 @@ import {
 
 import { AgentOverlay, type OverlayMark, type OverlayWindow } from "@/components/agent-overlay";
 import { DesktopStatusStrip, type DesktopAgentChip } from "@/components/desktop-status";
-import { VncViewer, type VncViewerHandle, type ViewerState } from "@/components/vnc-viewer";
+import { Popover } from "@/components/popover";
+import { VncViewer, type VncKey, type VncViewerHandle, type ViewerState } from "@/components/vnc-viewer";
 import {
   RESOLUTION_PRESETS,
   type DesktopAction,
@@ -94,15 +99,12 @@ export function DesktopApp({
   desktopId = SHARED_DESKTOP,
   tabs,
   agent,
-  onShowChat,
 }: {
   /** Which desktop to show: "main" (shared) or an agent's dedicated one. Remount when it changes. */
   desktopId?: string;
   /** Desktop tabs shown above the toolbar when there is more than one desktop. */
   tabs?: ReactNode;
   agent?: DesktopAgentProps;
-  /** Narrow screens: switch to the chat view. */
-  onShowChat?: () => void;
 }) {
   const [desktop, setDesktop] = useState<DesktopInfo | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -116,6 +118,7 @@ export function DesktopApp({
   const [viewOnly, setViewOnly] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [clipboardText, setClipboardText] = useState("");
+  const [typing, setTyping] = useState(false);
   const [password, setPassword] = useState("");
 
   const viewerRef = useRef<VncViewerHandle>(null);
@@ -130,6 +133,8 @@ export function DesktopApp({
     () => document.fullscreenElement !== null,
     () => false,
   );
+
+  const canFullscreen = useSyncExternalStore(subscribeFullscreen, () => document.fullscreenEnabled, () => true);
 
   const refresh = useCallback(async () => {
     try {
@@ -224,81 +229,90 @@ export function DesktopApp({
   const agentDriving = Boolean(agent?.active && !agent.userControl);
   const effectiveViewOnly = viewOnly || agentDriving;
 
+  const controls: DesktopControl[] = [
+    {
+      id: "scale",
+      label: scale === "fit" ? "适应窗口" : "实际大小",
+      action: scale === "fit" ? "按实际大小显示（拖动移动画面）" : "缩放到适应屏幕",
+      icon: <Scaling className="size-4" />,
+      onClick: () => setScale(scale === "fit" ? "actual" : "fit"),
+      pressed: scale === "actual",
+      disabled: !connected,
+    },
+    {
+      id: "view-only",
+      label: viewOnly ? "仅查看" : "可操作",
+      action: viewOnly ? "允许操作桌面" : "只看不操作",
+      icon: viewOnly ? <EyeOff className="size-4" /> : <Eye className="size-4" />,
+      onClick: () => setViewOnly(!viewOnly),
+      pressed: viewOnly,
+      disabled: !connected,
+    },
+    {
+      id: "clipboard",
+      label: "剪贴板",
+      action: "剪贴板",
+      icon: <ClipboardList className="size-4" />,
+      onClick: () => setClipboardOpen(!clipboardOpen),
+      pressed: clipboardOpen,
+      disabled: !connected,
+    },
+    {
+      id: "ctrl-alt-del",
+      label: "Ctrl+Alt+Del",
+      action: "发送 Ctrl+Alt+Del",
+      icon: <Keyboard className="size-4" />,
+      onClick: () => viewerRef.current?.sendCtrlAltDel(),
+      disabled: !connected || effectiveViewOnly,
+    },
+    // Not on iPhones: Safari there has it only for videos.
+    ...(canFullscreen ? [{
+      id: "fullscreen",
+      label: isFullscreen ? "退出全屏" : "全屏",
+      action: isFullscreen ? "退出全屏" : "全屏",
+      icon: isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />,
+      onClick: toggleFullscreen,
+    }] : []),
+    {
+      id: "stop",
+      label: "关闭桌面",
+      action: "关闭桌面",
+      icon: pending === "stop" ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-4" />,
+      onClick: () => void runAction("stop"),
+      disabled: pending !== null || agent?.active,
+      tone: "danger" as const,
+    },
+  ];
+
   return (
     <div ref={shellRef} className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       {tabs}
       <header className="relative z-20 flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-white/10 bg-zinc-900/80 px-2 py-1 backdrop-blur">
         <div className="flex min-w-0 max-w-full items-center gap-2">
-          {onShowChat && (
-            <ToolbarButton label="聊天" onClick={onShowChat} className="md:hidden">
-              <MessageSquare className="size-4" />
-            </ToolbarButton>
-          )}
           <Monitor className="ml-1 size-4 shrink-0 text-sky-400" aria-hidden />
           <StatusPill desktop={desktop} pending={pending} viewer={viewer} />
         </div>
 
         <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+          {/* Phones have these over the desktop only (below). */}
           {running && agent && connected && (
             agent.userControl ? (
-              <AgentButton tone="amber" onClick={agent.onHandBack}>
+              <AgentButton tone="amber" onClick={agent.onHandBack} className="phone:hidden">
                 <Bot className="size-3.5" /> 交还给 Agent
               </AgentButton>
             ) : agent.active ? (
-              <AgentButton tone="sky" onClick={agent.onTakeOver}>
+              <AgentButton tone="sky" onClick={agent.onTakeOver} className="phone:hidden">
                 <Hand className="size-3.5" /> 接管
               </AgentButton>
             ) : null
           )}
           {running && (
             <>
-              <ToolbarButton
-                label={scale === "fit" ? "适应窗口" : "实际大小"}
-                pressed={scale === "actual"}
-                onClick={() => setScale(scale === "fit" ? "actual" : "fit")}
-                disabled={!connected}
-                className="max-sm:hidden"
-              >
-                <Scaling className="size-4" />
+              {/* No hardware keyboard: a field to type into the desktop with. */}
+              <ToolbarButton label="键盘" pressed={typing} onClick={() => setTyping(!typing)} disabled={!connected || effectiveViewOnly} className="pointer-fine:hidden">
+                {typing ? <KeyboardOff className="size-4" /> : <Keyboard className="size-4" />}
               </ToolbarButton>
-              <ToolbarButton
-                label={viewOnly ? "仅查看" : "可操作"}
-                pressed={viewOnly}
-                onClick={() => setViewOnly(!viewOnly)}
-                disabled={!connected}
-                className="max-sm:hidden"
-              >
-                {viewOnly ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-              </ToolbarButton>
-              <ToolbarButton
-                label="剪贴板"
-                pressed={clipboardOpen}
-                onClick={() => setClipboardOpen(!clipboardOpen)}
-                disabled={!connected}
-                className="max-sm:hidden"
-              >
-                <ClipboardList className="size-4" />
-              </ToolbarButton>
-              <ToolbarButton
-                label="Ctrl+Alt+Del"
-                onClick={() => viewerRef.current?.sendCtrlAltDel()}
-                disabled={!connected || effectiveViewOnly}
-                className="max-sm:hidden"
-              >
-                <Keyboard className="size-4" />
-              </ToolbarButton>
-              <ToolbarButton label={isFullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>
-                {isFullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
-              </ToolbarButton>
-              <div className="mx-1 h-6 w-px bg-white/10" />
-              <ToolbarButton
-                label="关闭桌面"
-                onClick={() => runAction("stop")}
-                disabled={pending !== null || agent?.active}
-                tone="danger"
-              >
-                {pending === "stop" ? <Loader2 className="size-4 animate-spin" /> : <Square className="size-4" />}
-              </ToolbarButton>
+              <DesktopControls controls={controls} />
             </>
           )}
         </div>
@@ -356,7 +370,7 @@ export function DesktopApp({
                   <button
                     type="button"
                     onClick={agent.onHandBack}
-                    className="pointer-events-auto ml-1 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-medium text-zinc-950 hover:bg-amber-300"
+                    className="pointer-events-auto ml-1 rounded-full bg-amber-400 px-2 py-0.5 text-xs pointer-coarse:px-3.5 font-medium text-zinc-950 hover:bg-amber-300"
                   >
                     交还给 Agent
                   </button>
@@ -367,7 +381,7 @@ export function DesktopApp({
                   <button
                     type="button"
                     onClick={agent.onTakeOver}
-                    className="pointer-events-auto ml-1 rounded-full bg-sky-400 px-2 py-0.5 text-xs font-medium text-zinc-950 hover:bg-sky-300"
+                    className="pointer-events-auto ml-1 rounded-full bg-sky-400 px-2 py-0.5 text-xs pointer-coarse:px-3.5 font-medium text-zinc-950 hover:bg-sky-300"
                   >
                     接管
                   </button>
@@ -494,7 +508,117 @@ export function DesktopApp({
           </div>
         )}
       </main>
+      {typing && connected && !effectiveViewOnly && (
+        <TypingBar onText={(text) => viewerRef.current?.typeText(text)} onKey={(key) => viewerRef.current?.pressKey(key)} />
+      )}
     </div>
+  );
+}
+
+interface DesktopControl {
+  id: string;
+  /** On the toolbar: the state as it is. */
+  label: string;
+  /** In the menu: what choosing it does. */
+  action: string;
+  icon: ReactNode;
+  onClick: () => void;
+  pressed?: boolean;
+  disabled?: boolean;
+  tone?: "danger";
+}
+
+/** What there is to do with the desktop: buttons on the toolbar, or on phones a menu. */
+function DesktopControls({ controls }: { controls: DesktopControl[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      {controls.map((control) => (
+        <Fragment key={control.id}>
+          {control.tone === "danger" && <div className="mx-1 h-6 w-px bg-white/10 phone:hidden" />}
+          <ToolbarButton label={control.label} pressed={control.pressed} onClick={control.onClick} disabled={control.disabled} tone={control.tone} className="phone:hidden">
+            {control.icon}
+          </ToolbarButton>
+        </Fragment>
+      ))}
+      <div className="relative wide:hidden">
+        <ToolbarButton label="桌面选项" pressed={open} onClick={() => setOpen(!open)}><EllipsisVertical className="size-4" /></ToolbarButton>
+        {open && (
+          <Popover role="menu" title="桌面选项" onClose={() => setOpen(false)}>
+            {controls.map((control) => (
+              <button
+                key={control.id}
+                type="button"
+                role="menuitem"
+                disabled={control.disabled}
+                onClick={() => {
+                  setOpen(false);
+                  control.onClick();
+                }}
+                className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-1 text-left text-base active:bg-white/5 disabled:opacity-40 ${control.tone === "danger" ? "text-red-300" : "text-zinc-200"}`}
+              >
+                {control.icon}
+                {control.action}
+              </button>
+            ))}
+          </Popover>
+        )}
+      </div>
+    </>
+  );
+}
+
+const TYPING_KEYS: { key: VncKey; label: string; text: ReactNode }[] = [
+  { key: "Escape", label: "Esc", text: "Esc" },
+  { key: "Tab", label: "Tab", text: "Tab" },
+  { key: "ArrowLeft", label: "左", text: "←" },
+  { key: "ArrowUp", label: "上", text: "↑" },
+  { key: "ArrowDown", label: "下", text: "↓" },
+  { key: "ArrowRight", label: "右", text: "→" },
+  { key: "Backspace", label: "退格", text: <Delete className="size-4" /> },
+  { key: "Enter", label: "回车", text: <CornerDownLeft className="size-4" /> },
+];
+
+/**
+ * Types into the desktop from a phone: the text goes there as a whole, so
+ * the phone's own input methods and corrections work, and the keys a phone's
+ * keyboard lacks (or keeps to itself) are buttons.
+ */
+function TypingBar({ onText, onKey }: { onText: (text: string) => void; onKey: (key: VncKey) => void }) {
+  const [text, setText] = useState("");
+  const keyClass = "flex min-w-0 flex-1 items-center justify-center rounded-md bg-white/10 text-sm text-zinc-200 active:bg-white/20 pointer-coarse:min-w-0";
+  return (
+    // Pressing a button leaves the focus in the field, so the phone's keyboard stays.
+    <form
+      className="shrink-0 space-y-1.5 border-t border-white/10 bg-zinc-900 p-2"
+      onMouseDown={(event) => event.target instanceof HTMLInputElement || event.preventDefault()}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (text) onText(text);
+        else onKey("Enter");
+        setText("");
+      }}
+    >
+      <div className="flex gap-1">
+        {TYPING_KEYS.map(({ key, label, text }) => (
+          <button key={key} type="button" aria-label={label} onClick={() => onKey(key)} className={keyClass}>{text}</button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <input
+          autoFocus
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          aria-label="输入到桌面"
+          placeholder="输入到桌面（先点一下要输入的位置）"
+          autoCapitalize="off"
+          autoComplete="off"
+          enterKeyHint="send"
+          className="min-w-0 flex-1 rounded-md border border-white/10 bg-zinc-950 px-3 py-1.5 text-sm outline-none focus:border-sky-500"
+        />
+        <button type="submit" className="shrink-0 rounded-md bg-sky-500 px-3 text-sm font-medium text-zinc-950">{text ? "输入" : "回车"}</button>
+      </div>
+    </form>
   );
 }
 
@@ -532,17 +656,19 @@ function StatusPill({
 function AgentButton({
   tone,
   onClick,
+  className,
   children,
 }: {
   tone: "sky" | "amber";
   onClick: () => void;
+  className: string;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`mr-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
+      className={`${className} mr-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium ${
         tone === "amber"
           ? "bg-amber-400 text-zinc-950 hover:bg-amber-300"
           : "bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
@@ -591,7 +717,7 @@ function ToolbarButton({
       onClick={onClick}
       disabled={disabled}
       className={[
-        "inline-flex size-8 items-center justify-center rounded-md transition disabled:pointer-events-none disabled:opacity-40",
+        "inline-flex size-8 pointer-coarse:size-9 phone:size-10 items-center justify-center rounded-md transition disabled:pointer-events-none disabled:opacity-40",
         pressed ? "bg-white/15 text-white" : "text-zinc-300 hover:bg-white/10 hover:text-white",
         tone === "danger" ? "hover:bg-red-500/20 hover:text-red-300" : "",
         className,

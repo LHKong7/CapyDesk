@@ -58,7 +58,7 @@ export function Button({
       type={type}
       onClick={onClick}
       disabled={disabled}
-      className={`rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+      className={`rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 phone:grow pointer-coarse:min-h-11 pointer-coarse:text-sm ${
         primary
           ? "bg-sky-500 text-zinc-950 hover:bg-sky-400"
           : danger

@@ -261,6 +261,7 @@ const SOURCE_COLORS: Record<UsageSource, string> = {
   chat: "bg-sky-400",
   group: "bg-violet-400",
   task: "bg-amber-400",
+  dream: "bg-indigo-400",
   test: "bg-zinc-500",
 };
 

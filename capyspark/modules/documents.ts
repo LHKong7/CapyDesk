@@ -31,8 +31,8 @@ import {
 } from "../../lib/document/index";
 import { pdfPageCount, pdfText } from "../../lib/document/pdf";
 import { selectTools } from "../tools/select";
-import { withFileMutationQueue } from "../tools/file-queue";
-import { resolveReadPath, resolveToCwd } from "../tools/path-utils";
+import { withFileMutationQueue, withFileMutationQueues } from "../tools/file-queue";
+import { findExisting, mutationPlaces, resolveToCwd } from "../tools/path-utils";
 import { formatSize, truncateHead } from "../tools/truncate";
 import type { ToolDef } from "../tools/types";
 import type { CapySparkModule, ModuleContext } from "./types";
@@ -127,7 +127,7 @@ function readDocumentTool(): ToolDef<{ path: string; offset?: number; limit?: nu
     paths: (args) => [{ path: args.path ?? ".", mode: "read" }],
 
     async execute(_toolCallId, args, ctx) {
-      const file = await resolveReadPath(args.path, ctx.cwd);
+      const file = findExisting(args.path, ctx.cwd).absolutePath;
       ctx.checkPath?.(file, "read");
       const format = formatOf(file, args.path, ["docx", "xlsx", "pptx", "pdf"]);
       const offset = Number.isInteger(args.offset) && args.offset! > 0 ? args.offset : undefined;
@@ -206,9 +206,9 @@ function editDocumentTool(): ToolDef<EditDocumentInput> {
 
     async execute(_toolCallId, args, ctx) {
       if (!Array.isArray(args.edits) || !args.edits.length) throw new Error("`edits` must list at least one edit.");
-      const file = resolveToCwd(args.path, ctx.cwd);
-      const format = formatOf(file, args.path, ["docx", "pptx"]) as "docx" | "pptx";
-      return withFileMutationQueue(file, async () => {
+      const format = formatOf(resolveToCwd(args.path, ctx.cwd), args.path, ["docx", "pptx"]) as "docx" | "pptx";
+      return withFileMutationQueues(mutationPlaces(args.path, ctx.cwd), async () => {
+        const file = findExisting(args.path, ctx.cwd).absolutePath;
         throwIfAborted(ctx.signal);
         ctx.checkPath?.(file, "read");
         const result = editDocument(format, await loadDocument(file, args.path), args.edits);
@@ -269,11 +269,11 @@ function editSpreadsheetTool(): ToolDef<EditSpreadsheetInput> {
     paths: (args) => [{ path: args.path ?? ".", mode: "write" }],
 
     async execute(_toolCallId, args, ctx) {
-      const file = resolveToCwd(args.path, ctx.cwd);
-      formatOf(file, args.path, ["xlsx"]);
+      formatOf(resolveToCwd(args.path, ctx.cwd), args.path, ["xlsx"]);
       if (!args.cells?.length && !args.append_rows?.length) throw new Error("Give `cells` to set or `append_rows` to add.");
       if (args.cells !== undefined && !Array.isArray(args.cells)) throw new Error("`cells` must be a list of { cell, value }.");
-      return withFileMutationQueue(file, async () => {
+      return withFileMutationQueues(mutationPlaces(args.path, ctx.cwd), async () => {
+        const file = findExisting(args.path, ctx.cwd).absolutePath;
         throwIfAborted(ctx.signal);
         ctx.checkPath?.(file, "read");
         const result = editXlsx(await loadDocument(file, args.path), { sheet: args.sheet, cells: args.cells, appendRows: args.append_rows });

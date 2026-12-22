@@ -17,8 +17,8 @@ import {
   type EditDiff,
   type EditInput,
 } from "./edit-diff";
-import { withFileMutationQueue } from "./file-queue";
-import { resolveToCwd } from "./path-utils";
+import { withFileMutationQueues } from "./file-queue";
+import { findExisting, mutationPlaces } from "./path-utils";
 import type { ToolDef } from "./types";
 
 export interface EditToolInput {
@@ -109,15 +109,16 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
         throw new Error("Edit tool input is invalid. edits must contain at least one replacement.");
       }
       const { path, edits } = input;
-      const absolutePath = resolveToCwd(path, ctx.cwd);
 
-      return withFileMutationQueue(absolutePath, async () => {
+      return withFileMutationQueues(mutationPlaces(path, ctx.cwd), async () => {
         // No rejecting from an abort listener: that would release the queue while a
         // filesystem operation may still finish. Checking after each await sees the same aborts.
         const throwIfAborted = () => {
           if (ctx.signal.aborted) throw new Error("Operation aborted");
         };
         throwIfAborted();
+        // Messages and the diff name the spelling the file was found under.
+        const { spelling: shown, absolutePath } = findExisting(path, ctx.cwd);
         ctx.checkPath?.(absolutePath, "write");
 
         try {
@@ -125,7 +126,7 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
         } catch (error) {
           throwIfAborted();
           const message = error instanceof Error && "code" in error ? `Error code: ${(error as NodeJS.ErrnoException).code}` : String(error);
-          throw new Error(`Could not edit file: ${path}. ${message}.`);
+          throw new Error(`Could not edit file: ${shown}. ${message}.`);
         }
         throwIfAborted();
 
@@ -135,9 +136,9 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
         // The model never includes an invisible BOM in oldText.
         const { bom, text: content } = splitBom(rawContent);
         const normalizedContent = normalizeToLF(content);
-        const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, path);
+        const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, shown);
         // Diff before writing, so computing it cannot fail after the write.
-        const editDiff = generateEditDiff(path, baseContent, newContent, replacements);
+        const editDiff = generateEditDiff(shown, baseContent, newContent, replacements);
         throwIfAborted();
 
         // Splice into the original text so untouched lines keep their line endings. Without any CR
@@ -148,7 +149,7 @@ export function createEditTool(): ToolDef<EditToolInput, EditToolDetails> {
         throwIfAborted();
 
         return {
-          content: [{ type: "text", text: `Successfully replaced ${edits.length} block(s) in ${path}.` }],
+          content: [{ type: "text", text: `Successfully replaced ${edits.length} block(s) in ${shown}.` }],
           details: editDiff,
         };
       });

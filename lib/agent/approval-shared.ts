@@ -83,8 +83,159 @@ export type KnowledgeToolRequest =
 /** The text the model reads, and what the tool card shows. */
 export type KnowledgeToolReply = { ok: true; text: string; details?: Record<string, unknown> } | { ok: false; error: string };
 
-export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest;
-export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply;
+/**
+ * An agent's other chat tabs working at the same time (capyspark/modules/sessions.ts,
+ * docs/multi-session-memory-design.md, "同时进行的会话"); the registry answers
+ * for the tabs of the asking instance's agent. Group members and tasks have none.
+ */
+export type SessionsRequest =
+  /** This tab and its siblings, for the `<parallel_sessions>` section and `sessions_list`. */
+  | { op: "sessions_context" }
+  /** Leave a note in a sibling's conversation (`to`: its id as sessions_context gives it). */
+  | { op: "session_send"; to: string; text: string }
+  /**
+   * Start a sub-session for a task (capyspark/modules/subsessions.ts).
+   * `budget`: what the asking run has left, shared with its sub-sessions.
+   */
+  | { op: "subsession_spawn"; title: string; task: string; desktop: boolean; budget?: { maxTokens?: number; maxCost?: number } }
+  /** Wait until these sub-sessions are done, at most `timeoutMs`. */
+  | { op: "subsession_wait"; ids: string[]; timeoutMs: number };
+
+/** How a sub-session stands, as session_wait reports it. */
+export interface SubSessionResult {
+  id: string;
+  title: string;
+  /**
+   * `done`: its run ended with an answer; `stopped`: it was stopped (by the
+   * user, a limit or its budget); `error`: it failed; `working`: still at it
+   * when the wait ended; `closed`: its tab was closed before it answered.
+   */
+  status: "done" | "stopped" | "error" | "working" | "closed";
+  /** Its last answer (shortened), when it has one. */
+  answer?: string | null;
+  /** Why it stopped (`max_turns`, `budget`, the error, …). */
+  reason?: string;
+  /** What it is doing, while it works. */
+  step?: string;
+  /** Files its latest run changed ("<workspace>/<path>"), at most 20. */
+  files: string[];
+  /** What its latest run used. */
+  usage?: { tokens: number; cost: number } | null;
+  /** How many runs it has finished: with `id`, which run the answer and usage are from. */
+  run?: number;
+}
+
+export interface SiblingSession {
+  /** The tab's instance id (the agent's own id for its first tab): what session_send takes. */
+  id: string;
+  /** How the user sees the tab, e.g. "会话 2". */
+  label: string;
+  /** The conversation's title, once it has one. */
+  title: string | null;
+  /** `waiting`: working, but waiting for the user to answer an approval. */
+  status: "running" | "waiting" | "idle" | "stopped" | "error";
+  /** What it is doing now, e.g. "终端命令: npm test". */
+  step?: string;
+  /** Files it changed in its current or latest run ("<workspace>/<path>"), at most 20. */
+  files: string[];
+  /** When it last worked (ms since the epoch). */
+  activeAt?: number;
+  /** A sub-session: the chat that started it (its id) and its task's title. */
+  sub?: { parent: string; title: string };
+}
+
+export type SessionsReply =
+  | { ok: true; self: { id: string; label: string }; siblings: SiblingSession[] }
+  /** `queued`: the sibling isn't running; the note waits for its next start. */
+  | { ok: true; delivered: "now" | "queued" }
+  | { ok: true; spawned: { id: string; label: string; title: string } }
+  | { ok: true; results: SubSessionResult[] }
+  | { ok: false; error: string };
+
+/** Custom message type of a note from another session of the same agent (session_send). */
+export const SESSION_NOTE_TYPE = "capydesk-session-note";
+
+export interface SessionNoteDetails {
+  /** The sending tab's instance id and label. */
+  from: string;
+  label: string;
+  title: string | null;
+}
+
+/** Custom message type of a sub-session's task, from the chat that started it (session_spawn). */
+export const SUBSESSION_TASK_TYPE = "capydesk-subsession-task";
+
+export interface SubSessionTaskDetails {
+  /** The chat that started it: its instance id, label and conversation title. */
+  from: string;
+  label: string;
+  conversation: string | null;
+  /** The task's title. */
+  title: string;
+}
+
+/**
+ * The agent's memory and its earlier conversations (capyspark/modules/memory.ts,
+ * docs/multi-session-memory-design.md, parts 2 and 3); the registry answers
+ * from the agent's MemoryStore. `session`: the asking conversation's id.
+ */
+export type MemoryRequest =
+  /** The `<agent_memory>` and `<recent_sessions>` sections for a run starting in `session`. */
+  | { op: "memory_context"; session: string }
+  /** Add an entry, or change one (`id` with the `revision` read); `web`: the conversation read web pages. */
+  | {
+      op: "memory_save"; session: string; id?: string; revision?: number; kind: string; title: string; body: string;
+      pinned?: boolean; scope?: string; expires?: string | null; web?: boolean;
+      /** A dream: the conversations it comes from. */
+      sessions?: string[];
+    }
+  /** Archive an entry. */
+  | { op: "memory_forget"; session: string; id: string; revision?: number; reason?: string }
+  | { op: "memory_search"; session: string; query?: string; kinds?: string[]; limit?: number }
+  | { op: "session_search"; session: string; query: string }
+  /** Read an earlier conversation (`target`: its id), from a turn, a match or the start or end. */
+  | { op: "session_read"; session: string; target: string; turn?: number; query?: string; from?: "start" | "end" };
+
+export type MemoryReply =
+  /** `revisions`: of the entries the section shows, so a change can name the revision the agent saw. */
+  | { ok: true; memory: string | null; recent: string | null; writable: boolean; revisions: Record<string, number> }
+  | KnowledgeToolReply;
+
+/**
+ * The user profile (capyspark/modules/profile.ts; docs/multi-session-memory-design.md,
+ * part 4), answered from the registry's ProfileStore for the asking agent's access.
+ */
+export type ProfileRequest =
+  /** The `<user_profile>` section for a run starting in `session`. */
+  | { op: "profile_context"; session: string }
+  /**
+   * Read an entry (by id or title). An entry shown only on request comes
+   * back as `approval` (its title, no text) until the module asks again with
+   * `approved` after the user allowed it.
+   */
+  | { op: "profile_read"; session: string; entry: string; approved?: boolean }
+  /** Propose an entry, or a change to one (`replaces`); `web`: the conversation read web pages. */
+  | {
+      op: "profile_propose"; session: string; kind: string; title?: string; text: string; replaces?: string;
+      quote?: string; visibility?: string; web?: boolean;
+    };
+
+export type ProfileReply =
+  | { ok: true; section: string | null; access: "full" | "basic" }
+  | { ok: true; approval: { id: string; title: string } }
+  | KnowledgeToolReply;
+
+/**
+ * A dream's suggestion for the wake report (capyspark/modules/dream.ts;
+ * docs/multi-session-memory-design.md, part 5): a scheduled task or a skill
+ * the user could set up. Nothing is set up.
+ */
+export type DreamToolRequest = {
+  op: "dream_suggest"; session: string; kind: "task" | "skill"; title: string; reason: string; prompt?: string; schedule?: string;
+};
+
+export type ServerRequest = DesktopRequest | GroupRequest | ActivityRequest | BrowserRequest | KnowledgeToolRequest | SessionsRequest | MemoryRequest | ProfileRequest | DreamToolRequest;
+export type ServerReply = DesktopReply | GroupReply | ActivityReply | BrowserReply | KnowledgeToolReply | SessionsReply | MemoryReply | ProfileReply;
 
 /** Custom message type of group messages delivered into a member instance's session. */
 export const GROUP_MESSAGE_TYPE = "capydesk-group";

@@ -6,6 +6,8 @@
 import { BOUNDARY_MODES, normalizeAgentWorkspaces, type AgentWorkspaces, type BoundaryMode } from "../workspace/workspace-config";
 import { normalizeBudget, type AgentBudget } from "../usage/usage-config";
 import { normalizeKnowledgeGrants, type KnowledgeGrant } from "../knowledge/knowledge-config";
+import { normalizeMemorySettings, type MemorySettings } from "../memory/memory-config";
+import { normalizeUserProfileAccess, type UserProfileAccess } from "../profile/profile-config";
 
 export const DEFAULT_AGENT_ID = "main";
 
@@ -78,6 +80,34 @@ export const BROWSER_READ_TOOLS = ["browser_navigate", "browser_snapshot", "brow
  * (knowledge_compute runs a sanctioned, read-only query, and asks for approval).
  */
 export const KNOWLEDGE_TOOLS = ["knowledge_load", "knowledge_search", "knowledge_read", "knowledge_compute"] as const;
+/**
+ * CapySpark's parallel session tools (capyspark/modules/sessions.ts): the agent's
+ * other chat tabs working at the same time; offered only while it has some open.
+ */
+export const SESSION_TOOLS = ["sessions_list", "session_send"] as const;
+/**
+ * Sub-sessions (capyspark/modules/subsessions.ts, docs/multi-session-memory-design.md,
+ * part 6): the agent hands a task to another session of its own and waits for
+ * it. Offered only with `profile.subSessions`, in the agent's chats.
+ */
+export const SUBSESSION_TOOLS = ["session_spawn", "session_wait"] as const;
+/**
+ * CapySpark's memory tools (capyspark/modules/memory.ts): the agent's notes,
+ * offered only with memory on (`profile.memory`). In a group or a scheduled
+ * task it only has memory_search.
+ */
+export const MEMORY_TOOLS = ["memory_save", "memory_forget", "memory_search"] as const;
+/** Looking back at earlier conversations (capyspark/modules/memory.ts), also only with memory on. */
+export const RECALL_TOOLS = ["session_search", "session_read"] as const;
+/**
+ * The user profile's tools (capyspark/modules/profile.ts): offered unless the
+ * agent's `userProfile` is `off`; user_profile_read only with `full`.
+ */
+export const PROFILE_TOOLS = ["user_profile_read", "user_profile_propose"] as const;
+/** A dream's own tool (capyspark/modules/dream.ts): a suggestion for the wake report. Only the dream instance has it. */
+export const DREAM_TOOLS = ["dream_suggest"] as const;
+/** What a dream's tidying run may use (docs/multi-session-memory-design.md, part 5): memory, recall, a profile proposal, a suggestion. */
+export const DREAM_RUN_TOOLS = ["memory_search", "memory_save", "memory_forget", "session_search", "session_read", "user_profile_propose", ...DREAM_TOOLS] as const;
 /** CapySpark's desktop tools (capyspark/modules/desktop.ts); only agents with a desktop have them. */
 export const DESKTOP_TOOLS = [
   "screenshot", "click", "type_text", "press_keys", "scroll", "drag", "move_mouse", "open_app", "wait",
@@ -117,8 +147,12 @@ export interface AgentProfile {
   allowedApps?: string[];
   /** `shared`: the shared desktop (default). `dedicated`: its own desktop. `none`: shell and files only. */
   desktop?: { mode: DesktopMode };
-  /** Limits for one run; unset means none (CapySpark only). */
-  limits?: { maxTurnsPerRun?: number };
+  /**
+   * `maxTurnsPerRun`: turns in one run, unset means none (CapySpark only).
+   * `maxSessions`: chat tabs open at once, the agent's own one included
+   * (parallel sessions; default DEFAULT_MAX_SESSIONS).
+   */
+  limits?: { maxTurnsPerRun?: number; maxSessions?: number };
   /**
    * How much the agent may use per day and month, over all its work (chat,
    * groups, scheduled tasks; lib/usage/usage-config.ts). Checked before each
@@ -139,6 +173,23 @@ export interface AgentProfile {
    * Only with a workspace boundary, never for the default agent.
    */
   browser?: { mode: "harness" };
+  /**
+   * The agent's memory (lib/memory/, docs/multi-session-memory-design.md): its
+   * notes in the system prompt and the memory tools, summaries of its
+   * conversations and the tools to look back at them. Off unless set.
+   */
+  memory?: MemorySettings;
+  /**
+   * What the agent sees of the user profile (lib/profile/): `full` (the
+   * default: the basics, the entries, on-request entries with the user's
+   * approval), `basic` (name, language, time zone, locale) or `off`.
+   */
+  userProfile?: UserProfileAccess;
+  /**
+   * Sub-sessions: in its chats the agent may hand tasks to sessions of its own
+   * that work at the same time (session_spawn, session_wait). Off unless set.
+   */
+  subSessions?: boolean;
   createdAt?: number;
 }
 
@@ -147,6 +198,72 @@ export type AgentProfileInput = Omit<AgentProfile, "id">;
 
 export function isAgentId(id: string): boolean {
   return AGENT_ID.test(id);
+}
+
+// ---------------------------------------------------------------------------
+// Parallel sessions (docs/multi-session-memory-design.md): an agent's chat
+// can have several tabs. The first is the agent itself; each further one is
+// a session instance `c-<n>-<agent id>` with its own CapySpark process: the
+// user's tabs n 1–8, sub-sessions (tabs a chat opened for a task) n 9–39.
+// ---------------------------------------------------------------------------
+
+/** Tabs an agent may have open at once, its own included. */
+export const MAX_SESSIONS = 9;
+export const DEFAULT_MAX_SESSIONS = 4;
+/** The indexes of the user's extra tabs end here; sub-sessions take the ones after. */
+export const MAX_TAB_INDEX = 8;
+export const FIRST_SUB_INDEX = 9;
+export const MAX_SUB_INDEX = 39;
+
+/** Limits of sub-sessions (docs/multi-session-memory-design.md, part 6). */
+export const SUBSESSION_LIMITS = {
+  /** Sub-sessions one run of a chat may start. */
+  perRun: 3,
+  /** Sub-sessions of one chat open at once; a new one closes the oldest that isn't working. */
+  open: 3,
+  title: 60,
+  task: 8000,
+  /** session_wait's time limit in seconds. */
+  wait: { default: 600, max: 1800 },
+  /** Of each answer, what session_wait passes on. */
+  answerChars: 6000,
+} as const;
+
+const TAB_INSTANCE = /^c-([1-9]|[1-3][0-9])-(.+)$/;
+
+/** The id of an agent's `index`th extra tab (1–8) or sub-session (9–39). */
+export function tabInstanceId(agentId: string, index: number): string {
+  return `c-${index}-${agentId}`;
+}
+
+/** A sub-session's index (rather than one of the user's tabs). */
+export function isSubIndex(index: number): boolean {
+  return index >= FIRST_SUB_INDEX && index <= MAX_SUB_INDEX;
+}
+
+/** How a sub-session is named in tabs, the inbox and to the model: 子会话「标题」. */
+export function subSessionLabel(title: string): string {
+  return `子会话「${title}」`;
+}
+
+export function parseTabInstanceId(id: string): { agentId: string; index: number } | null {
+  const match = TAB_INSTANCE.exec(id);
+  return match && isAgentId(match[2]) ? { agentId: match[2], index: Number(match[1]) } : null;
+}
+
+/** The id of an agent's dream instance (lib/memory/dream.ts): never a stored agent's id. */
+export function dreamInstanceId(agentId: string): string {
+  return `d-${agentId}`;
+}
+
+/** How the user sees an agent's chat tab: "会话 1" is the agent's own, its session instances follow. */
+export function sessionLabel(index: number): string {
+  return `会话 ${index + 1}`;
+}
+
+/** How many tabs the agent may have open at once. */
+export function maxSessions(profile: Pick<AgentProfile, "limits">): number {
+  return Math.min(MAX_SESSIONS, Math.max(1, profile.limits?.maxSessions ?? DEFAULT_MAX_SESSIONS));
 }
 
 export function isSkillName(name: string): boolean {
@@ -319,10 +436,19 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
   if (input.limits !== undefined && input.limits !== null) {
     if (!isObject(input.limits)) throw new Error("运行限制无效。");
     const turns = input.limits.maxTurnsPerRun;
+    const limits: NonNullable<AgentProfile["limits"]> = {};
     if (turns !== undefined && turns !== null && turns !== "") {
       if (!Number.isInteger(turns) || (turns as number) < 1 || (turns as number) > 10_000) throw new Error("每次运行的轮数上限需为 1 到 10000 的整数。");
-      profile.limits = { maxTurnsPerRun: turns as number };
+      limits.maxTurnsPerRun = turns as number;
     }
+    const sessions = input.limits.maxSessions;
+    if (sessions !== undefined && sessions !== null && sessions !== "") {
+      if (!Number.isInteger(sessions) || (sessions as number) < 1 || (sessions as number) > MAX_SESSIONS) {
+        throw new Error(`同时打开的会话数需为 1 到 ${MAX_SESSIONS} 的整数。`);
+      }
+      limits.maxSessions = sessions as number;
+    }
+    if (Object.keys(limits).length) profile.limits = limits;
   }
 
   const budget = normalizeBudget(input.budget);
@@ -362,6 +488,15 @@ export function normalizeProfile(input: unknown, id: string): AgentProfile {
     }
   }
 
+  const memory = normalizeMemorySettings(input.memory);
+  if (memory) profile.memory = memory;
+  const userProfile = normalizeUserProfileAccess(input.userProfile);
+  if (userProfile) profile.userProfile = userProfile;
+  if (input.subSessions !== undefined && input.subSessions !== null) {
+    if (typeof input.subSessions !== "boolean") throw new Error("子会话设置无效。");
+    if (input.subSessions) profile.subSessions = true;
+  }
+
   if (typeof input.createdAt === "number" && Number.isFinite(input.createdAt)) profile.createdAt = input.createdAt;
   return profile;
 }
@@ -371,7 +506,13 @@ export function needsRestart(before: AgentProfile, after: AgentProfile): boolean
   const launch = (p: AgentProfile) => JSON.stringify([
     p.instructions ?? null, p.thinking ?? null, p.tools ?? null, p.sudo === true, p.skills ?? [],
     p.installedSkills ?? true, p.contextFiles ?? true, p.cwd ?? null, desktopMode(p), p.workspaces ?? null, p.boundary ?? "off", p.allowedApps ?? [],
-    p.limits ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
+    p.limits?.maxTurnsPerRun ?? null, p.mcp ?? null, p.knowledge ?? [], browserMode(p),
+    // Memory on or off (and in groups) changes the tools; its budgets are read as each run starts.
+    p.memory?.enabled === true, p.memory?.inGroups !== false,
+    // The user profile's access decides the profile tools; the profile itself is read as each run starts.
+    p.userProfile ?? "full",
+    // Sub-sessions on or off changes the tools.
+    p.subSessions === true,
   ]);
   return launch(before) !== launch(after);
 }

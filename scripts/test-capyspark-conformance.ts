@@ -289,8 +289,11 @@ const WHITELIST = {
    * own documentation, which is no help for CapyDesk's agents.
    */
   piOnlySections: ["docs"],
-  /** System prompt sections CapySpark has and pi didn't: the browser tools' guide (with a Chrome installed). */
-  capySparkOnlySections: ["capydesk_browser"],
+  /**
+   * System prompt sections CapySpark has and the recorded pi (1.5.2) didn't: the browser tools' guide (with a
+   * Chrome installed), and the model's name, which pi has since 1.11.
+   */
+  capySparkOnlySections: ["capydesk_browser", "model"],
 };
 
 /**
@@ -425,7 +428,8 @@ async function runScenario(engine: Engine, scenario: Scenario, index: number, se
   fs.mkdirSync(work, { recursive: true });
   for (const [file, content] of Object.entries(scenario.files ?? {})) fs.writeFileSync(path.join(work, file), content);
   // One agent (and so one Agent Terminal tmux server) per scenario.
-  const profile: AgentProfile = { id: `conformance-${process.pid}-${index}`, name: "Conformance", desktop: { mode: "none" } };
+  // pi had no user profile: without it, no profile_context requests and no profile tools.
+  const profile: AgentProfile = { id: `conformance-${process.pid}-${index}`, name: "Conformance", desktop: { mode: "none" }, userProfile: "off" };
   const paths = agentPaths(stateDir, profile.id);
   fs.mkdirSync(path.dirname(paths.settingsFile), { recursive: true });
   fs.writeFileSync(paths.settingsFile, JSON.stringify({ approvalMode: scenario.approvalMode }));

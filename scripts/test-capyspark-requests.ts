@@ -167,6 +167,8 @@ function profileFor(provider: Provider): AgentProfile {
     tools: { custom: ["read", "bash", "edit", "write", "ls"] },
     installedSkills: false,
     contextFiles: false,
+    // pi had no user profile (and the custom tool list leaves its tools out anyway).
+    userProfile: "off",
   };
 }
 

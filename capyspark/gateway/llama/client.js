@@ -1,6 +1,7 @@
-// Vendored from @earendil-works/pi-coding-agent 1.5.2, dist/extensions/llama/client.js (MIT license).
+// Vendored from @earendil-works/pi-coding-agent 1.11.0, dist/extensions/llama/client.js (MIT license).
 // pi registers this llama.cpp provider from a built-in extension and does not export it; the model gateway
 // registers it on its ModelRuntime so llama.cpp works as it does in pi. Keep in sync when upgrading pi.
+import { SseDecoder } from "@earendil-works/pi-ai/utils/sse";
 function errorMessage(payload, fallback) {
     if (typeof payload !== "object" || payload === null)
         return fallback;
@@ -179,10 +180,18 @@ export class LlamaClient {
         const payload = await this.request(`/props${query}`, { signal: options.signal });
         if (typeof payload !== "object" || payload === null)
             return {};
-        const { models_autoload: modelsAutoload, chat_template: chatTemplate } = payload;
+        const { models_autoload: modelsAutoload, chat_template: chatTemplate, chat_template_caps: caps, } = payload;
+        const levels = typeof caps === "object" && caps !== null
+            ? caps.reasoning_effort_levels
+            : undefined;
         return {
             ...(typeof modelsAutoload === "boolean" ? { models_autoload: modelsAutoload } : {}),
             ...(typeof chatTemplate === "string" ? { chat_template: chatTemplate } : {}),
+            ...(Array.isArray(levels) && {
+                chat_template_caps: {
+                    reasoning_effort_levels: levels.filter((level) => typeof level === "string"),
+                },
+            }),
         };
     }
     async load(model, signal) {
@@ -211,22 +220,12 @@ export class LlamaClient {
         if (!response.ok || !response.body)
             throw new Error(`llama.cpp SSE returned HTTP ${response.status}`);
         const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
+        const sse = new SseDecoder();
         while (true) {
             const chunk = await reader.read();
             if (chunk.done)
                 break;
-            buffer += decoder.decode(chunk.value, { stream: true }).replaceAll("\r\n", "\n");
-            let boundary = buffer.indexOf("\n\n");
-            while (boundary >= 0) {
-                const frame = buffer.slice(0, boundary);
-                buffer = buffer.slice(boundary + 2);
-                const data = frame
-                    .split("\n")
-                    .filter((line) => line.startsWith("data:"))
-                    .map((line) => line.slice(5).trimStart())
-                    .join("\n");
+            for (const { data } of sse.push(chunk.value)) {
                 if (data) {
                     try {
                         const event = JSON.parse(data);
@@ -237,7 +236,6 @@ export class LlamaClient {
                         // Ignore malformed events; catalog polling remains authoritative.
                     }
                 }
-                boundary = buffer.indexOf("\n\n");
             }
         }
     }

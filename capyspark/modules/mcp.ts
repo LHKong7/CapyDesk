@@ -21,7 +21,9 @@
  * Exposure: `direct` tools are declared like built-in tools; `deferred` ones
  * (and pi's default `codemode`, as CapySpark has no code mode) once `tool_search`
  * found them, and from then on for the rest of the session (also after a
- * restart: the tools the conversation declared stay); `hidden` never.
+ * restart: the tools the conversation declared stay); `hidden` never. A tool
+ * whose parameter names providers reject is never declared either (it would
+ * make every request fail); the user is told once.
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -32,15 +34,19 @@ import { pathToFileURL } from "node:url";
 import { getCurrentTools, type Tool as DeclaredTool } from "@earendil-works/pi-ai";
 import {
   createMcpToolName,
+  isMcpInputSchemaDeclarable,
   JSON_RPC_ERROR_CODES,
   limitMcpContent,
   McpAuthRequiredError,
   McpClient,
   McpError,
   McpHttpError,
+  McpInitializeRejectedError,
   McpSessionExpiredError,
+  McpTimeoutError,
   normalizeMcpInputSchema,
   PipeTransport,
+  STATELESS_PROTOCOL_VERSION,
   StreamableHttpTransport,
   toLlmContent,
   type AuthProvider,
@@ -84,6 +90,14 @@ const IDLE_STOP_MS = 10 * 60_000;
 const STDERR_TAIL_CHARS = 2_000;
 /** Delays between attempts to connect to an HTTP server after a transient error. */
 const CONNECT_RETRY_DELAYS_MS = [250, 1_000];
+/**
+ * Delays before reopening the tool change subscription of a server on MCP 2026-07-28 after it ended, by the
+ * number of ends in a row; one open longer than the last delay resets the count. After the last, tool changes
+ * are not followed until the next connection.
+ */
+const LISTEN_RETRY_DELAYS_MS = [1_000, 5_000, 30_000];
+/** Bounds connecting to a stdio server started again after it rejected `initialize` (it answered once already). */
+const RESTART_CONNECT_TIMEOUT_MS = 10_000;
 const KILL_AFTER_MS = 2_000;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 /** Characters of a server description in the prompt section, and of the whole section (pi's limits). */
@@ -122,6 +136,8 @@ interface Server {
   names: Map<string, string>;
   /** The tool definitions, by the name the model sees. */
   defs: Map<string, ToolDef>;
+  /** MCP tools the model can't be given: providers reject their parameter names. */
+  undeclarable: Set<string>;
   toolsKnown: boolean;
   hasResources: boolean;
   instructions?: string;
@@ -329,6 +345,8 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
   let loading: Promise<boolean> | null = null;
   /** CapySpark tool name → `<server>\0<tool>`, so names stay unique and stable for the session. */
   const toolOwners = new Map<string, string>();
+  /** `server\0tool` of the undeclarable tools the user was told about. */
+  const toldUndeclarable = new Set<string>();
   /** Tools `tool_search` loaded (and MCP tools the conversation already declared): declared from then on. */
   const loaded = new Set<string>();
   /** Declarations of MCP tools from the conversation, used until their server connects. */
@@ -356,6 +374,7 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
           tools: [],
           names: new Map(),
           defs: new Map(),
+          undeclarable: new Set(),
           toolsKnown: false,
           hasResources: false,
           busy: 0,
@@ -454,20 +473,37 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
 
   async function open(server: Server): Promise<McpClient> {
     server.state = "connecting";
-    const retries = server.entry.transport.type === "http" ? CONNECT_RETRY_DELAYS_MS : [];
-    for (let attempt = 0; ; attempt++) {
+    const stdio = server.entry.transport.type === "stdio";
+    const retries = stdio ? [] : CONNECT_RETRY_DELAYS_MS;
+    /** Set once a stdio server was started again with the stateless revision; reported if that fails too. */
+    let rejected: Error | undefined;
+    for (let attempt = 0; ; ) {
       try {
-        return await connectOnce(server);
+        return await connectOnce(server, rejected !== undefined);
       } catch (error) {
-        const delay = retries[attempt];
-        if (closed || delay === undefined || !isTransientError(error)) throw connectFailed(server, error);
+        // A stdio server that only speaks the stateless revision may exit after rejecting `initialize`: start
+        // it once more with that revision. Not after a timeout: such a server ignores requests it doesn't know.
+        if (stdio && !closed && !rejected && error instanceof McpInitializeRejectedError && !(error.discoverError instanceof McpTimeoutError)) {
+          rejected = error;
+          continue;
+        }
+        const reported = rejected ?? error;
+        const delay = retries[attempt++];
+        if (closed || delay === undefined || !isTransientError(error)) throw connectFailed(server, reported);
         await sleep(delay);
       }
     }
   }
 
-  async function connectOnce(server: Server): Promise<McpClient> {
-    const client = new McpClient({ ...CLIENT, requestTimeoutMs: timeoutMs(server), roots });
+  async function connectOnce(server: Server, stateless = false): Promise<McpClient> {
+    const client = new McpClient({
+      ...CLIENT,
+      requestTimeoutMs: timeoutMs(server),
+      roots,
+      ...(stateless ? { protocol: STATELESS_PROTOCOL_VERSION, connectTimeoutMs: Math.min(RESTART_CONNECT_TIMEOUT_MS, timeoutMs(server)) } : {}),
+      // Servers on the stateless revision send log messages only for requests that ask for them.
+      ...(serverLog ? { logLevel: "info" as const } : {}),
+    });
     connecting.add(client);
     const name = server.entry.name;
     client.onNotification("notifications/message", (params) => serverLog?.write(name, params));
@@ -496,6 +532,9 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
       server.state = "connected";
       server.error = undefined;
       scheduleIdleStop(server);
+      if (client.protocolVersion === STATELESS_PROTOCOL_VERSION && client.serverCapabilities?.tools?.listChanged) {
+        void watchToolChanges(server, client);
+      }
       return client;
     } catch (error) {
       await client.close().catch(() => {});
@@ -507,6 +546,35 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
       throw error;
     } finally {
       connecting.delete(client);
+    }
+  }
+
+  /**
+   * Servers on MCP 2026-07-28 send tool list changes only on a `subscriptions/listen` stream (pi's
+   * watchToolChanges): kept open while `client` is the connection, reopened when it ends, and the tools
+   * read again after reopening, since changes in between were missed.
+   */
+  async function watchToolChanges(server: Server, client: McpClient) {
+    const current = () => server.client === client && !closed && client.connectionState === "connected";
+    const lastDelay = LISTEN_RETRY_DELAYS_MS.at(-1)!;
+    let ends = 0;
+    for (let opened = 0; current(); opened++) {
+      const openedAt = Date.now();
+      try {
+        const subscription = await client.listen({ toolsListChanged: true });
+        if (!subscription.notifications.toolsListChanged) {
+          subscription.close();
+          return;
+        }
+        if (opened > 0) void refreshTools(server, client);
+        await subscription.closed;
+      } catch {
+        // Reopened below, like one that ended.
+      }
+      ends = Date.now() - openedAt > lastDelay ? 1 : ends + 1;
+      const delay = LISTEN_RETRY_DELAYS_MS[ends - 1];
+      if (delay === undefined || !current()) return;
+      await sleep(delay);
     }
   }
 
@@ -591,6 +659,24 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
   }
 
   /**
+   * How a tool reaches the model. One whose parameter names providers reject is `hidden`: declared, it
+   * would make every request fail (pi leaves such tools to its code mode, which CapySpark doesn't have).
+   */
+  function exposureOf(server: Server, toolName: string) {
+    if (server.undeclarable.has(toolName)) return "hidden";
+    return capySparkExposure(toolExposure(server.entry, toolName));
+  }
+
+  /** Say once per tool that it can't be used. */
+  function reportUndeclarable(server: Server) {
+    const fresh = [...server.undeclarable].filter((name) => !toldUndeclarable.has(`${server.entry.name}\0${name}`)
+      && capySparkExposure(toolExposure(server.entry, name)) !== "hidden");
+    if (!fresh.length) return;
+    for (const name of fresh) toldUndeclarable.add(`${server.entry.name}\0${name}`);
+    session.notify("warning", `MCP 服务器 ${server.entry.name} 的工具 ${fresh.join("、")} 用不了：参数名里有模型服务不接受的字符，已跳过。`);
+  }
+
+  /**
    * Name the server's tools `mcp__<server>__<tool>` (pi's rules): all tools
    * whose names sanitize alike get a hash suffix, and a name stays with its
    * tool for the session.
@@ -612,6 +698,8 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
     }
     server.tools = tools;
     server.names = names;
+    server.undeclarable = new Set(tools.filter((tool) => !isMcpInputSchemaDeclarable(tool.inputSchema)).map((tool) => tool.name));
+    reportUndeclarable(server);
     server.defs = new Map(tools.map((tool) => [names.get(tool.name)!, serverToolDef(server, tool, names.get(tool.name)!)]));
     server.toolsKnown = true;
   }
@@ -638,7 +726,7 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
   async function callTool(server: Server, toolName: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const serverName = server.entry.name;
     const result = await withClient(server, (client) => {
-      if (!server.tools.some((tool) => tool.name === toolName) || capySparkExposure(toolExposure(server.entry, toolName)) === "hidden") {
+      if (!server.tools.some((tool) => tool.name === toolName) || exposureOf(server, toolName) === "hidden") {
         throw new Error(`MCP tool "${serverName}/${toolName}" is no longer available.`);
       }
       return client.callTool(toolName, args ?? {}, {
@@ -910,7 +998,7 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
       for (const tool of server.tools) {
         const name = server.names.get(tool.name)!;
         const def = server.defs.get(name);
-        if (!def || loaded.has(name) || capySparkExposure(toolExposure(server.entry, tool.name)) !== "deferred") continue;
+        if (!def || loaded.has(name) || exposureOf(server, tool.name) !== "deferred") continue;
         result.push({ def, server });
       }
     }
@@ -1000,7 +1088,7 @@ export function mcpModule(context: ModuleContext, options: McpModuleOptions = {}
         if (server.entry.error) continue;
         for (const tool of server.tools) {
           const name = server.names.get(tool.name)!;
-          const exposure = capySparkExposure(toolExposure(server.entry, tool.name));
+          const exposure = exposureOf(server, tool.name);
           const def = server.defs.get(name);
           if (!def || exposure === "hidden" || (exposure === "deferred" && !loaded.has(name))) continue;
           result.push(def);
