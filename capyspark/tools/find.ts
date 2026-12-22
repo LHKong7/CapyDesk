@@ -21,7 +21,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 import { commandExists } from "./grep";
-import { pathExists, resolveToCwd } from "./path-utils";
+import { findExisting, pathExists } from "./path-utils";
 import { DEFAULT_MAX_BYTES, formatSize, truncateHead, type TruncationResult } from "./truncate";
 import type { ToolDef, ToolResult } from "./types";
 import { findRepoRoot, globToRegExpSource, walkTree } from "./walk";
@@ -223,7 +223,7 @@ export function createFindTool(options: FindToolOptions = {}): ToolDef<FindToolI
       const { signal } = ctx;
       if (signal.aborted) throw new Error("Operation aborted");
 
-      const searchPath = resolveToCwd(searchDir || ".", ctx.cwd);
+      const searchPath = findExisting(searchDir || ".", ctx.cwd).absolutePath;
       // fd treats --max-results 0 as unlimited, so a limit below 1 means 1.
       const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
       if (!(await pathExists(searchPath))) throw new Error(`Path not found: ${searchPath}`);

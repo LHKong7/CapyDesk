@@ -21,6 +21,7 @@ import path from "node:path";
 
 import {
   McpAuthRequiredError,
+  isMcpInputSchemaDeclarable,
   McpClient,
   McpHttpError,
   mcpNamespace,
@@ -737,6 +738,7 @@ export class McpService {
             ...(tool.description?.trim() ? { description: tool.description.trim().split("\n", 1)[0] } : {}),
             exposure: toolExposure(resolved, tool.name),
             approval: toolApproval(resolved, tool.name),
+            ...(isMcpInputSchemaDeclarable(tool.inputSchema) ? {} : { undeclarable: true }),
           })),
           resources: client.serverCapabilities?.resources !== undefined,
           ...(instructions ? { instructions } : {}),

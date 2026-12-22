@@ -12,7 +12,7 @@ import { REVIEW_ENTRY_TYPE, type ActivityReply } from "../../lib/agent/approval-
 import type { PermissionChoice, PermissionReason } from "../../lib/agent/capyspark-protocol";
 import type { ApprovalMode, ReviewRecord } from "../../lib/agent/protocol";
 import { checkCommand, checkFileTool, checkOpenApp, type BoundaryDecision, type BoundaryRules } from "../../lib/workspace/boundary";
-import { realpathDeep, resolveToolPath } from "../../lib/workspace/paths";
+import { realpathDeep, toolTarget } from "../../lib/workspace/paths";
 import type { ToolCallInfo } from "../loop";
 import type { CapySparkModule, ModuleContext, ModuleSession } from "./types";
 
@@ -250,7 +250,7 @@ export function permissionModule(context: ModuleContext, options: PermissionOpti
   async function guard(call: ToolCallInfo): Promise<string | null> {
     const overwrites = call.tool.name === "write" || (call.tool.name === "create_document" && call.args.overwrite === true);
     if (!overwrites || typeof call.args.path !== "string" || !call.args.path) return null;
-    const target = realpathDeep(resolveToolPath(call.args.path, config.cwd));
+    const target = realpathDeep(toolTarget(call.tool.name, call.args.path, config.cwd));
     const reply = await host.server<ActivityReply>({ op: "check_write", path: target }, { ok: true }).catch((): ActivityReply => ({ ok: true }));
     return reply.ok && reply.stale
       ? `${reply.stale.by} 在你上次读取之后改过这个文件，请先重新读取。(${String(call.args.path)} was changed by ${reply.stale.by} after you last read it; read it again before overwriting it.)`

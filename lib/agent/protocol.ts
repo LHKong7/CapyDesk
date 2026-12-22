@@ -457,7 +457,8 @@ export interface McpServerList {
 /** One connection attempt to a server from the settings page (`pi mcp list` for one server). */
 export interface McpTestResult {
   ok: boolean;
-  tools: { name: string; description?: string; exposure: McpExposure; approval: McpApproval }[];
+  /** `undeclarable`: the model can't be given it, because providers reject its parameter names. */
+  tools: { name: string; description?: string; exposure: McpExposure; approval: McpApproval; undeclarable?: boolean }[];
   resources: boolean;
   /** The first line of the server's instructions. */
   instructions?: string;

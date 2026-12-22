@@ -508,10 +508,11 @@ export class AgentTest {
     }
     for (const name of servers) {
       await this.step(`mcp:${name}`, "config", `MCP · ${name}`, async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const result = await Promise.race([
           this.host.gateway.testMcpServer(name),
-          sleep(MCP_TIMEOUT_MS).then(() => null),
-        ]);
+          new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), MCP_TIMEOUT_MS); }),
+        ]).finally(() => clearTimeout(timer));
         if (!result) return fail(`${MCP_TIMEOUT_MS / 1000} 秒内没有连上。`);
         if (result.signIn) return warn("需要先在 MCP 设置里登录。");
         if (!result.ok) return fail(result.error ?? "连接失败。");

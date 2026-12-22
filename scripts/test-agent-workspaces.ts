@@ -58,7 +58,8 @@ test("real paths: missing files, symlinks out of the root, dangling links", (t) 
   assert.throws(() => resolveInside(root, ["dangling"]), /不在这个工作区/);
   assert.ok(isWithin("/a/b", "/a/b") && isWithin("/a/b", "/a/b/c") && !isWithin("/a/b", "/a/bc"));
   assert.equal(resolveToolPath("~/x", "/w", "/home/me"), "/home/me/x");
-  assert.equal(resolveToolPath("@src/a.ts", "/w"), "/w/src/a.ts");
+  assert.equal(resolveToolPath("@src/a.ts", "/w"), "/w/@src/a.ts", "as written");
+  assert.equal(resolveToolPath("file:///w/a%20b.txt", "/"), "/w/a b.txt");
   assert.equal(resolveToolPath("../b", "/w/a"), "/w/b");
 });
 

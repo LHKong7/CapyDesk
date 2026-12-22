@@ -21,7 +21,7 @@ import { ABORTED_BEFORE_START, type LlmEvent, type ModelGateway } from "./llm";
 import { runLoop, type LoopEvent, type LoopHooks, type ToolCallInfo } from "./loop";
 import { addUsage, EMPTY_USAGE, messageText, type AgentMessage, type CustomMessage } from "./messages";
 import type { HostClient, CapySparkModule, ModuleContext, ModuleFactory, ModuleSession } from "./modules/types";
-import { buildSections, loadContextFiles, readPromptFile, systemUpdate } from "./prompt";
+import { buildSections, loadContextFiles, readPromptFile, systemUpdate, withModel } from "./prompt";
 import { boundaryRules } from "./sandbox";
 import { SessionFile, SessionFormatError, type SessionEntry } from "./session-file";
 import { readCapySparkSettings, type CapySparkSettings } from "./settings";
@@ -291,9 +291,15 @@ export class AgentSession implements ModuleSession {
       tools: this.activeTools(),
       contextFiles: config.contextFiles ? loadContextFiles(capySparkDir, config.cwd, config.paths.stateDir) : [],
       skills: this.skills,
+      model: this.requireModel(),
       cwd: config.cwd,
       sections: moduleSections,
     });
+  }
+
+  /** The system message to add before the next request; the prompt names the model that request goes to. */
+  private systemUpdate() {
+    return systemUpdate(this.context, this.model ? withModel(this.sections, this.model) : this.sections, this.activeTools());
   }
 
   private requireModel(): Model<Api> {
@@ -463,7 +469,7 @@ export class AgentSession implements ModuleSession {
         // Between turns: compact when the context grew past the threshold, then patch the
         // system message (tool loadout) against the context that results, as pi does.
         await this.compactIfNeeded("threshold", signal);
-        const update = systemUpdate(this.context, this.sections, this.activeTools());
+        const update = this.systemUpdate();
         return update ? [update] : [];
       },
       beforeToolCall: async (call, abort) => {
@@ -550,7 +556,7 @@ export class AgentSession implements ModuleSession {
       await this.refreshSections();
       const prompts = typeof input === "function" ? await input() : input;
       // The system prompt (or its patch) comes before the prompt, as pi orders its starting messages.
-      const update = systemUpdate(this.context, this.sections, this.activeTools());
+      const update = this.systemUpdate();
       let next = update ? [update, ...prompts] : prompts;
       let skipInitialSteeringPoll = false;
       // pi's AgentSession: one loop run, then the post-run checks (retry, overflow, compaction,

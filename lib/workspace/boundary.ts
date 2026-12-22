@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { isWithin, realpathDeep, resolveToolPath } from "./paths";
+import { isWithin, realpathDeep, resolveToolPath, toolTarget } from "./paths";
 import type { BoundaryMode, LaunchWorkspace, WorkspaceAccess } from "./workspace-config";
 
 export interface BoundaryRules {
@@ -96,7 +96,7 @@ export function checkFileTool(rules: BoundaryRules, toolName: string, input: Rec
   if (!reading && !writing) return ALLOW;
   const raw = typeof input.path === "string" && input.path ? input.path : reading ? "." : null;
   if (raw === null) return ALLOW; // the tool rejects the call itself
-  const real = realpathDeep(resolveToolPath(raw, cwd, rules.home));
+  const real = realpathDeep(toolTarget(toolName, raw, cwd, rules.home));
   const zone = zoneOf(rules, real);
   const shown = displayPath(rules, real, zone);
   if (zone.kind === "state") {

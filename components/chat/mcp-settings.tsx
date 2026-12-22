@@ -436,7 +436,7 @@ function TestResult({ result, stdio }: { result: McpTestResult; stdio: boolean }
             <li key={tool.name} className="min-w-0">
               <span className="font-mono text-zinc-200">{tool.name}</span>
               <span className="text-zinc-500">
-                {" "}· {EXPOSURE_LABELS[tool.exposure]}{tool.approval === "never" ? " · 免审批" : ""}
+                {" "}· {tool.undeclarable ? "用不了：参数名里有模型服务不接受的字符" : `${EXPOSURE_LABELS[tool.exposure]}${tool.approval === "never" ? " · 免审批" : ""}`}
               </span>
               {tool.description && <span className="block truncate text-zinc-500" title={tool.description}>{tool.description}</span>}
             </li>

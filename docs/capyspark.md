@@ -6,7 +6,7 @@
 
 CapySpark is CapyDesk's agent runtime: the program that runs each chat agent, talks to the model, runs tools and keeps the conversation on disk. This document describes how it works as built. The design and the reasoning behind it (why a runtime of our own, what was ported from pi and why, the phases) are in Chinese in [`agent-runtime-design.md`](agent-runtime-design.md). Where the two disagree, the code and this document are current.
 
-CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent` 1.5.2, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
+CapySpark is a port of the pi coding agent (`@earendil-works/pi-coding-agent`, ported from 1.5.2 and followed up to 1.11, MIT). Its agent loop, session, compaction, skills, prompt templates, tools and session files keep pi's semantics, event shapes and on-disk format, and parity tests hold them there ("Tests" below). Three of pi's packages stay as libraries:
 - **pi-ai**: the provider layer and message types.
 - **pi-coding-agent**: its `ModelRuntime`, used in the model gateway for credentials, `models.json` and remote catalogs.
 - **pi-mcp**: the MCP client.
@@ -312,6 +312,7 @@ Sections, in order:
 | `addendum` | The profile's `append` instructions, or `APPEND_SYSTEM.md` |
 | `project_context` | Context files: the CapySpark directory's, then one per directory from `/` down to `cwd` (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, …), unless `contextFiles` is off. For a managed workspace (inside the state directory) the search stops below the state directory, so the folders around it (e.g. the CapyDesk checkout) are not read |
 | `skills` | Each skill's name, description and location (when `read` or `bash` is active) |
+| `model` | The model the next request goes to (name, ID and provider), as pi 1.11 tells it; rewritten when the model changes, also in the middle of a run |
 | `cwd` | The working directory |
 | `mcp_servers` | MCP module: connected servers and how to reach their tools |
 | `capydesk_group` | Group module: the group's context from the server (`group_context`), member instances only |
@@ -341,6 +342,10 @@ A tool throws to fail, or returns `isError: true` to keep its `details`. It stre
 - the agent's `tmpDir`;
 - the terminal backend;
 - whether the model takes images, and its image limits.
+
+### Paths
+
+Tools take a path as written: only a leading `~`, a `file://` URL and a path relative to `cwd` are resolved (`lib/workspace/paths.ts`, as pi 1.11 does). No "@" is stripped and no Unicode space replaced, so a file with such a name can be read, written and created. When the path as written doesn't exist, tools that work on an existing file (`read`, `edit`, `grep`, `find`, `ls`, the document tools) try the spellings pi knows (`toolPathCandidates`: without the "@", with ordinary spaces, macOS screenshot names, NFD, curly quotes) and say which one they used. The permission, activity and knowledge modules judge the same file with `toolTarget`.
 
 ### Built-in tools
 
@@ -527,11 +532,12 @@ A hook that throws is reported as `module_error` and the run continues, except i
 - **Exposure:**
   - `direct` tools are declared like built-in tools.
   - `deferred` tools, and pi's default `codemode` (CapySpark has no code mode), become available once `tool_search` finds them. They then stay declared for the rest of the session, also after a restart.
-  - `hidden` tools are never offered.
+  - `hidden` tools are never offered. Neither is a tool whose parameter names a model provider would refuse (pi-mcp's `isMcpInputSchemaDeclarable`): one such tool would fail every request. The agent's log names it, and the MCP settings' connection test marks it.
 - **Connections:**
   - HTTP servers, and stdio servers with `direct` tools, connect when the module starts. The first run waits up to 10 s for servers whose tools are declared.
   - A stdio server whose tools are all deferred starts when first needed.
   - A stdio server unused for 10 minutes is stopped, and the next call starts it again.
+  - A stdio server that refuses `initialize` (a stateless server of MCP 2026-07-28) is started again with that protocol version, and its tool changes come over `subscriptions/listen`.
   - stdio servers run in the agent's sandbox, in the primary workspace, with the workspaces as MCP roots.
 - **Approval.** MCP tools have `approval: "review"` unless configured otherwise, so they go through the same pipeline. Tool names are `mcp__<server>__<tool>`.
 - **OAuth.** HTTP servers that sign in get access tokens from the gateway (`mcp.authorize`). Refresh tokens stay in the gateway.
@@ -541,7 +547,7 @@ A hook that throws is reported as `module_error` and the run continues, except i
 
 `capyspark/gateway.ts` (process), `lib/agent/model-gateway.ts` (server's client), `capyspark/llm.ts` (worker's client).
 
-- **Compatibility.** The gateway runs pi's `ModelRuntime` with pi-ai's providers, `auth.json`, `models.json`, OAuth refresh and the remote catalogs, so every vendor pi supports works the same way. A llama.cpp provider is added (`capyspark/gateway/llama/`).
+- **Compatibility.** The gateway runs pi's `ModelRuntime` with pi-ai's providers, `auth.json`, `models.json`, OAuth refresh and the remote catalogs, so every vendor pi supports works the same way. A llama.cpp provider is added (`capyspark/gateway/llama/`, pi 1.11's own, which pi doesn't export): the models a router can load on first use, thinking levels read from the chat template.
 - **Identity.** Requests carry CapySpark's own identity: user agent `CapySpark/<version> (<platform>; node/<version>; <arch>)`, and no pi attribution headers.
 - **Request options.** Options come from `settings.json` with pi's defaults: transport, timeouts, provider retries, thinking budgets. A caller may set `reasoning`, `sessionId`, `maxTokens`, `temperature`, `cacheRetention`, `toolChoice`.
 - **Worker socket** (`<stateDir>/run/gateway.sock`, JSONL; requests other than model calls time out after a minute):

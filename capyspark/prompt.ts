@@ -46,6 +46,32 @@ function within(dir: string, root: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
+/** The model the next request goes to, as the prompt names it. */
+export interface PromptModel {
+  id: string;
+  name: string;
+  provider: string;
+}
+
+/**
+ * The model section's text (pi's): some models reason far less on agent
+ * turns when the prompt does not name them. It changes with the model, also
+ * in the middle of a run (`withModel`).
+ */
+function renderModel({ id, name, provider }: PromptModel): string {
+  const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
+  return `You are powered by the model ${name} (${details}).`;
+}
+
+/** The sections with the model section naming `model`, in its place. */
+export function withModel(sections: Record<string, string>, model: PromptModel): Record<string, string> {
+  return sections.model === undefined ? sections : { ...sections, model: wrapSection("model", renderModel(model)) };
+}
+
+function wrapSection(name: string, content: string): string {
+  return `<${name}>\n${content}\n</${name}>`;
+}
+
 /**
  * Context files as pi finds them: CapySpark's directory's first, then one per
  * directory from the root down to the working directory.
@@ -59,10 +85,11 @@ function within(dir: string, root: string): boolean {
 export function loadContextFiles(capySparkDir: string, cwd: string, stateDir?: string): ContextFile[] {
   const files: ContextFile[] = [];
   const seen = new Set<string>();
+  // Keyed by real path: CapySpark's directory can name an ancestor's file through a link, and one file goes in once.
   const global = contextFileIn(path.resolve(capySparkDir));
   if (global) {
     files.push(global);
-    seen.add(global.path);
+    seen.add(realOrResolved(global.path));
   }
   const ancestors: ContextFile[] = [];
   let dir = path.resolve(cwd);
@@ -71,9 +98,9 @@ export function loadContextFiles(capySparkDir: string, cwd: string, stateDir?: s
   for (;;) {
     if (stopAt && within(stopAt, realOrResolved(dir))) break;
     const file = contextFileIn(dir);
-    if (file && !seen.has(file.path)) {
+    if (file && !seen.has(realOrResolved(file.path))) {
       ancestors.unshift(file);
-      seen.add(file.path);
+      seen.add(realOrResolved(file.path));
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
@@ -108,6 +135,7 @@ export interface PromptInput {
   tools: ToolDef[];
   contextFiles: ContextFile[];
   skills: Skill[];
+  model?: PromptModel;
   cwd: string;
   /** Sections from modules (mcp_servers, capydesk_*), in order; null or empty leaves them out. */
   sections: Record<string, string | null | undefined>;
@@ -156,6 +184,7 @@ export function buildSections(input: PromptInput): Record<string, string> {
     const skills = formatSkillsForPrompt(input.skills, reader).trim();
     if (skills) raw.skills = skills;
   }
+  if (input.model) raw.model = renderModel(input.model);
   raw.cwd = input.cwd.replace(/\\/g, "/");
   for (const [name, content] of Object.entries(input.sections)) {
     if (!SECTION_NAME.test(name) || name === "preamble") throw new Error(`Invalid system prompt section name: ${name}`);
@@ -163,7 +192,7 @@ export function buildSections(input: PromptInput): Record<string, string> {
   }
   const sections: Record<string, string> = { preamble: raw.preamble };
   for (const [name, content] of Object.entries(raw)) {
-    if (name !== "preamble") sections[name] = `<${name}>\n${content}\n</${name}>`;
+    if (name !== "preamble") sections[name] = wrapSection(name, content);
   }
   return sections;
 }

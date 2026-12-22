@@ -289,8 +289,11 @@ const WHITELIST = {
    * own documentation, which is no help for CapyDesk's agents.
    */
   piOnlySections: ["docs"],
-  /** System prompt sections CapySpark has and pi didn't: the browser tools' guide (with a Chrome installed). */
-  capySparkOnlySections: ["capydesk_browser"],
+  /**
+   * System prompt sections CapySpark has and the recorded pi (1.5.2) didn't: the browser tools' guide (with a
+   * Chrome installed), and the model's name, which pi has since 1.11.
+   */
+  capySparkOnlySections: ["capydesk_browser", "model"],
 };
 
 /**
